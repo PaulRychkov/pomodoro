@@ -118,6 +118,9 @@ export interface PlanSlot {
   pinned: boolean;
   done: boolean;
   overflow: boolean;
+  session_state: "" | "running" | "paused" | "done" | "stopped";
+  elapsed_seconds: number | null;
+  remaining_seconds: number | null;
 }
 
 export interface SlotPatch {

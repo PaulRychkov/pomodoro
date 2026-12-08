@@ -543,7 +543,7 @@ func TestInitMarksHangingSessionsInterrupted(t *testing.T) {
 	hanging := models.Session{
 		ID:                     uuid.New(),
 		Kind:                   models.KindFocus,
-		StartedAt:              clock.Now().Add(-2 * time.Hour),
+		StartedAt:              clock.Now().Add(-26 * time.Hour),
 		PlannedDurationSeconds: 1500,
 		PausedAt:               &pausedAt,
 		PausedTotalSeconds:     100,
@@ -996,5 +996,195 @@ func TestManualBreakWithoutFinishedFocusIsLabelledBySlot(t *testing.T) {
 	}
 	if st.Phase != PhaseLongBreak || st.PlannedSeconds != 90 {
 		t.Fatalf("extra break: phase=%s planned=%d, want long_break 90", st.Phase, st.PlannedSeconds)
+	}
+}
+
+func seedSession(t *testing.T, mem *memstore.Mem, s models.Session) models.Session {
+	t.Helper()
+	if s.ID == uuid.Nil {
+		s.ID = uuid.New()
+	}
+	if err := mem.Sessions().Create(context.Background(), &s); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	return s
+}
+
+func TestInitKeepsTodaysPausedFocusParkedAndInterruptsTheRest(t *testing.T) {
+	mem := memstore.New()
+	clock := newFakeClock()
+	pausedAt := clock.Now().Add(-20 * time.Minute)
+	parked := seedSession(t, mem, models.Session{
+		Kind: models.KindFocus, StartedAt: clock.Now().Add(-40 * time.Minute),
+		PlannedDurationSeconds: 1500, PausedAt: &pausedAt, Label: strPtr("отложенный"),
+	})
+	running := seedSession(t, mem, models.Session{
+		Kind: models.KindFocus, StartedAt: clock.Now().Add(-10 * time.Minute), PlannedDurationSeconds: 1500,
+	})
+	breakPausedAt := clock.Now().Add(-90 * time.Minute)
+	pausedBreak := seedSession(t, mem, models.Session{
+		Kind: models.KindBreak, StartedAt: clock.Now().Add(-95 * time.Minute),
+		PlannedDurationSeconds: 300, PausedAt: &breakPausedAt,
+	})
+
+	e := New(mem, clock)
+	if err := e.Init(context.Background()); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	got, _ := mem.SessionByID(parked.ID)
+	if got.EndedAt != nil || got.PausedAt == nil {
+		t.Fatalf("paused focus of today must stay parked: ended=%v paused=%v", got.EndedAt, got.PausedAt)
+	}
+	for _, id := range []uuid.UUID{running.ID, pausedBreak.ID} {
+		s, _ := mem.SessionByID(id)
+		if s.Outcome == nil || *s.Outcome != models.OutcomeInterrupted {
+			t.Fatalf("session %s outcome = %v, want interrupted", s.Kind, s.Outcome)
+		}
+	}
+	if st := e.Snapshot(); st.Phase != PhaseIdle || e.ActiveSession() != nil {
+		t.Fatalf("engine must be idle with the parked session aside, phase %s", st.Phase)
+	}
+}
+
+func TestSwitchFocusParksRunningAndResumesParked(t *testing.T) {
+	e, mem, clock := newTestEngine(t, nil)
+	ctx := context.Background()
+	first, err := e.StartFocus(ctx, Binding{Label: strPtr("первый")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(10 * time.Minute)
+
+	task := &models.TaskRef{Source: "tasks", ExternalID: "t2", TitleSnapshot: "второй"}
+	secondID, err := e.SwitchFocus(ctx, nil, task, nil, 1200)
+	if err != nil {
+		t.Fatalf("switch to a new focus: %v", err)
+	}
+	parkedFirst, _ := mem.SessionByID(*first.SessionID)
+	if parkedFirst.EndedAt != nil || parkedFirst.PausedAt == nil || !parkedFirst.PausedAt.Equal(clock.Now()) {
+		t.Fatalf("first focus must be parked right now: %+v", parkedFirst)
+	}
+	st := e.Snapshot()
+	if st.Phase != PhaseFocus || st.Paused || *st.SessionID != *secondID || st.PlannedSeconds != 1200 {
+		t.Fatalf("second focus must run for 20 minutes: %+v", st)
+	}
+	if st.Task == nil || st.Task.ExternalID != "t2" {
+		t.Fatalf("second focus must carry the slot task, got %+v", st.Task)
+	}
+
+	clock.Advance(5 * time.Minute)
+	resumedID, err := e.SwitchFocus(ctx, first.SessionID, nil, strPtr("первый"), 1500)
+	if err != nil {
+		t.Fatalf("switch back to the parked focus: %v", err)
+	}
+	if *resumedID != *first.SessionID {
+		t.Fatalf("parked focus must be resumed, not recreated")
+	}
+	st = e.Snapshot()
+	if st.Paused || st.RemainingSeconds != 900 || st.PausedTotal != 300 {
+		t.Fatalf("resumed focus: remaining %d paused total %d, want 900 and 300", st.RemainingSeconds, st.PausedTotal)
+	}
+	parkedSecond, _ := mem.SessionByID(*secondID)
+	if parkedSecond.EndedAt != nil || parkedSecond.PausedAt == nil {
+		t.Fatalf("second focus must be parked now: %+v", parkedSecond)
+	}
+	if parkedSecond.FocusSecondsAt(clock.Now()) != 300 {
+		t.Fatalf("second focus elapsed = %d, want 300", parkedSecond.FocusSecondsAt(clock.Now()))
+	}
+	types := mem.OutboxTypes()
+	if len(types) != 2 || types[0] != "pomodoro.started" || types[1] != "pomodoro.started" {
+		t.Fatalf("outbox = %v, want two starts and nothing for parking", types)
+	}
+
+	clock.Advance(15 * time.Minute)
+	if err := e.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st := e.Snapshot(); st.CompletedToday != 1 || st.Phase != PhaseIdle {
+		t.Fatalf("resumed focus must complete on time: %+v", st)
+	}
+	stillParked, _ := mem.SessionByID(*secondID)
+	if stillParked.EndedAt != nil {
+		t.Fatalf("completing one focus must not touch the parked one")
+	}
+}
+
+func TestSwitchFocusToTheActiveOneOnlyResumes(t *testing.T) {
+	e, _, clock := newTestEngine(t, nil)
+	ctx := context.Background()
+	st, _ := e.StartFocus(ctx, Binding{})
+	if _, err := e.Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(time.Minute)
+	id, err := e.SwitchFocus(ctx, st.SessionID, nil, nil, 0)
+	if err != nil || *id != *st.SessionID {
+		t.Fatalf("switch to active: id %v err %v", id, err)
+	}
+	if now := e.Snapshot(); now.Paused || now.PausedTotal != 60 {
+		t.Fatalf("active focus must resume: %+v", now)
+	}
+	if _, err := e.SwitchFocus(ctx, st.SessionID, nil, nil, 0); err != nil {
+		t.Fatalf("switching to the running focus must be a no-op: %v", err)
+	}
+}
+
+func TestSwitchFocusEndsRunningBreak(t *testing.T) {
+	e, mem, clock := newTestEngine(t, nil)
+	ctx := context.Background()
+	brk, err := e.StartBreak(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(2 * time.Minute)
+	id, err := e.SwitchFocus(ctx, nil, nil, strPtr("после перерыва"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, _ := mem.SessionByID(*brk.SessionID)
+	if ended.EndedAt == nil || ended.Outcome == nil || *ended.Outcome != models.OutcomeAbandoned {
+		t.Fatalf("break must end when a focus is switched on: %+v", ended)
+	}
+	if st := e.Snapshot(); st.Phase != PhaseFocus || *st.SessionID != *id || st.PlannedSeconds != 1500 {
+		t.Fatalf("focus must run with the default length: %+v", st)
+	}
+}
+
+func TestSwitchFocusIgnoresClosedOrForeignResume(t *testing.T) {
+	e, mem, clock := newTestEngine(t, nil)
+	ctx := context.Background()
+	ended := clock.Now().Add(-time.Minute)
+	outcome := models.OutcomeAbandoned
+	closed := seedSession(t, mem, models.Session{
+		Kind: models.KindFocus, StartedAt: clock.Now().Add(-5 * time.Minute), EndedAt: &ended,
+		PlannedDurationSeconds: 1500, Outcome: &outcome,
+	})
+	id, err := e.SwitchFocus(ctx, &closed.ID, nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *id == closed.ID {
+		t.Fatalf("a closed session must not be reopened")
+	}
+}
+
+func TestDayRollInterruptsParkedFocus(t *testing.T) {
+	e, mem, clock := newTestEngine(t, nil)
+	ctx := context.Background()
+	first, _ := e.StartFocus(ctx, Binding{})
+	clock.Advance(5 * time.Minute)
+	if _, err := e.SwitchFocus(ctx, nil, nil, strPtr("второй"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Stop(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(24 * time.Hour)
+	if err := e.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	parked, _ := mem.SessionByID(*first.SessionID)
+	if parked.Outcome == nil || *parked.Outcome != models.OutcomeInterrupted {
+		t.Fatalf("parked focus of the previous day must be interrupted, got %v", parked.Outcome)
 	}
 }

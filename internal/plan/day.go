@@ -263,7 +263,7 @@ func windowShare(shapes []shape, ps []period, frozen []models.PlanSlot, sharePer
 		var free []int
 		for _, i := range idxs {
 			pin := shapes[i].pin
-			if pin == nil || (pin.TaskExternalID == nil && pin.Label == nil) {
+			if pin == nil || !holdsContent(*pin) {
 				free = append(free, i)
 				continue
 			}
@@ -314,10 +314,10 @@ func buildDay(in buildInput) []models.PlanSlot {
 
 	pinned := map[int]models.PlanSlot{}
 	for _, sl := range in.existing {
-		if sl.Idx < in.frozen || !(sl.Pinned || sl.PinnedFocus || sl.PinnedBreak) {
+		if sl.Idx < in.frozen || !(sl.Pinned || sl.PinnedFocus || sl.PinnedBreak || sl.SessionID != nil) {
 			continue
 		}
-		if sl.TaskExternalID != nil && !valid[*sl.TaskExternalID] {
+		if sl.SessionID == nil && sl.TaskExternalID != nil && !valid[*sl.TaskExternalID] {
 			sl.SetTask(nil)
 			sl.Pinned = false
 			if !sl.PinnedFocus && !sl.PinnedBreak {
@@ -369,7 +369,7 @@ func buildDay(in buildInput) []models.PlanSlot {
 	var pool []int
 	poolFocus := 0
 	for i, sh := range shapes {
-		if toWindow[i] || (sh.pin != nil && (sh.pin.TaskExternalID != nil || sh.pin.Label != nil)) {
+		if toWindow[i] || (sh.pin != nil && holdsContent(*sh.pin)) {
 			continue
 		}
 		pool = append(pool, i)
@@ -430,6 +430,7 @@ func buildDay(in buildInput) []models.PlanSlot {
 			sl.Pinned = sh.pin.Pinned
 			sl.PinnedFocus = sh.pin.PinnedFocus
 			sl.PinnedBreak = sh.pin.PinnedBreak
+			sl.SessionID = sh.pin.SessionID
 		}
 		focusSec, brkSec := sh.focus*60, sh.brk*60
 		sl.FocusSeconds, sl.BreakSeconds = &focusSec, &brkSec
@@ -438,11 +439,11 @@ func buildDay(in buildInput) []models.PlanSlot {
 		if p.window != nil {
 			id, title := p.window.ExternalID, p.window.Title
 			sl.WindowID, sl.WindowTitle = &id, &title
-			if toWindow[i] {
+			if toWindow[i] && sl.SessionID == nil {
 				sl.SetTask(&models.TaskRef{Source: p.window.Source, ExternalID: id, TitleSnapshot: title})
 			}
 		}
-		if t, ok := assigned[i]; ok {
+		if t, ok := assigned[i]; ok && sl.SessionID == nil {
 			sl.SetTask(&models.TaskRef{Source: t.Source, ExternalID: t.ExternalID, TitleSnapshot: t.Title})
 		}
 		out = append(out, sl)
@@ -459,7 +460,7 @@ func buildDay(in buildInput) []models.PlanSlot {
 		next++
 	}
 	for _, sl := range lost {
-		if sl.TaskExternalID == nil && sl.Label == nil {
+		if !holdsContent(sl) {
 			continue
 		}
 		addOverflow(sl)
@@ -472,6 +473,10 @@ func buildDay(in buildInput) []models.PlanSlot {
 		}
 	}
 	return out
+}
+
+func holdsContent(sl models.PlanSlot) bool {
+	return sl.TaskExternalID != nil || sl.Label != nil || sl.SessionID != nil
 }
 
 func focusMinutes(sl models.PlanSlot, def int) int {

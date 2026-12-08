@@ -8,5 +8,12 @@
   "frontend:dev:serverUrl": "auto",
   "author": {
     "name": "Pavel"
+  },
+  "info": {
+    "companyName": "activization",
+    "productName": "Pomodoro",
+    "productVersion": "1.1.0",
+    "copyright": "MIT",
+    "comments": "Pomodoro timer of the activization ecosystem"
   }
 }

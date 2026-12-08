@@ -172,13 +172,7 @@ func (h *Handler) startSession(c *gin.Context) {
 }
 
 func (h *Handler) activeSession(c *gin.Context) {
-	s, err := h.store.Sessions().FindActive(c.Request.Context())
-	if err != nil {
-		h.writeEngineError(c, err)
-		return
-	}
-	st := h.engine.Snapshot()
-	c.JSON(http.StatusOK, gin.H{"session": s, "state": st})
+	c.JSON(http.StatusOK, gin.H{"session": h.engine.ActiveSession(), "state": h.engine.Snapshot()})
 }
 
 func (h *Handler) listSessions(c *gin.Context) {
@@ -329,6 +323,10 @@ func (h *Handler) writeEngineError(c *gin.Context, err error) {
 		writeError(c, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, engine.ErrNotFocus):
 		writeError(c, http.StatusUnprocessableEntity, "not_focus", err.Error())
+	case errors.Is(err, plan.ErrSlotNotFound):
+		writeError(c, http.StatusNotFound, "slot_not_found", err.Error())
+	case errors.Is(err, plan.ErrSlotDone):
+		writeError(c, http.StatusConflict, "slot_done", err.Error())
 	default:
 		h.log.Error("internal error", zap.Error(err))
 		writeError(c, http.StatusInternalServerError, "internal", "internal error")

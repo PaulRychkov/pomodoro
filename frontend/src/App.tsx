@@ -122,9 +122,9 @@ export default function App() {
           setSettings(se);
           setError(null);
         })
-        .catch(() => {
+        .catch((e) => {
           if (cancelled) return;
-          setError("Ядро приложения запускается...");
+          setError(`Ядро приложения запускается... ${String(e ?? "")}`.trim());
           window.setTimeout(() => {
             if (!cancelled) load();
           }, 1000);
@@ -175,7 +175,16 @@ export default function App() {
 
   if (!state || !settings) {
     return (
-      <div data-testid="app-loading" className="flex h-screen items-center justify-center text-muted">
+      <div data-testid="app-loading" className="draggable relative flex h-screen items-center justify-center px-6 text-center text-muted">
+        {isDesktop && (
+          <button
+            className="no-drag absolute right-3 top-2 rounded-lg p-1.5 text-muted hover:bg-canvas"
+            title="Свернуть"
+            onClick={() => void api.minimise()}
+          >
+            <Minus size={16} />
+          </button>
+        )}
         {error ?? "Загрузка..."}
       </div>
     );
@@ -199,6 +208,9 @@ export default function App() {
           ? settings.long_break_seconds
           : settings.short_break_seconds;
   const nextStart = !active && activeSlot && activeSlot.start_minutes != null ? fmtClock(activeSlot.start_minutes) : null;
+  const resumeParked = !active && activeSlot?.session_state === "paused";
+  const startCurrent = () =>
+    activeSlot ? api.startSlot(activeSlot.idx) : api.startFocus(binding);
 
   return (
     <div className="flex h-screen flex-col">
@@ -266,7 +278,7 @@ export default function App() {
             />
           </div>
         ) : (
-          <div className="mx-auto grid max-w-4xl grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="mx-auto grid max-w-4xl grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
             <div className="flex flex-col items-center gap-4 rounded-2xl bg-surface p-4 shadow-sm sm:gap-5 sm:p-8">
               <p data-testid="phase-title" data-phase={state.phase} className="text-sm font-medium text-muted">
                 {phaseTitle(state)}
@@ -312,7 +324,9 @@ export default function App() {
                   data-testid="timer-digits"
                   className="text-[clamp(2.25rem,16vw,3.75rem)] font-semibold tabular-nums tracking-tight"
                 >
-                  {active ? fmt(remaining) : fmt(idleSeconds)}
+                  {active
+                    ? fmt(remaining)
+                    : fmt(resumeParked && activeSlot?.remaining_seconds != null ? activeSlot.remaining_seconds : idleSeconds)}
                 </span>
                 {state.paused && (
                   <span data-testid="paused-label" className="mt-1 text-sm font-medium text-muted">
@@ -332,9 +346,9 @@ export default function App() {
                     <button
                       data-testid="btn-focus"
                       className="flex items-center gap-2 rounded-xl bg-primary px-6 py-3 font-medium text-white shadow hover:bg-primary-dark"
-                      onClick={() => run(api.startFocus(binding))}
+                      onClick={() => run(startCurrent())}
                     >
-                      <Play size={18} /> Фокус
+                      <Play size={18} /> {resumeParked ? "Продолжить" : "Фокус"}
                     </button>
                     <button
                       data-testid="btn-break"
@@ -416,6 +430,8 @@ export default function App() {
                 paused={state.paused}
                 defaultFocusMin={Math.round(settings.focus_duration_seconds / 60)}
                 defaultBreakMin={Math.round(settings.short_break_seconds / 60)}
+                liveElapsed={focusing ? Math.max(0, state.planned_seconds - remaining) : null}
+                onControl={run}
                 onPlanChanged={setPlan}
               />
               <SessionsToday version={sessionsVersion} />

@@ -447,6 +447,9 @@ export namespace plan {
 	    pinned: boolean;
 	    done: boolean;
 	    overflow: boolean;
+	    session_state: string;
+	    elapsed_seconds?: number;
+	    remaining_seconds?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new SlotView(source);
@@ -468,6 +471,9 @@ export namespace plan {
 	        this.pinned = source["pinned"];
 	        this.done = source["done"];
 	        this.overflow = source["overflow"];
+	        this.session_state = source["session_state"];
+	        this.elapsed_seconds = source["elapsed_seconds"];
+	        this.remaining_seconds = source["remaining_seconds"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

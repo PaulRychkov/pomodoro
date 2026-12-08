@@ -85,6 +85,7 @@ func Start(dataDir, tasksURL, syncURL, syncToken string) string {
 		Tasks:     tasks,
 		Settings:  eng.Settings,
 		Completed: func() int { return eng.Snapshot().CompletedToday },
+		Focus:     eng,
 	}
 	eng.SetDurationProvider(planSvc.SlotDurations)
 	eng.SetBlocksProvider(planSvc.Blocks)
@@ -105,7 +106,14 @@ func Start(dataDir, tasksURL, syncURL, syncToken string) string {
 				}
 				refreshPlan()
 			}()
-		case "day_rolled", "started", "stopped":
+		case "started":
+			go func() {
+				if err := planSvc.LinkActive(context.Background()); err != nil {
+					log.Warn("привязка помидора к слоту плана", zap.Error(err))
+				}
+				refreshPlan()
+			}()
+		case "day_rolled", "stopped":
 			go refreshPlan()
 		}
 	})

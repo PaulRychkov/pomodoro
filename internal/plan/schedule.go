@@ -19,6 +19,7 @@ type dayRuntime struct {
 	past         []int
 	active       *activeSlot
 	lastFocusEnd int
+	sessions     daySessions
 }
 
 func (rt dayRuntime) frozen() int {

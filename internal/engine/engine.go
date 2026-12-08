@@ -144,7 +144,7 @@ func (e *Engine) Init(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if err := e.markHangingInterrupted(ctx); err != nil {
+	if err := e.interruptHangingLocked(ctx, isParkedToday(e.clock.Now())); err != nil {
 		return err
 	}
 
@@ -250,7 +250,13 @@ func withCredit(s *models.Session, twelfths int) {
 	s.CreditTwelfths = &twelfths
 }
 
-func (e *Engine) markHangingInterrupted(ctx context.Context) error {
+func isParkedToday(now time.Time) func(models.Session) bool {
+	return func(s models.Session) bool {
+		return s.Kind == models.KindFocus && s.PausedAt != nil && sameLocalDay(s.StartedAt, now)
+	}
+}
+
+func (e *Engine) interruptHangingLocked(ctx context.Context, keep func(models.Session) bool) error {
 	hanging, err := e.store.Sessions().ListHanging(ctx)
 	if err != nil {
 		return err
@@ -258,6 +264,9 @@ func (e *Engine) markHangingInterrupted(ctx context.Context) error {
 	now := e.clock.Now()
 	for i := range hanging {
 		s := hanging[i]
+		if e.isActiveLocked(s.ID) || keep(s) {
+			continue
+		}
 		settleFocus(&s, now)
 		withCredit(&s, 0)
 		outcome := models.OutcomeInterrupted
@@ -297,6 +306,9 @@ func (e *Engine) Tick(ctx context.Context) error {
 
 	now := e.clock.Now()
 	if e.dayKey != localDayKey(now) {
+		if err := e.interruptHangingLocked(ctx, isParkedToday(now)); err != nil {
+			return err
+		}
 		if err := e.recountDayLocked(ctx, now); err != nil {
 			return err
 		}
@@ -349,18 +361,25 @@ func (e *Engine) StartBreak(ctx context.Context) (State, error) {
 }
 
 func (e *Engine) startFocusLocked(ctx context.Context, b Binding) (State, error) {
+	return e.startFocusForLocked(ctx, b, 0)
+}
+
+func (e *Engine) startFocusForLocked(ctx context.Context, b Binding, plannedSeconds int) (State, error) {
 	if e.active != nil {
 		return e.snapshotLocked(), ErrSessionActive
 	}
 	if err := b.validate(); err != nil {
 		return e.snapshotLocked(), err
 	}
+	if plannedSeconds <= 0 {
+		plannedSeconds = e.plannedFocusLocked()
+	}
 	now := e.clock.Now()
 	s := &models.Session{
 		ID:                     uuid.New(),
 		Kind:                   models.KindFocus,
 		StartedAt:              now,
-		PlannedDurationSeconds: e.plannedFocusLocked(),
+		PlannedDurationSeconds: plannedSeconds,
 		Label:                  b.Label,
 	}
 	if b.Task != nil {
@@ -414,6 +433,107 @@ func (e *Engine) startBreakLocked(ctx context.Context) (State, error) {
 	e.nextPhase = phase
 	e.notifyLocked("started")
 	return e.snapshotLocked(), nil
+}
+
+func (e *Engine) ActiveSession() *models.Session {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active == nil {
+		return nil
+	}
+	dup := *e.active
+	return &dup
+}
+
+func (e *Engine) isActiveLocked(id uuid.UUID) bool {
+	return e.active != nil && e.active.ID == id
+}
+
+func (e *Engine) SwitchFocus(ctx context.Context, resume *uuid.UUID, task *models.TaskRef, label *string, plannedSeconds int) (*uuid.UUID, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b := Binding{Label: label, Task: task}
+	if err := b.validate(); err != nil {
+		return nil, err
+	}
+	if resume != nil && e.isActiveLocked(*resume) {
+		if e.active.PausedAt != nil {
+			if _, err := e.resumeLocked(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return resume, nil
+	}
+	now := e.clock.Now()
+	parked, err := e.parkedFocusLocked(ctx, resume, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.setAsideActiveLocked(ctx, now); err != nil {
+		return nil, err
+	}
+	if parked == nil {
+		st, err := e.startFocusForLocked(ctx, b, plannedSeconds)
+		if err != nil {
+			return nil, err
+		}
+		return st.SessionID, nil
+	}
+	if parked.PausedAt != nil {
+		parked.PausedTotalSeconds += int(now.Sub(*parked.PausedAt) / time.Second)
+		parked.PausedAt = nil
+	}
+	if err := e.store.Sessions().Save(ctx, parked); err != nil {
+		return nil, fmt.Errorf("resume parked session: %w", err)
+	}
+	e.active = parked
+	e.nextPhase = PhaseFocus
+	e.lastBinding = Binding{Label: parked.Label, Task: parked.TaskRef()}
+	e.notifyLocked("started")
+	id := parked.ID
+	return &id, nil
+}
+
+func (e *Engine) parkedFocusLocked(ctx context.Context, id *uuid.UUID, now time.Time) (*models.Session, error) {
+	if id == nil {
+		return nil, nil
+	}
+	s, err := e.store.Sessions().Get(ctx, *id)
+	if err != nil {
+		return nil, fmt.Errorf("load parked session: %w", err)
+	}
+	if s == nil || !s.IsOpenFocus() || !sameLocalDay(s.StartedAt, now) {
+		return nil, nil
+	}
+	return s, nil
+}
+
+func (e *Engine) setAsideActiveLocked(ctx context.Context, now time.Time) error {
+	s := e.active
+	if s == nil {
+		return nil
+	}
+	if s.Kind == models.KindFocus {
+		if s.PausedAt == nil {
+			s.PausedAt = &now
+			if err := e.store.Sessions().Save(ctx, s); err != nil {
+				s.PausedAt = nil
+				return fmt.Errorf("park session: %w", err)
+			}
+		}
+		e.active = nil
+		e.nextPhase = PhaseFocus
+		return nil
+	}
+	settleFocus(s, now)
+	oc := models.OutcomeAbandoned
+	s.Outcome = &oc
+	if err := e.store.Sessions().Save(ctx, s); err != nil {
+		return fmt.Errorf("end break: %w", err)
+	}
+	e.active = nil
+	e.nextPhase = PhaseFocus
+	return nil
 }
 
 func (e *Engine) Pause(ctx context.Context) (State, error) {

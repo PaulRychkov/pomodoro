@@ -211,6 +211,28 @@ func (s Session) ElapsedFocusSeconds() int {
 	return sec
 }
 
+func (s Session) FocusSecondsAt(now time.Time) int {
+	if s.EndedAt != nil {
+		return s.ElapsedFocusSeconds()
+	}
+	end := now
+	if s.PausedAt != nil {
+		end = *s.PausedAt
+	}
+	sec := int(end.Sub(s.StartedAt)/time.Second) - s.PausedTotalSeconds
+	if sec < 0 {
+		return 0
+	}
+	if s.PlannedDurationSeconds > 0 && sec > s.PlannedDurationSeconds {
+		return s.PlannedDurationSeconds
+	}
+	return sec
+}
+
+func (s Session) IsOpenFocus() bool {
+	return s.Kind == KindFocus && s.EndedAt == nil
+}
+
 func (s Session) Credit() int {
 	if s.CreditTwelfths != nil {
 		return *s.CreditTwelfths
@@ -310,24 +332,25 @@ func (s Session) TaskRef() *TaskRef {
 }
 
 type PlanSlot struct {
-	Date           string    `gorm:"primaryKey" json:"date"`
-	Idx            int       `gorm:"primaryKey" json:"idx"`
-	TaskSource     *string   `json:"task_source"`
-	TaskExternalID *string   `json:"task_external_id"`
-	TaskTitle      *string   `json:"task_title"`
-	Label          *string   `json:"label"`
-	FocusSeconds   *int      `json:"focus_seconds"`
-	BreakSeconds   *int      `json:"break_seconds"`
-	Pinned         bool      `gorm:"not null;default:false" json:"pinned"`
-	PinnedFocus    bool      `gorm:"column:pinned_focus;not null;default:false" json:"pinned_focus"`
-	PinnedBreak    bool      `gorm:"column:pinned_break;not null;default:false" json:"pinned_break"`
-	StartMin       *int      `gorm:"column:start_minutes" json:"start_minutes"`
-	PeriodStartMin *int      `gorm:"column:period_start_minutes" json:"period_start_minutes"`
-	PeriodEndMin   *int      `gorm:"column:period_end_minutes" json:"period_end_minutes"`
-	WindowID       *string   `gorm:"column:window_id" json:"window_id"`
-	WindowTitle    *string   `gorm:"column:window_title" json:"window_title"`
-	Overflow       bool      `gorm:"not null;default:false" json:"overflow"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	Date           string     `gorm:"primaryKey" json:"date"`
+	Idx            int        `gorm:"primaryKey" json:"idx"`
+	TaskSource     *string    `json:"task_source"`
+	TaskExternalID *string    `json:"task_external_id"`
+	TaskTitle      *string    `json:"task_title"`
+	Label          *string    `json:"label"`
+	FocusSeconds   *int       `json:"focus_seconds"`
+	BreakSeconds   *int       `json:"break_seconds"`
+	Pinned         bool       `gorm:"not null;default:false" json:"pinned"`
+	PinnedFocus    bool       `gorm:"column:pinned_focus;not null;default:false" json:"pinned_focus"`
+	PinnedBreak    bool       `gorm:"column:pinned_break;not null;default:false" json:"pinned_break"`
+	StartMin       *int       `gorm:"column:start_minutes" json:"start_minutes"`
+	PeriodStartMin *int       `gorm:"column:period_start_minutes" json:"period_start_minutes"`
+	PeriodEndMin   *int       `gorm:"column:period_end_minutes" json:"period_end_minutes"`
+	WindowID       *string    `gorm:"column:window_id" json:"window_id"`
+	WindowTitle    *string    `gorm:"column:window_title" json:"window_title"`
+	Overflow       bool       `gorm:"not null;default:false" json:"overflow"`
+	SessionID      *uuid.UUID `gorm:"column:session_id;type:uuid" json:"session_id"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 func (PlanSlot) TableName() string { return "plan_slots" }

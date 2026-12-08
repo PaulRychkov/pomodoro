@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -29,6 +30,14 @@ import (
 	"github.com/PaulRychkov/pomodoro/internal/tasksclient"
 )
 
+var errBackendStarting = errors.New("ядро ещё подключается к базе помидоров")
+
+const (
+	backendRetryFirst = 2 * time.Second
+	backendRetryMax   = 15 * time.Second
+	overlayHiddenTop  = 0.2
+)
+
 type App struct {
 	ctx      context.Context
 	cfg      config.Config
@@ -37,7 +46,10 @@ type App struct {
 	tasks    *tasksclient.Client
 	plan     *plan.Service
 	log      *zap.Logger
+	ready    chan struct{}
+	initMu   sync.Mutex
 	initErr  error
+	stopInit context.CancelFunc
 	shutdown func()
 	mu       sync.Mutex
 	overlay  bool
@@ -51,20 +63,54 @@ type StatePush struct {
 }
 
 func NewApp(cfg config.Config, log *zap.Logger) *App {
-	return &App{cfg: cfg, log: log}
+	return &App{cfg: cfg, log: log, ready: make(chan struct{})}
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	if a.initErr != nil {
-		_, _ = runtime.MessageDialog(ctx, runtime.MessageDialogOptions{
-			Type:    runtime.ErrorDialog,
-			Title:   "Pomodoro: ошибка запуска",
-			Message: "Не удалось инициализировать ядро.\nПроверьте, что PostgreSQL на порту 5434 запущен (docker compose up -d).\n\n" + a.initErr.Error(),
-		})
-		runtime.Quit(ctx)
-		return
+	initCtx, cancel := context.WithCancel(context.Background())
+	a.stopInit = cancel
+	go a.connectBackend(initCtx)
+}
+
+func (a *App) connectBackend(ctx context.Context) {
+	delay := backendRetryFirst
+	for attempt := 1; ; attempt++ {
+		err := a.initBackend()
+		if err == nil {
+			a.attachNotifier()
+			close(a.ready)
+			a.log.Info("backend ready", zap.Int("attempt", attempt))
+			return
+		}
+		a.initMu.Lock()
+		a.initErr = err
+		a.initMu.Unlock()
+		a.log.Warn("backend init failed, retrying", zap.Int("attempt", attempt), zap.Duration("in", delay), zap.Error(err))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, backendRetryMax)
 	}
+}
+
+func (a *App) backend() error {
+	select {
+	case <-a.ready:
+		return nil
+	default:
+	}
+	a.initMu.Lock()
+	defer a.initMu.Unlock()
+	if a.initErr != nil {
+		return fmt.Errorf("%w: %v", errBackendStarting, a.initErr)
+	}
+	return errBackendStarting
+}
+
+func (a *App) attachNotifier() {
 	a.engine.SetNotifier(func(st engine.State, reason string) {
 		runtime.EventsEmit(a.ctx, "pomodoro:state", StatePush{State: st, Reason: reason})
 		switch reason {
@@ -81,7 +127,21 @@ func (a *App) startup(ctx context.Context) {
 				}
 				a.refreshPlan(false)
 			}()
-		case "day_rolled", "started", "stopped":
+		case "started":
+			if st.Phase == engine.PhaseFocus {
+				go func() {
+					if err := a.EnterOverlay(); err != nil {
+						a.log.Warn("автоматический оверлей", zap.Error(err))
+					}
+				}()
+			}
+			go func() {
+				if err := a.plan.LinkActive(context.Background()); err != nil {
+					a.log.Warn("привязка помидора к слоту плана", zap.Error(err))
+				}
+				a.refreshPlan(false)
+			}()
+		case "day_rolled", "stopped":
 			go a.refreshPlan(false)
 		}
 	})
@@ -107,6 +167,7 @@ func openStore(dbCfg config.Database) (store.Store, error) {
 			return nil, fmt.Errorf("unwrap sqlite: %w", err)
 		}
 		if err := sqlitemigrate.Up(sqlDB, migrationssqlite.FS); err != nil {
+			_ = sqlDB.Close()
 			return nil, fmt.Errorf("sqlite migrations: %w", err)
 		}
 		return store.NewWithDB(db), nil
@@ -115,6 +176,14 @@ func openStore(dbCfg config.Database) (store.Store, error) {
 		return nil, err
 	}
 	return store.Open(dbCfg.DSN())
+}
+
+func closeStore(st store.Store) {
+	if db := store.DBOf(st); db != nil {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	}
 }
 
 func (a *App) initBackend() error {
@@ -127,6 +196,7 @@ func (a *App) initBackend() error {
 	eng := engine.New(st, engine.SystemClock())
 	if err := eng.Init(backendCtx); err != nil {
 		cancel()
+		closeStore(st)
 		return err
 	}
 	go eng.Run(backendCtx)
@@ -146,6 +216,7 @@ func (a *App) initBackend() error {
 		Tasks:     a.tasks,
 		Settings:  eng.Settings,
 		Completed: func() int { return eng.Snapshot().CompletedToday },
+		Focus:     eng,
 	}
 	eng.SetDurationProvider(a.plan.SlotDurations)
 	eng.SetBlocksProvider(a.plan.Blocks)
@@ -191,40 +262,77 @@ func (a *App) initBackend() error {
 }
 
 func (a *App) onShutdown(ctx context.Context) {
-	if a.shutdown != nil {
+	if a.stopInit != nil {
+		a.stopInit()
+	}
+	if a.backend() == nil && a.shutdown != nil {
 		a.shutdown()
 	}
 }
 
-func (a *App) GetState() engine.State {
-	return a.engine.Snapshot()
+func (a *App) GetState() (engine.State, error) {
+	if err := a.backend(); err != nil {
+		return engine.State{}, err
+	}
+	return a.engine.Snapshot(), nil
 }
 
 func (a *App) StartFocus(b engine.Binding) (engine.State, error) {
+	if err := a.backend(); err != nil {
+		return engine.State{}, err
+	}
 	return a.engine.StartFocus(a.ctx, b)
 }
 
 func (a *App) StartBreak() (engine.State, error) {
+	if err := a.backend(); err != nil {
+		return engine.State{}, err
+	}
 	return a.engine.StartBreak(a.ctx)
 }
 
 func (a *App) StartNext(b engine.Binding) (engine.State, error) {
+	if err := a.backend(); err != nil {
+		return engine.State{}, err
+	}
 	return a.engine.StartNext(a.ctx, b)
 }
 
+func (a *App) StartSlot(idx int) (engine.State, error) {
+	if err := a.backend(); err != nil {
+		return engine.State{}, err
+	}
+	if err := a.plan.StartSlot(a.ctx, idx); err != nil {
+		return a.engine.Snapshot(), err
+	}
+	return a.engine.Snapshot(), nil
+}
+
 func (a *App) Pause() (engine.State, error) {
+	if err := a.backend(); err != nil {
+		return engine.State{}, err
+	}
 	return a.engine.Pause(a.ctx)
 }
 
 func (a *App) Resume() (engine.State, error) {
+	if err := a.backend(); err != nil {
+		return engine.State{}, err
+	}
 	return a.engine.Resume(a.ctx)
 }
 
 func (a *App) Stop(outcome string) (engine.State, error) {
+	if err := a.backend(); err != nil {
+		return engine.State{}, err
+	}
 	return a.engine.Stop(a.ctx, outcome)
 }
 
 func (a *App) Relabel(id string, b engine.Binding) (*models.Session, error) {
+	if err := a.backend(); err != nil {
+		return nil, err
+	}
 	sid, err := uuid.Parse(id)
 	if err != nil {
 		return nil, fmt.Errorf("parse session id: %w", err)
@@ -233,20 +341,32 @@ func (a *App) Relabel(id string, b engine.Binding) (*models.Session, error) {
 }
 
 func (a *App) ListTodaySessions() ([]models.Session, error) {
+	if err := a.backend(); err != nil {
+		return nil, err
+	}
 	now := a.engine.Now().Local()
 	from := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	return a.store.Sessions().ListRange(a.ctx, from, from.Add(24*time.Hour))
 }
 
 func (a *App) SearchTasks(query string) ([]tasksclient.TaskOption, error) {
+	if err := a.backend(); err != nil {
+		return nil, err
+	}
 	return a.tasks.Search(a.ctx, query, 20)
 }
 
-func (a *App) GetSettings() models.Settings {
-	return a.engine.Settings()
+func (a *App) GetSettings() (models.Settings, error) {
+	if err := a.backend(); err != nil {
+		return models.Settings{}, err
+	}
+	return a.engine.Settings(), nil
 }
 
 func (a *App) SaveSettings(s models.Settings) (models.Settings, error) {
+	if err := a.backend(); err != nil {
+		return models.Settings{}, err
+	}
 	saved, err := a.engine.UpdateSettings(a.ctx, s)
 	if err != nil {
 		return models.Settings{}, err
@@ -277,15 +397,21 @@ func (a *App) ChooseSoundFile() (string, error) {
 }
 
 func (a *App) EnterOverlay() error {
+	if err := a.backend(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.overlay {
 		return nil
 	}
+	showWithoutActivation()
 	a.mainW, a.mainH = runtime.WindowGetSize(a.ctx)
 	s := a.engine.Settings()
-	runtime.WindowSetAlwaysOnTop(a.ctx, true)
 	runtime.WindowSetSize(a.ctx, s.Overlay.Size, s.Overlay.Size)
+	if !placeAtTopCenter(overlayHiddenTop) {
+		runtime.WindowSetAlwaysOnTop(a.ctx, true)
+	}
 	a.overlay = true
 	runtime.EventsEmit(a.ctx, "pomodoro:mode", "overlay")
 	return nil

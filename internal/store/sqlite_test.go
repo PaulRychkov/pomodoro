@@ -117,3 +117,31 @@ func TestPresetAssignmentAndDeletionOnSQLite(t *testing.T) {
 		t.Fatalf("пресет не удалён: %+v", list)
 	}
 }
+
+func TestSQLiteAllowsParkedSessionsButOneRunning(t *testing.T) {
+	store := newSQLiteStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	paused := now.Add(-time.Minute)
+	parked := &models.Session{ID: uuid.New(), Kind: models.KindFocus, StartedAt: now.Add(-10 * time.Minute), PlannedDurationSeconds: 1500, PausedAt: &paused}
+	alsoParked := &models.Session{ID: uuid.New(), Kind: models.KindFocus, StartedAt: now.Add(-5 * time.Minute), PlannedDurationSeconds: 1500, PausedAt: &paused}
+	running := &models.Session{ID: uuid.New(), Kind: models.KindFocus, StartedAt: now, PlannedDurationSeconds: 1500}
+	for _, s := range []*models.Session{parked, alsoParked, running} {
+		if err := store.Sessions().Create(ctx, s); err != nil {
+			t.Fatalf("open session %s: %v", s.ID, err)
+		}
+	}
+	second := &models.Session{ID: uuid.New(), Kind: models.KindFocus, StartedAt: now, PlannedDurationSeconds: 1500}
+	if err := store.Sessions().Create(ctx, second); err == nil {
+		t.Fatalf("a second running session must be rejected by the schema")
+	}
+
+	slot := &models.PlanSlot{Date: "2026-12-08", Idx: 0, SessionID: &parked.ID}
+	if err := store.Plans().Upsert(ctx, slot); err != nil {
+		t.Fatalf("upsert slot: %v", err)
+	}
+	rows, err := store.Plans().ListDay(ctx, "2026-12-08")
+	if err != nil || len(rows) != 1 || rows[0].SessionID == nil || *rows[0].SessionID != parked.ID {
+		t.Fatalf("slot session link must persist: %+v err %v", rows, err)
+	}
+}

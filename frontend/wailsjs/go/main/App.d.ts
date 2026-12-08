@@ -58,4 +58,6 @@ export function StartFocus(arg1:engine.Binding):Promise<engine.State>;
 
 export function StartNext(arg1:engine.Binding):Promise<engine.State>;
 
+export function StartSlot(arg1:number):Promise<engine.State>;
+
 export function Stop(arg1:string):Promise<engine.State>;

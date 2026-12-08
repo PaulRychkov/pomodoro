@@ -98,6 +98,7 @@ func buildStack(dir string, cfg stackConfig) (*stack, error) {
 		Tasks:     tasksclient.New(cfg.tasksURL, "tasks"),
 		Settings:  eng.Settings,
 		Completed: func() int { return eng.Snapshot().CompletedToday },
+		Focus:     eng,
 		Now:       cfg.clock.Now,
 	}
 	eng.SetDurationProvider(planSvc.SlotDurations)
@@ -119,7 +120,14 @@ func buildStack(dir string, cfg stackConfig) (*stack, error) {
 				}
 				refreshPlan()
 			}()
-		case "day_rolled", "started", "stopped":
+		case "started":
+			go func() {
+				if err := planSvc.LinkActive(context.Background()); err != nil {
+					cfg.log.Warn("привязка помидора к слоту плана", zap.Error(err))
+				}
+				refreshPlan()
+			}()
+		case "day_rolled", "stopped":
 			go refreshPlan()
 		}
 	})

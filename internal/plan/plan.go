@@ -22,6 +22,7 @@ type Service struct {
 	Settings  func() models.Settings
 	Completed func() int
 	Now       func() time.Time
+	Focus     Focuser
 
 	building sync.Mutex
 	mu       sync.Mutex
@@ -84,6 +85,9 @@ type SlotView struct {
 	Pinned             bool            `json:"pinned"`
 	Done               bool            `json:"done"`
 	Overflow           bool            `json:"overflow"`
+	SessionState       string          `json:"session_state"`
+	ElapsedSeconds     *int            `json:"elapsed_seconds"`
+	RemainingSeconds   *int            `json:"remaining_seconds"`
 }
 
 type SlotUpdate struct {
@@ -119,7 +123,7 @@ func (s *Service) day(ctx context.Context, refresh bool) ([]SlotView, error) {
 	}
 	due, dueErr := s.Tasks.DueToday(ctx, now)
 	tasksOK := dueErr == nil
-	rt := s.runtime(ctx, now)
+	rt := s.runtime(ctx, now, rows)
 	dayStart, _ := dayBounds(settings)
 
 	build := func(proj projection) error {
@@ -168,6 +172,7 @@ func (s *Service) day(ctx context.Context, refresh bool) ([]SlotView, error) {
 			Done:               sl.Idx < rt.completed,
 			Overflow:           sl.Overflow,
 		}
+		rt.sessions.describe(&view, sl, rt.completed)
 		if start := proj.starts[i]; start >= 0 {
 			view.StartMinutes = &start
 			if !view.Done {
@@ -217,29 +222,31 @@ func windowsChanged(rows []models.PlanSlot, frozen int, ps []period, now int, d 
 	return false
 }
 
-func (s *Service) runtime(ctx context.Context, now time.Time) dayRuntime {
+func (s *Service) runtime(ctx context.Context, now time.Time, rows []models.PlanSlot) dayRuntime {
 	rt := dayRuntime{now: minuteOfDay(now), completed: s.Completed(), lastFocusEnd: -1}
+	current := s.activeSession(ctx)
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	if sessions, err := s.Store.Sessions().ListRange(ctx, dayStart, now.Add(time.Second)); err == nil {
-		sort.SliceStable(sessions, func(i, j int) bool { return sessions[i].StartedAt.Before(sessions[j].StartedAt) })
-		for _, ses := range sessions {
-			if ses.Kind == models.KindFocus && ses.Outcome != nil && *ses.Outcome == models.OutcomeCompleted {
-				rt.past = append(rt.past, minuteOfDay(ses.StartedAt.Local()))
-			}
-		}
-		if n := len(sessions); n > 0 {
-			last := sessions[n-1]
-			if last.Kind == models.KindFocus && last.EndedAt != nil && last.Outcome != nil &&
-				*last.Outcome == models.OutcomeCompleted && sameDay(*last.EndedAt, now) {
-				rt.lastFocusEnd = minuteOfDay(last.EndedAt.Local())
-			}
+	sessions, err := s.Store.Sessions().ListRange(ctx, dayStart, now.Add(time.Second))
+	if err != nil {
+		sessions = nil
+	}
+	rt.sessions = collectDaySessions(now, sessions, rows, rt.completed, current)
+	rt.past = rt.sessions.doneStarts()
+	var lastEnded *models.Session
+	for i := range sessions {
+		ses := &sessions[i]
+		if ses.EndedAt != nil && (lastEnded == nil || ses.EndedAt.After(*lastEnded.EndedAt)) {
+			lastEnded = ses
 		}
 	}
-	if a, err := s.Store.Sessions().FindActive(ctx); err == nil && a != nil {
+	if lastEnded != nil && isCompletedFocus(*lastEnded) && sameDay(*lastEnded.EndedAt, now) {
+		rt.lastFocusEnd = minuteOfDay(lastEnded.EndedAt.Local())
+	}
+	if current != nil {
 		rt.active = &activeSlot{
-			startMin:     minuteOfDay(a.StartedAt.Local()),
-			remainingMin: (a.RemainingSeconds(now) + 59) / 60,
-			isFocus:      a.Kind == models.KindFocus,
+			startMin:     minuteOfDay(current.StartedAt.Local()),
+			remainingMin: (current.RemainingSeconds(now) + 59) / 60,
+			isFocus:      current.Kind == models.KindFocus,
 		}
 	}
 	return rt
@@ -341,7 +348,7 @@ func (s *Service) HandleFocusCompleted(ctx context.Context) (string, bool, error
 	if m := secToMin(last.FocusSeconds); m != nil && *m > 0 {
 		minutes = *m
 	}
-	if focus, ok := s.lastCompletedFocusSeconds(ctx, now); ok {
+	if focus, ok := s.completedFocusSeconds(ctx, now, last.SessionID); ok {
 		minutes = (focus + 30) / 60
 	}
 	if minutes > 0 {
@@ -362,18 +369,28 @@ func (s *Service) HandleFocusCompleted(ctx context.Context) (string, bool, error
 	return ext, done, err
 }
 
-func (s *Service) lastCompletedFocusSeconds(ctx context.Context, now time.Time) (int, bool) {
+func (s *Service) completedFocusSeconds(ctx context.Context, now time.Time, linked *uuid.UUID) (int, bool) {
+	if linked != nil {
+		if ses, err := s.Store.Sessions().Get(ctx, *linked); err == nil && ses != nil && isCompletedFocus(*ses) {
+			return ses.ElapsedFocusSeconds(), true
+		}
+	}
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	sessions, err := s.Store.Sessions().ListRange(ctx, dayStart, now.Add(time.Minute))
 	if err != nil {
 		return 0, false
 	}
-	for _, ses := range sessions {
-		if ses.Kind == models.KindFocus && ses.Outcome != nil && *ses.Outcome == models.OutcomeCompleted {
-			return ses.ElapsedFocusSeconds(), true
+	var latest *models.Session
+	for i := range sessions {
+		ses := &sessions[i]
+		if isCompletedFocus(*ses) && (latest == nil || ses.EndedAt.After(*latest.EndedAt)) {
+			latest = ses
 		}
 	}
-	return 0, false
+	if latest == nil {
+		return 0, false
+	}
+	return latest.ElapsedFocusSeconds(), true
 }
 
 func (s *Service) Candidates(ctx context.Context) ([]tasksclient.TaskOption, error) {

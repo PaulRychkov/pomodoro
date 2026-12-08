@@ -1,119 +1,86 @@
-# UI e2e-тесты (Playwright)
+# UI e2e tests (Playwright)
 
-Браузерные тесты таймера и плана дня. Против настоящего бэкенда: SQLite, engine, plan, handler и собранный
-фронтенд поднимает тестовый сервер `cmd/uitest-server` — он повторяет проводку `mobile.Start`, но с
-управляемыми часами и фейковым task-planner на том же порту.
+Browser tests of the timer and the day plan. They run against the real backend: the test server `cmd/uitest-server` brings up SQLite, engine, plan, handler and the built frontend. It repeats the wiring of `mobile.Start`, with a controlled clock and a fake task planner on the same port.
 
-## Запуск
+## Running
 
 ```bash
-# 1. собрать фронтенд (нужен один раз и после каждой правки frontend/src)
+# 1. build the frontend (once and after every change in frontend/src)
 npm --prefix frontend ci
 npm --prefix frontend run build
 
-# 2. поставить Playwright (браузер не скачивается: используется Chromium из PLAYWRIGHT_BROWSERS_PATH)
+# 2. install Playwright (no browser download: Chromium comes from PLAYWRIGHT_BROWSERS_PATH)
 cd uitest
 npm ci
 
-# 3. прогнать
-npx playwright test                      # оба проекта: desktop 1280x900 и mobile 390x844
+# 3. run
+npx playwright test                      # both projects: desktop 1280x900 and mobile 390x844
 npx playwright test --project=desktop
 npx playwright test tests/timer.spec.ts -g "пауза"
-npx playwright test --ui                 # интерактивный режим
+npx playwright test --ui                 # interactive mode
 ```
 
-Playwright сам запускает `go run ../cmd/uitest-server -web ../frontend/dist` и ждёт `/__test/clock`
-(первая компиляция Go занимает до пары минут). Уже запущенный сервер переиспользуется (вне CI).
+Playwright starts `go run ../cmd/uitest-server -web ../frontend/dist` itself and waits for `/__test/clock` (the first Go build takes up to a couple of minutes). A server that is already running is reused outside CI.
 
-Переменные окружения:
+Environment variables:
 
-| Переменная        | Назначение                                                              |
-|-------------------|-------------------------------------------------------------------------|
-| `UITEST_PORT`     | порт сервера (по умолчанию 18090) — чтобы два прогона не делили стенд   |
-| `UITEST_WEB`      | каталог собранного фронтенда (по умолчанию `../frontend/dist`)          |
-| `UITEST_CHROMIUM` | путь к бинарнику Chromium, если нужен конкретный                        |
+- `UITEST_PORT` — server port, 18090 by default, so two runs do not share one server.
+- `UITEST_WEB` — directory of the built frontend, `../frontend/dist` by default.
+- `UITEST_CHROMIUM` — path to a specific Chromium binary.
 
-Версия `@playwright/test` закреплена на 1.56.1: ей соответствует Chromium revision 1194 из `/opt/pw-browsers`.
-При смене версии проверьте `node_modules/playwright-core/browsers.json` — ревизия должна совпасть
-с установленной (`ls /opt/pw-browsers`), иначе задайте `UITEST_CHROMIUM`. `playwright install` не нужен.
+`@playwright/test` is pinned to 1.56.1, which matches Chromium revision 1194 in `/opt/pw-browsers`. After a version change check `node_modules/playwright-core/browsers.json`: the revision must match the installed one (`ls /opt/pw-browsers`), otherwise set `UITEST_CHROMIUM`. `playwright install` is not needed.
 
-Тесты идут в одном воркере: у сервера одно общее состояние. Каждый тест начинает с `reset()`.
+Tests run in one worker because the server has one shared state. Every test starts with `reset()`.
 
-## Тестовый сервер
+## Test server
 
 `go run ./cmd/uitest-server [-addr 127.0.0.1:18090] [-web frontend/dist] [-tz Asia/Qyzylorda] [-data DIR]`
 
-SQLite-файлы лежат в `$TMPDIR/uitest-server-<порт>` (по умолчанию; каталог чистится при старте, а при
-штатной остановке удаляется).
+SQLite files live in `$TMPDIR/uitest-server-<port>` by default; the directory is cleaned at start and removed on a normal shutdown.
 
-`-tz` выставляет `time.Local`, поэтому план дня не зависит от часового пояса машины (браузер в
-`playwright.config.ts` тоже работает в `Asia/Qyzylorda`).
+`-tz` sets `time.Local`, so the day plan does not depend on the time zone of the machine (the browser in `playwright.config.ts` uses the same zone).
 
-### Часы
+### Clock
 
-Фейковые часы — реальное время плюс сдвиг: таймеры тикают сами, а тест может перепрыгнуть вперёд.
-Одни и те же часы у движка и у `plan.Service.Now`. Браузер живёт по настоящему времени: циферблат
-отсчитывает вниз локально и подхватывает сдвиг сервера при следующем опросе состояния (раз в секунду).
+The fake clock is real time plus an offset: timers tick by themselves and a test can jump forward. The engine and `plan.Service.Now` share it. The browser lives in real time: the dial counts down locally and picks up the server offset at the next state poll, once a second.
 
-Ограничение: `rpc/sessions-today` и `GET /sessions` берут границы дня из `time.Now()`, а не из часов
-движка. Поэтому дата фейковых часов должна совпадать с реальной датой: `now: "05:50"` (только время)
-всегда означает «сегодня» и безопасно. Прыжок через полночь список «Помидоры сегодня» не переживёт.
+Limitation: `rpc/sessions-today` and `GET /sessions` take day bounds from `time.Now()`, not from the engine clock. So the date of the fake clock must match the real date: `now: "05:50"` (time only) always means today and is safe. The "Today's pomodoros" list does not survive a jump over midnight.
 
-### Управляющее API (`/__test/*`)
+### Control API (`/__test/*`)
 
-| Запрос                              | Тело / ответ                                                                                                 |
-|-------------------------------------|--------------------------------------------------------------------------------------------------------------|
-| `POST /__test/reset`                | `{"now", "tasks", "settings"}`, все поля необязательные; ответ `{now, offset_ms, state}`                      |
-| `POST /__test/clock`                | `{"now": "..."}` или `{"advance_seconds": N}`; после сдвига сразу `engine.Tick`; ответ как у reset            |
-| `GET /__test/clock`                 | `{now, offset_ms}`                                                                                           |
-| `GET /__test/tasks-log`             | вызовы planner: `[{at, kind: progress\|complete, occurrence_id, task_id, date, minutes}]`                    |
-| `DELETE /__test/tasks-log`          | очистить журнал                                                                                              |
-| `GET` / `PUT /__test/tasks`         | прочитать / заменить фикстуру (журнал и выполненные вхождения сохраняются)                                   |
+- `POST /__test/reset` — body `{"now", "tasks", "settings"}`, all optional; answers `{now, offset_ms, state}`.
+- `POST /__test/clock` — `{"now": "..."}` or `{"advance_seconds": N}`; runs `engine.Tick` right after the jump and answers like reset.
+- `GET /__test/clock` — `{now, offset_ms}`.
+- `GET /__test/tasks-log` — planner calls `[{at, kind: progress|complete, occurrence_id, task_id, date, minutes}]`.
+- `DELETE /__test/tasks-log` — clear the log.
+- `GET` and `PUT /__test/tasks` — read or replace the fixture (the log and completed occurrences are kept).
 
-`reset` пересоздаёт всё: новая временная БД (те же миграции, что в `mobile.go`), новые engine, plan и handler;
-активный handler подменяется атомарно, старый стек гасится. Без `tasks` фикстура — будний день пользователя.
+`reset` recreates everything: a new temporary database (the same migrations as `mobile.go`), new engine, plan and handler. The active handler is swapped atomically and the old stack is shut down. Without `tasks` the fixture is a realistic weekday.
 
-* `now` — RFC3339, `2026-10-05T05:50:00` (в tz сервера) или `05:50` (это время сегодняшнего дня).
-  По умолчанию в `helpers.reset` — `05:50`.
-* `tasks` — `{"tasks": [...], "topics": [...]}` или просто массив задач; пропущенная часть остаётся
-  по умолчанию, `{"tasks": []}` — день без задач (удобно для чисто таймерных тестов, `NO_TASKS`).
-* `settings` — частичный JSON поверх `models.DefaultSettings()` (`overlay` мёржится по полям):
-  `{"focus_duration_seconds": 600, "auto_start_break": true, "day_blocks": [1, 2]}`.
+- `now` — RFC3339, `2026-10-05T05:50:00` (in the server zone) or `05:50` (that time today). `helpers.reset` uses `05:50` by default.
+- `tasks` — `{"tasks": [...], "topics": [...]}` or just an array of tasks; a missing part stays default, `{"tasks": []}` is a day without tasks (handy for pure timer tests, `NO_TASKS`).
+- `settings` — partial JSON over `models.DefaultSettings()` (`overlay` is merged by field): `{"focus_duration_seconds": 600, "auto_start_break": true, "day_blocks": [1, 2]}`.
 
-Фикстура по умолчанию: события без помидоров (`requires_pomodoro=false`) «Сборы в зал» 400 мин/20,
-«Зал» 420/40, «Дорога из зала» 460/20, «Обед» 840/60; окно «Работа» 600/540 (`requires_pomodoro=true`,
-приоритет 3); гибкие задачи «Поиск работы» 120 (p3), «Работа с ИИ и другое» 75 (p2), «Английский» 60 (p2),
-«Слепая печать» 40 (p2); темы «Карьера», «Развитие», «ИИ».
+Default fixture: events without pomodoros (`requires_pomodoro=false`) at 400 min for 20, 420 for 40, 460 for 20 and 840 for 60; the window "Работа" at 600 for 540 (`requires_pomodoro=true`, priority 3); flexible tasks of 120 (p3), 75, 60 and 40 minutes (p2); three topics.
 
-### Фейковый task-planner (`/__tasks/api/v1/...`)
+### Fake task planner (`/__tasks/api/v1/...`)
 
-Тот, что читает `tasksclient`: `GET /topics`, `GET /tasks`, `GET /occurrences?from&to&status` (у каждой
-задачи одно вхождение на каждый день диапазона, с вложенным `task`), `POST /occurrences/{id}/progress`
-(`{"minutes": N}`) и `POST /occurrences/{id}/complete`. Идентификатор вхождения — `occ_<yyyy-mm-dd>_<task id>`.
-Выполненное вхождение исчезает из `status=pending`.
+The API that `tasksclient` reads: `GET /topics`, `GET /tasks`, `GET /occurrences?from&to&status` (every task has one occurrence per day of the range, with the nested `task`), `POST /occurrences/{id}/progress` (`{"minutes": N}`) and `POST /occurrences/{id}/complete`. An occurrence id is `occ_<yyyy-mm-dd>_<task id>`. A completed occurrence disappears from `status=pending`.
 
-Каждый стек получает свой URL `http://<addr>/__tasks/g<N>` (N растёт с каждым `reset`): запоздавший вызов
-из горутины прошлого теста получает 410 и не попадает в журнал следующего. Путь без `g<N>`
-(`/__tasks/api/v1/...`) всегда обслуживает текущее состояние — им пользуются тесты и `curl`.
+Every stack gets its own URL `http://<addr>/__tasks/g<N>` (N grows with every `reset`): a late call from a goroutine of the previous test gets 410 and does not reach the log of the next one. The path without `g<N>` (`/__tasks/api/v1/...`) always serves the current state; tests and `curl` use it.
 
-## Селекторы
+## Selectors
 
-Основной способ — `data-testid` (см. `PomodoroPage` в `tests/helpers.ts`). Запасные селекторы по роли и
-русскому тексту кнопок («Фокус», «Перерыв», «Пауза», «Продолжить», «Завершить», «Стоп») подхватываются
-через `locator.or(...)`, так что страница-объект работает и на сборке без части testid.
+The main way is `data-testid` (see `PomodoroPage` in `tests/helpers.ts`). Fallback selectors by role and by the Russian button text are joined through `locator.or(...)`, so the page object also works on a build that lacks some test ids. Buttons of plan slots (`slot-control`) carry their own labels so they never collide with the main buttons.
 
-UI узнаёт об изменениях состояния опросом `/api/v1/rpc/state` раз в секунду (в браузерном режиме
-нет push-событий), поэтому после действия ждите ожиданиями `expect(...)`, а не мгновенным чтением.
+In browser mode there are no push events: the UI learns about state changes by polling `/api/v1/rpc/state` once a second. After an action wait with `expect(...)` instead of reading at once.
 
-## Файлы
+## Files
 
-* `tests/helpers.ts` — `reset`, `setClock`, `advance`, `getClock`, `tasksLog`, `putTasks`, `getState`, `getSettings`, `PomodoroPage`
-* `tests/timer.spec.ts` — фокус, пауза, «Завершить» (частичный зачёт), «Стоп», автозавершение по часам, перерывы,
-  автостарт, список «Помидоры сегодня», настройки
-* `tests/harness.spec.ts` — проверка самого стенда: часы, reset, фейковый planner
-* `tests/plan.spec.ts` + `tests/plan-helpers.ts` — план дня: периоды и их границы, доля и чередование в окне
-  «Работа», циферблат в простое по плану, опоздание и пересчёт, идущий помидор и пауза, завершение,
-  конец дня и «Не влезли в день», правка слотов (задача, метка, длительности, пикер), обновление, сетка настроек
-* `tests/settings.spec.ts` — границы дня и их проверка, доля окна 0/100, длительности и блоки, автостарт,
-  пресеты по дням недели, звук окончания
-* `tests/sessions.spec.ts` — «Помидоры сегодня»: перепривязка к метке и задаче, частичный зачёт, брошенный помидор
+- `tests/helpers.ts` — `reset`, `setClock`, `advance`, `getClock`, `tasksLog`, `putTasks`, `getState`, `getSettings`, `PomodoroPage`.
+- `tests/timer.spec.ts` — focus, pause, early finish with partial credit, stop, finishing by the clock, breaks, autostart, today's sessions, settings.
+- `tests/harness.spec.ts` — checks of the server itself: clock, reset, fake planner.
+- `tests/plan.spec.ts` and `tests/plan-helpers.ts` — day plan: periods and their bounds, window share and alternation, the idle dial from the plan, being late and the recount, a running pomodoro and pause, finishing, the end of the day and "did not fit today", slot edits (task, label, lengths, picker), refresh, the settings grid.
+- `tests/switch.spec.ts` — starting another pomodoro from the plan: the running one is parked with its elapsed time, the chosen one runs, never-started slots show no time, a parked pomodoro resumes from its slot and from the main button.
+- `tests/settings.spec.ts` — day bounds and their validation, window share 0 and 100, lengths and blocks, autostart, weekday presets, end sound.
+- `tests/sessions.spec.ts` — today's sessions: rebinding to a label and to a task, partial credit, an abandoned pomodoro.

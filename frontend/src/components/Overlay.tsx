@@ -36,7 +36,10 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
           <TimerPie size={o.size} fraction={fraction} color={color} />
         </div>
         {active && taskTitle && (
-          <div className="pointer-events-none absolute inset-x-1 top-1 flex justify-center opacity-0 transition group-hover:opacity-100">
+          <div
+            className="pointer-events-none absolute inset-x-1 flex justify-center opacity-0 transition group-hover:opacity-100"
+            style={{ top: "22%" }}
+          >
             <span data-testid="overlay-task" className="max-w-full truncate rounded bg-slate-800/85 px-1.5 py-0.5 text-[10px] font-medium text-white">
               {taskTitle}
             </span>

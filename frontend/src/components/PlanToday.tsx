@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, RefreshCw } from "lucide-react";
+import { ChevronDown, Pause, Play, RefreshCw } from "lucide-react";
 import { api } from "../api";
-import { fmtClock } from "../time";
+import { fmtClock, fmtElapsed } from "../time";
 import type { PickerNode, Phase, PlanSlot, SlotPatch } from "../types";
 import TaskTreePicker from "./TaskTreePicker";
 
@@ -12,6 +12,8 @@ interface PlanTodayProps {
   paused: boolean;
   defaultFocusMin: number;
   defaultBreakMin: number;
+  liveElapsed: number | null;
+  onControl: (action: Promise<unknown>) => void;
   onPlanChanged: (plan: PlanSlot[]) => void;
 }
 
@@ -83,6 +85,8 @@ export default function PlanToday({
   paused,
   defaultFocusMin,
   defaultBreakMin,
+  liveElapsed,
+  onControl,
   onPlanChanged,
 }: PlanTodayProps) {
   const [plan, setPlan] = useState<PlanSlot[]>([]);
@@ -170,6 +174,52 @@ export default function PlanToday({
 
   const slotText = (s: PlanSlot) => s.task?.title_snapshot || s.label || "—";
 
+  const runningHere = (s: PlanSlot) => s.idx === completedToday && focusing;
+
+  const elapsedOf = (s: PlanSlot): number | null => {
+    if (runningHere(s) && liveElapsed != null) return liveElapsed;
+    return s.elapsed_seconds;
+  };
+
+  const showElapsed = plan.some((s) => elapsedOf(s) != null);
+
+  const sessionStateOf = (s: PlanSlot): string => {
+    if (runningHere(s)) return paused ? "paused" : "running";
+    return s.session_state;
+  };
+
+  const control = (s: PlanSlot) => {
+    if (s.done) {
+      return (
+        <span className="w-6 shrink-0 text-center text-xs tabular-nums text-muted">{s.idx + 1}</span>
+      );
+    }
+    const here = runningHere(s);
+    const running = here && !paused;
+    const aside = focusing ? ", текущий встанет на паузу" : idle ? "" : ", перерыв закончится";
+    const title = running
+      ? "Поставить этот помидор на паузу"
+      : here
+        ? "Продолжить этот помидор"
+        : (s.session_state === "paused" ? "Продолжить этот помидор" : "Начать этот помидор") + aside;
+    return (
+      <button
+        data-testid="slot-control"
+        data-action={running ? "pause" : here ? "resume" : "start"}
+        className={
+          "flex h-6 w-6 shrink-0 items-center justify-center rounded-full disabled:opacity-40 " +
+          (here ? "bg-primary text-white hover:bg-primary-dark" : "text-muted hover:bg-primary/10 hover:text-primary-dark")
+        }
+        title={title}
+        aria-label={title}
+        disabled={busy}
+        onClick={() => onControl(running ? api.pause() : here ? api.resume() : api.startSlot(s.idx))}
+      >
+        {running ? <Pause size={12} /> : <Play size={12} />}
+      </button>
+    );
+  };
+
   const focusLock = (s: PlanSlot): string | null => {
     if (s.done) return "Помидор уже выполнен — длительность не изменить";
     if (focusing && s.idx === completedToday) return "Помидор идёт — длительность не изменить";
@@ -235,6 +285,8 @@ export default function PlanToday({
                   const isActive = s.idx === completedToday;
                   const fLock = focusLock(s);
                   const bLock = breakLock(s);
+                  const elapsed = elapsedOf(s);
+                  const sessionState = sessionStateOf(s);
                   return (
                     <div
                       key={s.idx}
@@ -246,29 +298,39 @@ export default function PlanToday({
                       data-start={s.start_minutes ?? ""}
                       data-end={s.end_minutes ?? ""}
                       data-window-id={s.window_id ?? ""}
+                      data-session-state={sessionState}
+                      data-elapsed={elapsed ?? ""}
                       className={
-                        "flex items-center gap-1.5 rounded-lg px-1 py-0.5 " +
+                        "relative flex items-center gap-1.5 rounded-lg px-1 py-0.5 " +
                         (s.done ? "opacity-45 " : "") +
                         (muted ? "opacity-70 " : "") +
-                        (pickerFor === s.idx ? "relative z-30 " : "") +
+                        (pickerFor === s.idx ? "z-30 " : "") +
                         (isActive ? "bg-primary/10 ring-1 ring-primary/40" : "")
                       }
                     >
-                      <span
-                        className={
-                          "w-5 shrink-0 text-right text-xs tabular-nums " +
-                          (isActive ? "font-semibold text-primary-dark" : "text-muted")
-                        }
-                      >
-                        {isActive ? (focusing ? "▶" : "•") : s.idx + 1}
-                      </span>
+                      {control(s)}
                       <span
                         data-testid="slot-start"
                         className={"w-10 shrink-0 text-xs tabular-nums " + (s.done ? "text-slate-400" : "text-muted")}
                       >
                         {s.start_minutes == null ? "" : fmtClock(s.start_minutes)}
                       </span>
-                      <div className="relative min-w-0 flex-1">
+                      <span
+                        data-testid="slot-elapsed"
+                        title={elapsed == null ? undefined : "Прошло фокуса"}
+                        className={
+                          (showElapsed ? "w-11 " : "hidden ") +
+                          "shrink-0 text-right text-xs tabular-nums " +
+                          (sessionState === "running"
+                            ? "font-semibold text-primary-dark"
+                            : sessionState === "paused"
+                              ? "text-amber-600"
+                              : "text-muted")
+                        }
+                      >
+                        {elapsed == null ? "" : fmtElapsed(elapsed)}
+                      </span>
+                      <div className="min-w-0 flex-1 sm:relative">
                         <button
                           data-testid="slot-task"
                           className={

@@ -18,6 +18,7 @@ func (h *Handler) rpcRoutes(api *gin.RouterGroup) {
 	rpc.POST("/start-focus", h.rpcStartFocus)
 	rpc.POST("/start-break", h.rpcStartBreak)
 	rpc.POST("/start-next", h.rpcStartNext)
+	rpc.POST("/start-slot", h.rpcStartSlot)
 	rpc.POST("/pause", h.rpcState(func(c *gin.Context) (engine.State, error) { return h.engine.Pause(c.Request.Context()) }))
 	rpc.POST("/resume", h.rpcState(func(c *gin.Context) (engine.State, error) { return h.engine.Resume(c.Request.Context()) }))
 	rpc.POST("/stop", h.rpcStop)
@@ -72,6 +73,22 @@ func (h *Handler) rpcStartNext(c *gin.Context) {
 	}
 	h.rpcState(func(c *gin.Context) (engine.State, error) {
 		return h.engine.StartNext(c.Request.Context(), engine.Binding{Label: b.Label, Task: b.Task})
+	})(c)
+}
+
+func (h *Handler) rpcStartSlot(c *gin.Context) {
+	var body struct {
+		Idx int `json:"idx"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	h.rpcState(func(c *gin.Context) (engine.State, error) {
+		if err := h.plan.StartSlot(c.Request.Context(), body.Idx); err != nil {
+			return engine.State{}, err
+		}
+		return h.engine.Snapshot(), nil
 	})(c)
 }
 
@@ -246,4 +263,3 @@ func (h *Handler) rpcAssignPreset(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, out)
 }
-

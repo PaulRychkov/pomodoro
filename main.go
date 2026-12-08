@@ -32,10 +32,6 @@ func main() {
 	defer func() { _ = log.Sync() }()
 
 	app := NewApp(cfg, log)
-	if err := app.initBackend(); err != nil {
-		log.Error("backend init failed", zap.Error(err))
-		app.initErr = err
-	}
 
 	err = wails.Run(&options.App{
 		Title:     "Pomodoro",
@@ -73,7 +69,7 @@ func (s *soundHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/sound/default":
 		writeDefaultChime(w)
 	case "/sound/custom":
-		if s.app.engine == nil {
+		if s.app.backend() != nil {
 			writeDefaultChime(w)
 			return
 		}

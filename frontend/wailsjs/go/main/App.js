@@ -106,6 +106,10 @@ export function StartNext(arg1) {
   return window['go']['main']['App']['StartNext'](arg1);
 }
 
+export function StartSlot(arg1) {
+  return window['go']['main']['App']['StartSlot'](arg1);
+}
+
 export function Stop(arg1) {
   return window['go']['main']['App']['Stop'](arg1);
 }

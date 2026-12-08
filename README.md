@@ -1,152 +1,161 @@
-# Pomodoro — помидор-таймер экосистемы
+# pomodoro — pomodoro timer of the activization ecosystem
 
-Настольное приложение под Windows 10/11 (Wails v2): единый Go-процесс с UI на React, embedded REST/MCP API и публикацией событий в Kafka. Главный источник фактов работы для бота-мотиватора: «помидоры идут — работа идёт».
+Desktop app for Windows 10/11 built with Wails v2: one Go process with a React UI, an embedded REST/MCP API and events published to Kafka. The same engine, plan and frontend also run on Android. It is the main source of work facts for the motivation bot: pomodoros running means work is happening.
 
-## Возможности
+## Features
 
-- Стейт-машина таймера: `idle → focus → short_break / long_break`. Структура дня берётся из плана: блок кончается длинным перерывом или границей периода, `day_blocks` в настройках лишь задаёт ритм длинных перерывов (после каждых `day_blocks[0]` помидоров внутри периода). В `idle` таймер показывает длительность следующей сессии по плану (`state.next_planned_seconds`), а не дефолт из настроек, под ним — «по плану в HH:MM»; перерыв после помидора — перерыв его слота; «помидор X из Y (блок N)» и `day_total`/`day_blocks` в `state` считаются по блокам плана.
-- Пауза/резюм с накоплением `paused_total_seconds` (по модели данных v1.0).
-- Досрочное завершение с частичным зачётом: кнопка «Завершить» (и такая же в оверлее) заканчивает фокус сейчас и засчитывает долю помидора по фактическому фокусу без пауз, округлённую до ближайшей из 0, ¼, ⅓, ½, ⅔, ¾, 1. Пока идёт фокус, под кнопками видно, сколько засчитается прямо сейчас. Доля хранится в `sessions.credit_twelfths` (в двенадцатых: 0, 3, 4, 6, 8, 9, 12 — без погрешностей), точное время фокуса — в `sessions.focus_seconds`. Доля 0 записывается как брошенный помидор и слот не сдвигает, но время всё равно сохраняется. «Стоп» — бросить без зачёта. В задачи (`POST /occurrences/{id}/progress`) уходят фактические минуты фокуса, а не плановые минуты слота; запись идёт только после фокуса, а не после перерыва. В списке помидоров дня у каждого — точное время и доля, в итоге дня — сумма засчитанного.
-- Автостарт перерыва после фокуса и фокуса после перерыва (настраивается).
-- «Висящие» сессии (сон/крэш) при следующем запуске закрываются как `interrupted`.
-- Привязка «что делал»: текстовая метка ИЛИ задача из внешнего источника (REST tasks, URL настраивается); ретро-привязка завершённых сессий за день.
-- План помидоров дня привязан ко времени суток. Активный день (`day_start_minutes` / `day_end_minutes`, по умолчанию 06:00–20:00) режется на периоды: свободное время между событиями и «окна» — задачи с фиксированным временем и помидорами (например, «Работа» 10:00–19:00). События без помидоров (`requires_pomodoro=false`: обед, зал, дорога) вырезаются из дня, всё за границами активного дня игнорируется. У каждого слота есть плановое время старта, слот не пересекает границу своего периода и конец дня. Число помидоров в дне определяет вместимость дня, а не сумма `day_blocks`. Гибкие задачи (`effort_minutes`, помидор ≈ длительность фокуса) получают оставшиеся слоты по трудозатратам и весу приоритета; не влезшее уходит в секцию «Не влезли в день» в конце плана, без времени. Каждый слот редактируется вручную (задача/метка + индивидуальные длительности фокуса/перерыва, `-1` — вернуть значение плана), правки переживают пересборку; «Фокус» берёт задачу из первого невыполненного слота.
-- Доля окна: `window_share_percent` (по умолчанию 67) от всех помидоров окна за день, включая сделанные (округление до ближайшего), достаётся задаче окна; остальные — другим задачам, равномерно по окну (при доле от 50% два «чужих» помидора подряд не идут). 100% — в окне только его задача, 0% — время окна полностью свободно для других задач. Помидоры задачи окна из своего окна не уходят; вхождение задачи-окна не закрывается автоматически до конца окна.
-- Подгон длин под периоды: каждый период заполняется ровно (`FitPeriod`) — фокус ужимается не ниже 2/3 настроенного, перерывы никогда не короче настроенных, длинный перерыв ставится после каждого блока из `day_blocks[0]` помидоров внутри периода. Если следующий период начинается вплотную, в конце текущего резервируется короткий перерыв, чтобы следующий начался вовремя. Пример (день 06:00–20:00, фокус 25 / перерывы 5 и 15, сборы 6:40–7:00, зал 7:00–7:40, дорога 7:40–8:00, «Работа» 10:00–19:00, обед 14:00–15:00): 24 помидора — 6:00–6:40 два по 17 минут (чистого фокуса больше, чем у одного на 25), 8:00–10:00 четыре, в каждой половине работы по восемь (16 в окне: 11 «Работе», 5 другим, равномерно), 19:00–20:00 два по 25. Ручная правка слота и пресет на день перекрывают автоматические длительности.
-- Пересчёт от факта: прогнозный старт слота — максимум из цепочки от текущего момента (идущий помидор, ожидающий перерыв, пауза) и его планового времени. Пришёл раньше — больше отдыха, опоздал — съедается период. Сделанные слоты показывают реальный старт, идущий держит свой. Если несделанный слот уже не помещается в свой период, план пересобирается от текущего момента (сделанные и идущий заморожены): текущий период укладывается заново (помидоры короче или меньше), рабочие окна остаются на своих временах, доля окна считается от всего окна. Расчёт полностью арифметический.
-- Автостарт перерыва по умолчанию выключен: план опирается на реальные моменты старта, поэтому перерыв начинается тогда, когда его начали.
-- Интерфейс плана: слоты сгруппированы по периодам с заголовками вида «10:00–14:00 · Работа» и счётчиком «Работа 5 из 8 · другие 3», в конце — «Не влезли в день · N». План перечитывается раз в минуту и при смене состояния. В браузерном/Android-режиме (опрос состояния) причины обновления (`started`, `completed`, `stopped`, `paused`, `resumed`, `settings`, `day_rolled`) выводятся из разницы снимков состояния, поэтому план, список сессий и сигнал окончания обновляются так же, как на десктопе.
-- Пресеты помидорного дня: текущий план (число слотов + длительности) сохраняется под именем и назначается на дни недели; в день с пресетом помидоры раскладываются из него по порядку (не влезающий в период переносится в следующий, не влезающие в день отбрасываются), без пресета — подгоном под периоды дня.
-- Прогресс дня: горизонтальные точки по блокам, длинные перерывы визуально отделены увеличенным расстоянием.
-- Оверлей: маленькое frameless always-on-top полупрозрачное окно поверх всех приложений с убывающим круговым таймером; перетаскивание мышью, размер/прозрачность/цифры настраиваются на лету; двойной клик по кругу (или Esc) — вернуть главное окно; при остановке таймера оверлей сам возвращается в главное окно.
-- Звук окончания: встроенный сигнал (go:embed) или свой файл (wav/mp3/ogg), воспроизведение на фронте через HTML Audio.
-- Персистентность: PostgreSQL 16 (GORM + golang-migrate), outbox → Kafka `pomodoro.events` (CloudEvents 1.0, только focus-события). Недоступность Kafka работе не мешает — события копятся в outbox.
+- Timer state machine `idle → focus → short_break / long_break`. The day structure comes from the plan: a block ends with a long break or at a period boundary, and `day_blocks` only sets the rhythm of long breaks (after every `day_blocks[0]` pomodoros inside a period). In `idle` the dial shows the length of the next planned session (`state.next_planned_seconds`) with "planned at HH:MM" under it; the break after a pomodoro is the break of its slot; "pomodoro X of Y (block N)", `day_total` and `day_blocks` in `state` are counted from the plan blocks.
+- Pause and resume with accumulated `paused_total_seconds`.
+- Early finish with partial credit: "Finish" (also in the overlay) ends the focus now and credits the share of the pomodoro by actual focus time without pauses, rounded to the nearest of 0, ¼, ⅓, ½, ⅔, ¾, 1. While a focus runs, the UI shows what would be credited right now. The share is stored in `sessions.credit_twelfths` (0, 3, 4, 6, 8, 9, 12), the exact focus time in `sessions.focus_seconds`. A zero share is recorded as an abandoned pomodoro and does not advance the plan, but the time is kept. "Stop" abandons without credit. Task progress (`POST /occurrences/{id}/progress`) receives the actual focus minutes, only after a focus.
+- Starting any planned pomodoro from the list. Every unfinished slot has its own start/pause button. Starting another slot parks the running focus (it is paused and its session stays open) and the chosen slot moves to the current position; the parked pomodoro goes right after it and keeps its elapsed time. Resuming a parked slot continues its session instead of starting a new one. Slots that have ever run show the elapsed focus time (running, paused or done); slots that never started show no time. When the current slot is parked, the main button resumes it.
+- Parked focus sessions from today survive a restart of the app. Hanging sessions from earlier days, and running ones after a crash or sleep, are closed as `interrupted` on the next start or at the day change.
+- Binding "what I was doing": a text label or a task from an external source (tasks REST, URL is configurable); finished sessions of the day can be rebound.
+- Day plan anchored to the time of day. The active day (`day_start_minutes` / `day_end_minutes`, 06:00–20:00 by default) is cut into periods: free time between events and windows, which are tasks with a fixed time and pomodoros (for example "Work" 10:00–19:00). Events without pomodoros (`requires_pomodoro=false`) are cut out of the day, everything outside the active day is ignored. Every slot has a planned start, and no slot crosses its period boundary or the end of the day. The number of pomodoros is the capacity of the day, not the sum of `day_blocks`. Flexible tasks (`effort_minutes`) get the remaining slots by effort and priority weight; what does not fit goes to "Did not fit today" at the end of the plan, without times. Every slot can be edited (task or label, its own focus and break lengths, `-1` returns the plan value), and edits survive rebuilds.
+- Window share: `window_share_percent` (67 by default) of all window pomodoros of the day, including done ones, go to the window task; the rest go to other tasks spread evenly through the window (with a share of 50% or more two foreign pomodoros never go in a row). 100% gives the window only to its task, 0% leaves the window free for other tasks.
+- Lengths fitted to periods: every period is filled exactly (`FitPeriod`). Focus shrinks to no less than 2/3 of the setting, breaks are never shorter than set, and a long break follows every block of `day_blocks[0]` pomodoros inside a period. If the next period starts right after, a short break is reserved at the end of the current one so the next starts on time. A per-slot edit and a day preset override the automatic lengths.
+- Recount from facts: the forecast start of a slot is the later of the chain from now (running pomodoro, pending break, pause) and its planned time. Done slots show their real start and the running one keeps its own. If an unfinished slot no longer fits its period, the plan is rebuilt from now with done and running slots frozen.
+- Plan UI: slots grouped by periods with headers like "10:00–14:00 · Work" and a counter "Work 5 of 8 · others 3". The plan rereads every minute and on every state change. In browser and Android mode the reasons of a change (`started`, `completed`, `stopped`, `paused`, `resumed`, `settings`, `day_rolled`) are derived from state snapshots, so the plan, the session list and the end signal update the same way as on desktop.
+- Day presets: the current plan (slot count and lengths) is saved under a name and assigned to weekdays; on such a day pomodoros are laid out from the preset in order.
+- Day progress: dots by blocks, long breaks are separated by wider gaps.
+- Overlay: a small frameless, always-on-top, translucent window with a shrinking circular timer. When a focus starts, the main window collapses into the overlay automatically and the overlay is placed at the top center of the screen with the top 20% of the circle off-screen. It can be dragged, size, opacity and digits are adjustable on the fly, a double click on the circle or Esc returns the main window, and it returns by itself when the timer stops.
+- Background startup: the window opens at once even when the database is not reachable yet (for example before the SSH tunnel is up) and keeps connecting with a backoff from 2 to 15 seconds.
+- End sound: a built-in chime (go:embed) or a custom file (wav, mp3, ogg), played by the frontend through HTML Audio.
+- Persistence: PostgreSQL 16 (GORM and golang-migrate), outbox to Kafka `pomodoro.events` (CloudEvents 1.0, focus events only). Kafka being down does not affect work: events wait in the outbox.
 
-## Структура
+## Structure
 
 ```
 pomodoro/
-├── main.go               входная точка Wails, asset handler звука
-├── app.go                App: биндинги для фронта, инициализация ядра, оверлей
-├── plan.go               биндинги плана дня и пресетов
-├── wails.json            конфиг Wails CLI
-├── docker-compose.yml    PostgreSQL 16 на порту 5434
-├── build/bin/            артефакт сборки (pomodoro.exe), в git не попадает
-├── frontend/             React 18 + TypeScript + Vite + Tailwind
+├── main.go               Wails entry point, sound asset handler
+├── app.go                App: frontend bindings, background core startup, overlay
+├── plan.go               day plan and preset bindings
+├── overlay_windows.go    Win32 placement of the overlay (top center, no activation)
+├── wails.json            Wails CLI config and version info
+├── docker-compose.yml    PostgreSQL 16 on port 5434
+├── frontend/             React 18, TypeScript, Vite, Tailwind
 │   └── src/
-│       ├── App.tsx                   главный экран, режимы main/overlay
-│       ├── api.ts                    обёртка над window.go / window.runtime
-│       └── components/               TimerRing, TimerPie, DayProgress, BindingPicker,
-│                                     PlanToday, SessionsToday, SettingsView, Overlay
+│       ├── App.tsx       main screen, main and overlay modes
+│       ├── api.ts        Wails bindings or REST adapter
+│       └── components/   TimerRing, TimerPie, DayProgress, BindingPicker,
+│                         PlanToday, SessionsToday, SettingsView, Overlay
+├── mobile/               gomobile package: engine, plan and REST on SQLite
+├── android/              Kotlin wrapper (WebView and settings)
+├── cmd/
+│   ├── sync-server/      server side of the phone sync
+│   └── uitest-server/    test server for the Playwright suite
+├── uitest/               Playwright UI tests
 └── internal/
-    ├── config/           viper: POMO_* поверх .env
-    ├── engine/           стейт-машина таймера (ядро бизнес-логики) + тесты
-    ├── plan/             план помидоров дня: слоты, распределение по effort, пресеты + тесты
-    ├── handler/          Gin REST /api/v1 + MCP /mcp + httptest-тесты
-    ├── relay/            outbox-релей → Kafka (sarama) + тесты
-    ├── tasksclient/      клиент внешнего источника задач + тесты
-    ├── store/            интерфейсы репозиториев, GORM-реализация
-    │   └── memstore/     in-memory реализация для тестов
-    ├── models/           GORM-модели: sessions, settings, plan_slots, presets,
-    │                     preset_schedule, events_outbox
-    ├── migrate/          golang-migrate, встроенные SQL-миграции
-    ├── sound/            встроенный сигнал ding.wav (go:embed)
+    ├── config/           viper: POMO_* over .env
+    ├── engine/           timer state machine, parked sessions
+    ├── plan/             day plan: periods, slots, effort split, presets, starting a slot
+    ├── handler/          Gin REST /api/v1, MCP /mcp, sync endpoints
+    ├── relay/            outbox relay to Kafka (sarama)
+    ├── syncer/           two-way sync of the phone and the PC
+    ├── tasksclient/      client of the external task source
+    ├── store/            repository interfaces, GORM implementation, memstore for tests
+    ├── models/           sessions, settings, plan_slots, presets, preset_schedule, events_outbox
+    ├── migrate/          golang-migrate, embedded SQL migrations for PostgreSQL and SQLite
+    ├── sqlitemigrate/    migration runner for SQLite
+    ├── sound/            built-in chime ding.wav
     └── logger/           zap
 ```
 
-## Запуск
+## Getting started
 
-1. PostgreSQL — в каталоге проекта (Docker в WSL):
-
-```powershell
-wsl -d Ubuntu-22.04 -- docker compose up -d
-```
-
-2. Kafka (опционально) — в каталоге `infra/` экосистемы:
+1. PostgreSQL in the project directory (Docker in WSL):
 
 ```powershell
 wsl -d Ubuntu-22.04 -- docker compose up -d
 ```
 
-3. Сборка и запуск:
+2. Kafka (optional) from `infra/` of the ecosystem meta repository.
+
+3. Build and run:
 
 ```powershell
 wails build
 .\build\bin\pomodoro.exe
 ```
 
-Фронт собирается автоматически (`-s` — пропустить пересборку фронта). Режим разработки: `wails dev`.
+The frontend is built automatically (`-s` skips it). Development mode: `wails dev`.
 
-## Конфигурация
+4. Install as a Windows app with `infra/windows/install-desktop-apps.ps1` from the meta repository: it copies the exe and `.env` to `%LOCALAPPDATA%\Programs\Activization\pomodoro`, adds a Start menu shortcut, an entry in Installed apps and a startup entry. Rerun it after every build to update; `-Uninstall` removes everything.
 
-`.env` в каталоге проекта или рядом с исполняемым файлом (образец — `.env.example`), переменные окружения с префиксом `POMO_` имеют приоритет.
+## Configuration
 
-| Переменная | По умолчанию | Смысл |
+`.env` in the project directory or next to the executable (see `.env.example`); environment variables with the `POMO_` prefix take precedence.
+
+| Variable | Default | Meaning |
 |---|---|---|
-| POMO_HTTP_PORT | 8082 | порт embedded API+MCP |
+| POMO_HTTP_PORT | 8082 | port of the embedded API and MCP |
+| POMO_DB_DRIVER | postgres | `postgres` or `sqlite` |
 | POMO_DB_HOST / POMO_DB_PORT | localhost / 5434 | PostgreSQL |
-| POMO_DB_USER / POMO_DB_PASSWORD / POMO_DB_NAME | pomodoro | доступ к БД |
+| POMO_DB_USER / POMO_DB_PASSWORD / POMO_DB_NAME | pomodoro | database access |
 | POMO_DB_SSLMODE | disable | sslmode |
-| POMO_KAFKA_BROKERS | localhost:9094 | брокеры через запятую |
-| POMO_KAFKA_TOPIC | pomodoro.events | топик событий |
-| POMO_TASKS_URL | http://localhost:8081 | внешний источник задач |
-| POMO_TASKS_SOURCE | tasks | значение `source` в привязке |
-| POMO_LOG_LEVEL | info | debug/info/warn/error |
+| POMO_DB_PATH | pomodoro.db | SQLite file |
+| POMO_KAFKA_BROKERS | localhost:9094 | comma-separated brokers |
+| POMO_KAFKA_TOPIC | pomodoro.events | event topic |
+| POMO_TASKS_URL | http://localhost:8081 | external task source |
+| POMO_TASKS_SOURCE | tasks | `source` value of a binding |
+| POMO_SYNC_URL / POMO_SYNC_TOKEN / POMO_SYNC_INTERVAL_SECONDS | empty / empty / 60 | two-way sync of sessions, settings, presets and schedule |
+| POMO_LOG_LEVEL | info | debug, info, warn, error |
 
-Пользовательские настройки таймера (длительности, блоки дня, автостарты, звук, оверлей, раскладка плана дня) живут в таблице `settings` и редактируются в UI и через MCP. Раскладка плана: `day_start_minutes` / `day_end_minutes` (активный день в минутах от полуночи, по умолчанию 360 / 1200 = 06:00–20:00; в UI — «Настройки → План дня», поля «Начало дня» и «Конец дня»), `window_share_percent` (по умолчанию 67) и `day_blocks` (ритм длинных перерывов). Настройки `plan_before_window_minutes` / `plan_after_window_minutes` убраны: колонки в БД остались, но не используются. Миграции: PostgreSQL `0009_day_bounds`, SQLite `0004_day_bounds` (границы дня в `settings`, плановое время/период/окно/«не влезло»/ручные длительности в `plan_slots`).
+User settings of the timer (lengths, day blocks, autostarts, sound, overlay, plan layout) live in the `settings` table and are edited in the UI and through MCP. Plan layout: `day_start_minutes` / `day_end_minutes` (360 / 1200 by default), `window_share_percent` (67) and `day_blocks` (rhythm of long breaks).
 
-Дополнительно (мобильное и синхронизация): `POMO_DB_DRIVER` (`postgres`/`sqlite`), `POMO_DB_PATH` (файл SQLite), `POMO_SYNC_URL` / `POMO_SYNC_TOKEN` / `POMO_SYNC_INTERVAL_SECONDS` — двусторонняя синхронизация сессий, настроек, пресетов и расписания с ПК.
+Migrations run at desktop startup. The latest are PostgreSQL `0010_parked_sessions` and SQLite `0005_parked_sessions`: only one running session is allowed instead of one open session, so a paused focus can stay open while another runs, and `plan_slots.session_id` links a slot to its session.
 
-## Мобильное приложение (Android)
+## Android
 
-Тот же движок помидора, тот же план и тот же фронтенд (`frontend/`) под телефон, без дублирования.
+The same engine, plan and frontend on a phone, without duplication.
 
-- `mobile/` — gomobile-пакет: движок + план + REST/RPC на **SQLite** (`ncruces/go-sqlite3`, без сисколлов — иначе seccomp Android убивает процесс) на `127.0.0.1:18082`, раздаёт собранный `frontend` как статику.
-- `android/` — Kotlin-обёртка (WebView + настройки: URL tasks, URL/токен синхронизации).
-- `frontend/src/api.ts` получил REST-адаптер: в Wails — через биндинги и события; в мобильном/браузере — через `/api/v1/rpc` и опрос состояния. Один и тот же React-код работает и на десктопе, и на телефоне.
+- `mobile/` — gomobile package: engine, plan and REST/RPC on SQLite (`ncruces/go-sqlite3`, no raw syscalls, otherwise Android seccomp kills the process) on `127.0.0.1:18082`, serving the built frontend.
+- `android/` — Kotlin wrapper: WebView and settings (tasks URL, sync URL and token).
+- `frontend/src/api.ts` talks to Wails bindings and events on desktop and to `/api/v1/rpc` with state polling on the phone and in a browser.
 
-Сборка: `deploy\build-android.ps1` (фронт → `mobile/webdist` → `gomobile bind` → gradle APK).
+Build: `deploy\build-android.ps1` (frontend → `mobile/webdist` → `gomobile bind` → gradle APK).
 
-## API (localhost:8082, префикс /api/v1)
+## API (localhost:8082, prefix /api/v1)
 
-- `GET /healthz` — статус.
-- `GET /api/v1/state` — снапшот стейт-машины (фаза, остаток, блоки дня).
-- `GET /api/v1/sessions?from&to` — сессии за период (RFC3339 или YYYY-MM-DD, по умолчанию сегодня).
-- `GET /api/v1/sessions/active` — активная сессия (`session: null`, если нет).
-- `POST /api/v1/sessions` — старт: `{kind: focus|break|next, label?, task?{source, external_id, title_snapshot}}`.
-- `POST /api/v1/sessions/{id}/stop` — `{outcome: completed|abandoned}` (по умолчанию abandoned). `completed` до конца таймера — досрочное завершение с частичным зачётом; в `state` появляется `credit_today` — сумма засчитанных долей за день.
-- `POST /api/v1/sessions/{id}/pause` / `POST /api/v1/sessions/{id}/resume` — пауза/резюм.
-- `PATCH /api/v1/sessions/{id}` — ретро-привязка `{label}` или `{task}`.
-- `GET /api/v1/settings` / `PUT /api/v1/settings` — настройки.
+- `GET /healthz` — status.
+- `GET /api/v1/state` — state machine snapshot (phase, remaining time, day blocks).
+- `GET /api/v1/sessions?from&to` — sessions of a period (RFC3339 or YYYY-MM-DD, today by default).
+- `GET /api/v1/sessions/active` — the running or paused session (`session: null` if none).
+- `POST /api/v1/sessions` — start: `{kind: focus|break|next, label?, task?{source, external_id, title_snapshot}}`.
+- `POST /api/v1/sessions/{id}/stop` — `{outcome: completed|abandoned}` (abandoned by default). `completed` before the timer ends is an early finish with partial credit; `state.credit_today` is the credited sum of the day.
+- `POST /api/v1/sessions/{id}/pause`, `POST /api/v1/sessions/{id}/resume` — pause and resume.
+- `PATCH /api/v1/sessions/{id}` — rebind `{label}` or `{task}`.
+- `GET /api/v1/settings`, `PUT /api/v1/settings` — settings.
+- `POST /api/v1/rpc/start-slot` — `{idx}`: start or resume the pomodoro of a plan slot, parking the running focus; returns the state snapshot. The other `/api/v1/rpc/*` calls serve the frontend in browser and Android mode.
 
-Ошибки: `{"error":{"code":"...","message":"..."}}` (`session_active`, `no_active_session`, `already_paused`, `not_paused`, `not_active`, `not_found`, `invalid_input`, `not_focus`).
+Errors: `{"error":{"code":"...","message":"..."}}` with codes `session_active`, `no_active_session`, `already_paused`, `not_paused`, `not_active`, `not_found`, `invalid_input`, `invalid_json`, `not_focus`, `slot_not_found`, `slot_done`.
 
-API рассчитано на локальное использование одним пользователем: аутентификации нет, CORS открыт (`*`), чтобы MCP-клиенты и локальные инструменты работали без настройки. Осознанный компромисс: любой сайт в браузере может дёргать `localhost:8082`; не выставляйте порт наружу.
+The API is meant for one local user: no authentication and open CORS (`*`), so MCP clients and local tools work without setup. Any website in the browser can call `localhost:8082`, so do not expose the port.
 
 ## MCP (localhost:8082/mcp, streamable HTTP)
 
-Тулы: `get_active_session`, `start_focus`, `stop_session`, `get_today_stats`, `get_day_plan`, `set_plan_slot` (задача/метка слота + индивидуальные `focus_minutes`/`break_minutes`, -1 — вернуть значение плана), `refresh_day_plan`, `update_plan_settings` (`day_start_minutes`, `day_end_minutes`, `window_share_percent`, `day_blocks`; пустой вызов возвращает текущие значения; после изменения план пересобирается сам).
+Tools: `get_active_session`, `start_focus`, `stop_session`, `get_today_stats`, `get_day_plan`, `set_plan_slot` (task or label of a slot and its own `focus_minutes` / `break_minutes`, -1 returns the plan value), `refresh_day_plan`, `update_plan_settings` (`day_start_minutes`, `day_end_minutes`, `window_share_percent`, `day_blocks`; an empty call returns the current values, the plan rebuilds after a change).
 
-## События (Kafka `pomodoro.events`, CloudEvents 1.0)
+## Events (Kafka `pomodoro.events`, CloudEvents 1.0)
 
-Только для focus-сессий: `pomodoro.started`, `pomodoro.completed`, `pomodoro.abandoned`, `pomodoro.interrupted`, `pomodoro.relabeled`. `subject` = session_id, payload несёт `task {source, external_id, title_snapshot} | null`, `label`, длительности. Завершающие события дополнительно несут `focus_seconds` (точный фокус без пауз), `credit` («3/4») и `credit_value` (0.75). Ключ партиции — aggregate_id.
+Focus sessions only: `pomodoro.started`, `pomodoro.completed`, `pomodoro.abandoned`, `pomodoro.interrupted`, `pomodoro.relabeled`. `subject` is the session id, the payload carries `task {source, external_id, title_snapshot} | null`, `label` and durations. Final events also carry `focus_seconds` (exact focus without pauses), `credit` ("3/4") and `credit_value` (0.75). The partition key is the aggregate id.
 
-## Тесты
+## Tests
 
 ```powershell
 go test ./...
 ```
 
-- `internal/engine` — стейт-машина: пауза/резюм с накоплением, блоки дня (в том числе из плана) и длинные перерывы, автостарты, interrupted при запуске, ролловер дня, ретро-привязка, валидация настроек, day_blocks и границ дня, `next_planned_seconds` в `idle` и после фокуса/перерыва.
-- `internal/plan` — периоды дня (вырезание событий, окна, границы дня), подгон длин помидоров под периоды (`FitPeriod`), инварианты на матрице «настройки × моменты пересборки» (слот не выходит за свой период и день), доля окна и равномерная раскладка, пересчёт от факта (раньше/позже плана, пауза, ожидающий перерыв), ручные правки слотов (закрепление переживает пересборку), «не влезли в день», пресеты, будний день пользователя (`TestPavelsWeekdayPlan`).
-- `internal/handler` — httptest: полный REST-контракт, коды ошибок.
-- `internal/relay` — конверт CloudEvents, порядок публикации, поведение при недоступной Kafka.
-- `internal/tasksclient` — поиск/фильтрация задач, обработка ошибок источника.
+- `internal/engine` — state machine: pause and resume, day blocks and long breaks, autostarts, interrupted sessions at startup, parked sessions (kept across a restart, switched and resumed, interrupted at the day change), day rollover, rebinding, settings validation, `next_planned_seconds`.
+- `internal/plan` — periods of the day, fitting lengths to periods, invariants over a matrix of settings and rebuild moments, window share and even spreading, recount from facts, manual slot edits, "did not fit today", presets, a realistic weekday plan, starting a slot (parking, moving content, linking outside starts).
+- `internal/handler` — httptest: the full REST contract and error codes.
+- `internal/store` — SQLite constraints, including parked sessions next to one running session.
+- `internal/relay` — CloudEvents envelope, publish order, Kafka being down.
+- `internal/tasksclient` — task search and filters, source errors.
 
-### UI-тесты
+### UI tests
 
-Playwright-набор в `uitest/` прогоняет все функции таймера в настоящем браузере при ширине десктопа (1280) и телефона (390) против тестового сервера `cmd/uitest-server` (управляемые часы, фейковый tasks API). Запуск: собрать фронтенд (`cd frontend && npm ci && npm run build`), затем `cd uitest && npm ci && npx playwright test`. Подробности (управляющее API стенда, фикстуры, селекторы) — в [uitest/README.md](uitest/README.md).
+The Playwright suite in `uitest/` drives every timer feature in a real browser at desktop (1280) and phone (390) widths against `cmd/uitest-server` (controlled clock, fake tasks API). Build the frontend (`npm --prefix frontend ci && npm --prefix frontend run build`), then `cd uitest && npm ci && npx playwright test`. Details are in [uitest/README.md](uitest/README.md).
 
-## Лицензия
+## License
 
-MIT, см. [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
