@@ -64,7 +64,7 @@ func (d dayVisits) ListVisits(_ context.Context, from, to time.Time) ([]models.B
 func TestActivityReportBrowserSectionAndTimeZone(t *testing.T) {
 	env := newEnv(t, nil)
 	w := env.do(t, http.MethodGet, "/api/v1/activity/report?date=2026-12-09&tz=Asia/Qyzylorda", nil)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"browser":{"visits":[],"youtube":[],"by_domain":[]}`) {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"timeline":[],"browser":{"visits":[],"youtube":[],"by_domain":[]}`) {
 		t.Fatalf("report with tz: %d %s", w.Code, w.Body.String())
 	}
 	w = env.do(t, http.MethodGet, "/api/v1/rpc/activity-report?date=2026-12-09&tz=Mars/Olympus", nil)

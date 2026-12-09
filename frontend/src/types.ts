@@ -149,7 +149,18 @@ export interface ActivityReport {
   pomodoros_paused_by_inactivity: number;
   pomodoros_paused_by_rest: number;
   segments: number;
+  timeline?: TimelineEntry[];
   browser?: BrowserReport;
+}
+
+export interface TimelineEntry {
+  start: string;
+  end: string;
+  kind: "useful" | "remote" | "rest" | "inactive_screen" | "unknown";
+  activity: string;
+  app: string;
+  title: string;
+  session_id: string;
 }
 
 export interface BrowserVisit {

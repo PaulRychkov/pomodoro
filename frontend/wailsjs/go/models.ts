@@ -120,6 +120,30 @@ export namespace activity {
 	        this.unknown_seconds = source["unknown_seconds"];
 	    }
 	}
+	export class TimelineEntry {
+	    start: string;
+	    end: string;
+	    kind: string;
+	    activity: string;
+	    app: string;
+	    title: string;
+	    session_id: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TimelineEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.start = source["start"];
+	        this.end = source["end"];
+	        this.kind = source["kind"];
+	        this.activity = source["activity"];
+	        this.app = source["app"];
+	        this.title = source["title"];
+	        this.session_id = source["session_id"];
+	    }
+	}
 	export class Report {
 	    date: string;
 	    totals: KindTotals;
@@ -129,6 +153,7 @@ export namespace activity {
 	    pomodoros_paused_by_inactivity: number;
 	    pomodoros_paused_by_rest: number;
 	    segments: number;
+	    timeline: TimelineEntry[];
 	    browser: browserhistory.Report;
 	
 	    static createFrom(source: any = {}) {
@@ -145,6 +170,7 @@ export namespace activity {
 	        this.pomodoros_paused_by_inactivity = source["pomodoros_paused_by_inactivity"];
 	        this.pomodoros_paused_by_rest = source["pomodoros_paused_by_rest"];
 	        this.segments = source["segments"];
+	        this.timeline = this.convertValues(source["timeline"], TimelineEntry);
 	        this.browser = this.convertValues(source["browser"], browserhistory.Report);
 	    }
 	

@@ -50,6 +50,7 @@ type Report struct {
 	PausedByIdle   int                   `json:"pomodoros_paused_by_inactivity"`
 	PausedByRest   int                   `json:"pomodoros_paused_by_rest"`
 	Segments       int                   `json:"segments"`
+	Timeline       []TimelineEntry       `json:"timeline"`
 	Browser        browserhistory.Report `json:"browser"`
 }
 
@@ -115,7 +116,7 @@ func clip(s models.ActivitySegment, from, to time.Time) int {
 func BuildReport(date string, from, to time.Time, segs []models.ActivitySegment) Report {
 	r := Report{
 		Date: date, Activities: []ActivityTotal{}, Apps: []AppTotal{}, InactiveScreen: []InactiveInterval{}, Segments: len(segs),
-		Browser: browserhistory.EmptyReport(),
+		Timeline: BuildTimeline(from, to, segs), Browser: browserhistory.EmptyReport(),
 	}
 	acts := map[[2]string]*ActivityTotal{}
 	apps := map[[2]string]*AppTotal{}
