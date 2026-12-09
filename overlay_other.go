@@ -4,18 +4,21 @@ package main
 
 func showWithoutActivation() {}
 
-func placeAtTopCenter(float64) bool { return false }
+func placeAtTopCenter(int, int, float64) bool { return false }
 
 func resizeKeepingTopCenter(int, int) bool { return false }
 
 func cursorOverOwnWindow() (bool, bool) { return false, false }
 
-func dropTopmost() {}
-
-type windowPlacement struct{}
+type windowPlacement struct {
+	minimised bool
+	valid     bool
+}
 
 func savePlacement() windowPlacement { return windowPlacement{} }
 
-func restorePlacement(windowPlacement) bool { return false }
+func restoreMainWindow(windowPlacement, bool, bool) bool { return false }
 
 func setNoActivate(bool) {}
+
+func uiResponds(uint32) (bool, bool) { return false, false }

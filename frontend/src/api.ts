@@ -37,6 +37,8 @@ interface GoApp {
   SetOverlayPanel(width: number, height: number): Promise<void>;
   Minimise(): Promise<void>;
   Quit(): Promise<void>;
+  Pong(seq: number): Promise<void>;
+  ReportFrontendError(message: string): Promise<void>;
 }
 
 interface WailsRuntime {
@@ -110,6 +112,8 @@ const wailsApi = {
   setOverlayPanel: (width: number, height: number) => app().SetOverlayPanel(width, height),
   minimise: () => app().Minimise(),
   quit: () => app().Quit(),
+  pong: (seq: number) => app().Pong(seq),
+  reportError: (message: string) => app().ReportFrontendError(message),
 };
 
 const restApi: typeof wailsApi = {
@@ -162,6 +166,8 @@ const restApi: typeof wailsApi = {
   setOverlayPanel: async (_width: number, _height: number) => undefined,
   minimise: async () => undefined,
   quit: async () => undefined,
+  pong: async (_seq: number) => undefined,
+  reportError: async (_message: string) => undefined,
 };
 
 export const api = isDesktop ? wailsApi : restApi;

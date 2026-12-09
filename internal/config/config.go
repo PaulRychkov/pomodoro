@@ -18,6 +18,7 @@ type Config struct {
 	TasksBaseURL string
 	TasksSource  string
 	LogLevel     string
+	LogDir       string
 	SyncToken    string
 	SyncURL      string
 	SyncInterval time.Duration
@@ -99,6 +100,7 @@ func Load() (Config, error) {
 	v.SetDefault("tasks_url", "http://localhost:8081")
 	v.SetDefault("tasks_source", "tasks")
 	v.SetDefault("log_level", "info")
+	v.SetDefault("log_dir", "")
 	v.SetDefault("agent_url", "https://openrouter.ai/api/v1")
 	v.SetDefault("agent_key", os.Getenv("OPENROUTER_API_KEY"))
 	v.SetDefault("agent_model", "z-ai/glm-5.3-flash")
@@ -128,6 +130,7 @@ func Load() (Config, error) {
 		TasksBaseURL: strings.TrimRight(v.GetString("tasks_url"), "/"),
 		TasksSource:  v.GetString("tasks_source"),
 		LogLevel:     v.GetString("log_level"),
+		LogDir:       strings.TrimSpace(v.GetString("log_dir")),
 		Agent: Agent{
 			URL:         strings.TrimRight(v.GetString("agent_url"), "/"),
 			Key:         strings.TrimSpace(v.GetString("agent_key")),

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,25 +50,31 @@ const (
 	overlayHoverPoll  = 200 * time.Millisecond
 	overlayHoverDwell = 2
 	overlayHoverEvent = "overlay:hover"
+	apiListenRetry    = 5 * time.Second
 )
 
 type App struct {
-	ctx      context.Context
-	cfg      config.Config
-	engine   *engine.Engine
-	store    store.Store
-	tasks    *tasksclient.Client
-	plan     *plan.Service
-	log      *zap.Logger
-	ready    chan struct{}
-	initMu   sync.Mutex
-	initErr  error
-	stopInit context.CancelFunc
-	shutdown func()
-	mu       sync.Mutex
-	mode     string
-	mainW    int
-	mainH    int
+	ctx           context.Context
+	cfg           config.Config
+	engine        *engine.Engine
+	store         store.Store
+	tasks         *tasksclient.Client
+	plan          *plan.Service
+	log           *zap.Logger
+	ready         chan struct{}
+	initMu        sync.Mutex
+	initErr       error
+	stopInit      context.CancelFunc
+	shutdown      func()
+	mu            sync.Mutex
+	mode          string
+	mainPlacement windowPlacement
+	winq          chan func()
+	health        health
+	startedAt     time.Time
+	restarts      int
+	restarted     bool
+	gaveUp        atomic.Bool
 
 	sampler       activity.Sampler
 	tracker       *activity.Tracker
@@ -84,14 +92,26 @@ type StatePush struct {
 	Reason string       `json:"reason"`
 }
 
-func NewApp(cfg config.Config, log *zap.Logger) *App {
-	return &App{cfg: cfg, log: log, ready: make(chan struct{}), mode: modeMain, sampler: activity.NewSampler(uint32(os.Getpid()))}
+func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs) *App {
+	return &App{
+		cfg:       cfg,
+		log:       log,
+		ready:     make(chan struct{}),
+		mode:      modeMain,
+		sampler:   activity.NewSampler(uint32(os.Getpid())),
+		winq:      make(chan func(), windowQueueSize),
+		startedAt: time.Now(),
+		restarts:  launch.restarts,
+		restarted: launch.afterPID > 0,
+	}
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	initCtx, cancel := context.WithCancel(context.Background())
 	a.stopInit = cancel
+	go a.runWindowOps()
+	go a.watchHealth(initCtx)
 	go a.connectBackend(initCtx)
 }
 
@@ -102,7 +122,8 @@ func (a *App) connectBackend(ctx context.Context) {
 		if err == nil {
 			a.attachNotifier()
 			close(a.ready)
-			a.log.Info("backend ready", zap.Int("attempt", attempt))
+			a.log.Info("backend ready", zap.Int("attempt", attempt), zap.Bool("restarted", a.restarted))
+			a.restoreOverlayAfterRestart()
 			return
 		}
 		a.initMu.Lock()
@@ -134,6 +155,8 @@ func (a *App) backend() error {
 
 func (a *App) attachNotifier() {
 	a.engine.SetNotifier(func(st engine.State, reason string) {
+		a.log.Info("состояние помидора", zap.String("reason", reason), zap.String("phase", string(st.Phase)),
+			zap.Bool("paused", st.Paused), zap.Int("completed", st.CompletedToday))
 		runtime.EventsEmit(a.ctx, "pomodoro:state", StatePush{State: st, Reason: reason})
 		switch reason {
 		case "completed":
@@ -267,12 +290,7 @@ func (a *App) initBackend() error {
 		}
 	}
 	srv := &http.Server{Addr: fmt.Sprintf(":%d", a.cfg.HTTPPort), Handler: h.Router()}
-	go func() {
-		a.log.Info("api listening", zap.Int("port", a.cfg.HTTPPort))
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			a.log.Error("api server failed", zap.Error(err))
-		}
-	}()
+	go a.serveAPI(backendCtx, srv)
 	a.shutdown = func() {
 		cancel()
 		shutdownCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
@@ -282,6 +300,25 @@ func (a *App) initBackend() error {
 		}
 	}
 	return nil
+}
+
+func (a *App) serveAPI(ctx context.Context, srv *http.Server) {
+	for {
+		ln, err := net.Listen("tcp", srv.Addr)
+		if err == nil {
+			a.log.Info("api listening", zap.Int("port", a.cfg.HTTPPort))
+			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				a.log.Error("api server failed", zap.Error(err))
+			}
+			return
+		}
+		a.log.Warn("api port is busy, retrying", zap.Int("port", a.cfg.HTTPPort), zap.Error(err))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(apiListenRetry):
+		}
+	}
 }
 
 func (a *App) onShutdown(ctx context.Context) {
@@ -408,11 +445,11 @@ func (a *App) SaveSettings(s models.Settings) (models.Settings, error) {
 		a.log.Warn("пересборка плана после смены настроек", zap.Error(err))
 	}
 	a.mu.Lock()
-	overlay := a.mode == modeOverlay
-	a.mu.Unlock()
-	if overlay {
-		runtime.WindowSetSize(a.ctx, saved.Overlay.Size, saved.Overlay.Size)
+	if a.mode == modeOverlay {
+		a.panelOpen = false
+		a.resizeOverlayLocked(0, 0)
 	}
+	a.mu.Unlock()
 	return saved, nil
 }
 
@@ -442,21 +479,35 @@ func (a *App) EnterOverlay() error {
 		a.restPrev = modeOverlay
 		return nil
 	}
-	showWithoutActivation()
-	a.mainW, a.mainH = runtime.WindowGetSize(a.ctx)
+	a.mainPlacement = savePlacement()
 	a.layoutOverlayLocked()
 	return nil
 }
 
+func (a *App) restoreOverlayAfterRestart() {
+	if !a.restarted {
+		return
+	}
+	if st := a.engine.Snapshot(); st.SessionID != nil && st.Phase == engine.PhaseFocus {
+		if err := a.EnterOverlay(); err != nil {
+			a.log.Warn("оверлей после перезапуска", zap.Error(err))
+		}
+	}
+}
+
 func (a *App) layoutOverlayLocked() {
-	s := a.engine.Settings()
-	setNoActivate(false)
+	size := a.engine.Settings().Overlay.Size
 	a.panelOpen = false
 	a.hovered = false
-	runtime.WindowSetSize(a.ctx, s.Overlay.Size, s.Overlay.Size)
-	if !placeAtTopCenter(overlayHiddenTop) {
-		runtime.WindowSetAlwaysOnTop(a.ctx, true)
-	}
+	a.window(func() {
+		setNoActivate(false)
+		showWithoutActivation()
+		if !placeAtTopCenter(size, size, overlayHiddenTop) {
+			runtime.WindowSetSize(a.ctx, size, size)
+			runtime.WindowSetAlwaysOnTop(a.ctx, true)
+		}
+	})
+	a.log.Info("окно: оверлей", zap.String("from", a.mode))
 	a.mode = modeOverlay
 	if !a.hoverWatch {
 		a.hoverWatch = true
@@ -498,9 +549,11 @@ func (a *App) SetOverlayPanel(width, height int) error {
 func (a *App) resizeOverlayLocked(width, height int) {
 	size := a.engine.Settings().Overlay.Size
 	w, h := overlayFrame(size, width, height)
-	if !resizeKeepingTopCenter(w, h) {
-		runtime.WindowSetSize(a.ctx, w, h)
-	}
+	a.window(func() {
+		if !resizeKeepingTopCenter(w, h) {
+			runtime.WindowSetSize(a.ctx, w, h)
+		}
+	})
 }
 
 func (a *App) watchOverlayHover() {
@@ -548,15 +601,24 @@ func (a *App) ExitOverlay() error {
 		return nil
 	}
 	a.panelOpen = false
-	runtime.WindowSetAlwaysOnTop(a.ctx, false)
-	if a.mainW > 0 && a.mainH > 0 {
-		runtime.WindowSetSize(a.ctx, a.mainW, a.mainH)
-	}
-	runtime.WindowCenter(a.ctx)
+	p := a.mainPlacement
+	p.minimised = false
+	a.showMainLocked(p, true, false)
+	return nil
+}
+
+func (a *App) showMainLocked(p windowPlacement, center, belowForeground bool) {
+	a.window(func() {
+		setNoActivate(false)
+		if !restoreMainWindow(p, center, belowForeground) {
+			runtime.WindowSetAlwaysOnTop(a.ctx, false)
+			runtime.WindowSetSize(a.ctx, mainDefaultW, mainDefaultH)
+			runtime.WindowCenter(a.ctx)
+		}
+	})
+	a.log.Info("окно: главное", zap.String("from", a.mode), zap.Bool("saved_geometry", p.valid))
 	a.mode = modeMain
 	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeMain)
-	runtime.WindowUnminimise(a.ctx)
-	return nil
 }
 
 func (a *App) GetMode() string {
@@ -566,7 +628,7 @@ func (a *App) GetMode() string {
 }
 
 func (a *App) Minimise() {
-	runtime.WindowMinimise(a.ctx)
+	a.window(func() { runtime.WindowMinimise(a.ctx) })
 }
 
 func (a *App) Quit() {

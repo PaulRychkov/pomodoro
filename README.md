@@ -26,6 +26,8 @@ Desktop app for Windows 10/11 built with Wails v2: one Go process with a React U
 - Remote desktop: when Windows App / Remote Desktop (msrdc, mstsc) is in front, the time counts as remote work bound to the "Работа" plan slot, and the pomodoro circle stays visible above the remote desktop window. The tracker never captures remote, streaming or control windows (Moonlight, RustDesk, AnyDesk, TeamViewer, Hyper-V), only reads their title. Input that goes into the remote session is still seen by Windows; the periodic keep-alive input the RDP client generates by itself is learned from its period and ignored.
 - Activity report: per-day totals of useful, remote, rest and inactive time, top activities and apps, inactive intervals and the pomodoros they paused; shown on the main screen and available through REST and MCP.
 - Background startup: the window opens at once even when the database is not reachable yet (for example before the SSH tunnel is up) and keeps connecting with a backoff from 2 to 15 seconds.
+- Window safety: every move and resize of the window goes through one worker as an asynchronous Win32 call (`SWP_ASYNCWINDOWPOS`, `ShowWindowAsync`), so no goroutine waits for the UI thread while it holds the app lock. The geometry of the main window is taken from its normal placement and checked: it never comes back with the size of a taskbar icon or of the overlay, and it returns without taking the focus.
+- Diagnostics and self-healing: a JSON log in `logs/pomodoro-YYYYMMDD.log` next to the executable (14 days kept) with state changes, window mode changes, WebView2 process failures and frontend errors; fatal Go crashes go to `logs/crash.log`. A watchdog asks the UI thread every 3 seconds (`SendMessageTimeout`): after 15 seconds without an answer it writes all goroutine stacks and a minidump of the process (`logs/hang-*`, written by a helper copy of the executable), after 60 seconds it starts a fresh copy of the app and exits. The new copy waits for the old process and its port and returns to the overlay when a focus is running. The page answers a ping every 15 seconds: after 75 seconds of silence it is reloaded, after another 75 seconds the app restarts. A render error in the frontend reloads the page (at most three times in ten minutes); at most three restarts in a row within an hour.
 - End sound: a built-in chime (go:embed) or a custom file (wav, mp3, ogg), played by the frontend through HTML Audio.
 - Persistence: PostgreSQL 16 (GORM and golang-migrate), outbox to Kafka `pomodoro.events` (CloudEvents 1.0, focus events only). Kafka being down does not affect work: events wait in the outbox.
 
@@ -37,13 +39,19 @@ pomodoro/
 ├── app.go                App: frontend bindings, background core startup, overlay
 ├── plan.go               day plan and preset bindings
 ├── activity.go           activity tracker wiring and the rest timer window
-├── overlay_windows.go    Win32 placement of the overlay and rest timer (top center, no activation)
+├── overlay_windows.go    asynchronous Win32 placement of the overlay, rest timer and main window
+├── window_geom.go        size checks of the main window
+├── health.go             window worker, UI and page watchdog, hang snapshots, restart
+├── hangwatch.go          watchdog decisions, restart limit, launch arguments
+├── hangwatch_windows.go  relaunch, waiting for the old process, minidump helper
 ├── wails.json            Wails CLI config and version info
 ├── docker-compose.yml    PostgreSQL 16 on port 5434
 ├── frontend/             React 18, TypeScript, Vite, Tailwind
 │   └── src/
 │       ├── App.tsx       main screen, main and overlay modes
 │       ├── api.ts        Wails bindings or REST adapter
+│       ├── health.ts     ping answers and error reports to the core
+│       ├── ErrorBoundary.tsx  render errors: report and limited reload
 │       ├── useful.ts     useful time by activity and the painted sectors of the overlay
 │       └── components/   TimerRing, TimerPie, DayProgress, BindingPicker,
 │                         PlanToday, SessionsToday, SettingsView, Overlay,
@@ -68,7 +76,7 @@ pomodoro/
     ├── migrate/          golang-migrate, embedded SQL migrations for PostgreSQL and SQLite
     ├── sqlitemigrate/    migration runner for SQLite
     ├── sound/            built-in chime ding.wav
-    └── logger/           zap
+    └── logger/           zap, daily log files
 ```
 
 ## Getting started
@@ -110,6 +118,7 @@ The frontend is built automatically (`-s` skips it). Development mode: `wails de
 | POMO_TASKS_SOURCE | tasks | `source` value of a binding |
 | POMO_SYNC_URL / POMO_SYNC_TOKEN / POMO_SYNC_INTERVAL_SECONDS | empty / empty / 60 | two-way sync of sessions, settings, presets and schedule |
 | POMO_LOG_LEVEL | info | debug, info, warn, error |
+| POMO_LOG_DIR | `logs` next to the executable | daily JSON logs, `crash.log` and hang snapshots |
 | POMO_AGENT_URL | https://openrouter.ai/api/v1 | OpenAI-compatible chat API of the activity agent (OpenRouter or a gateway such as `https://api.proxyapi.ru/openrouter/v1`) |
 | POMO_AGENT_KEY | `OPENROUTER_API_KEY` | API key; empty means the rule classifier only |
 | POMO_AGENT_MODEL | z-ai/glm-5.3-flash | vision model |
@@ -174,7 +183,8 @@ go test ./...
 - `internal/store` — SQLite constraints, including parked sessions next to one running session.
 - `internal/relay` — CloudEvents envelope, publish order, Kafka being down.
 - `internal/tasksclient` — task search and filters, source errors.
-- root package — size of the overlay window with the hover card, choice of a parked pomodoro before a new one.
+- `internal/logger` — daily log files: one file per day, the newest kept, JSON lines.
+- root package — size of the overlay window with the hover card, choice of a parked pomodoro before a new one, the main window never restored to an icon or overlay size, watchdog decisions (a stalled window reported once and restarted after a minute, a silent page reloaded and then restarted), the restart limit and the relaunch arguments.
 
 ### UI tests
 

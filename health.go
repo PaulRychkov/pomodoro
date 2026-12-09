@@ -1,0 +1,183 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"go.uber.org/zap"
+)
+
+const (
+	hangFilesKept      = 12
+	frontendErrorLimit = 4000
+	windowQueueSize    = 64
+)
+
+type health struct {
+	mu       sync.Mutex
+	lastPong time.Time
+	seq      int
+}
+
+func (h *health) pong(at time.Time) {
+	h.mu.Lock()
+	h.lastPong = at
+	h.mu.Unlock()
+}
+
+func (h *health) refresh(at time.Time) {
+	h.mu.Lock()
+	if !h.lastPong.IsZero() {
+		h.lastPong = at
+	}
+	h.mu.Unlock()
+}
+
+func (h *health) last() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lastPong
+}
+
+func (h *health) nextSeq() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.seq++
+	return h.seq
+}
+
+func (a *App) Pong(int) {
+	a.health.pong(time.Now())
+}
+
+func (a *App) ReportFrontendError(message string) {
+	if len(message) > frontendErrorLimit {
+		message = message[:frontendErrorLimit]
+	}
+	a.log.Warn("ошибка интерфейса", zap.String("error", message))
+}
+
+func (a *App) window(op func()) {
+	select {
+	case a.winq <- op:
+	default:
+		a.log.Warn("очередь операций с окном переполнена, операция пропущена")
+	}
+}
+
+func (a *App) runWindowOps() {
+	for op := range a.winq {
+		op()
+	}
+}
+
+func (a *App) watchHealth(ctx context.Context) {
+	policy := newHangPolicy()
+	ticker := time.NewTicker(healthTick)
+	defer ticker.Stop()
+	last := time.Now()
+	var lastPing time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		now := time.Now()
+		if now.Sub(last) > healthSleepGap {
+			policy.reset()
+			a.health.refresh(now)
+		}
+		last = now
+		responsive, known := uiResponds(healthProbeMs)
+		if !known {
+			continue
+		}
+		now = time.Now()
+		switch policy.ui(now, responsive) {
+		case hangReport:
+			a.log.Warn("окно приложения не отвечает", zap.Time("since", policy.hungSince))
+			a.snapshotHang("ui")
+		case hangRestart:
+			a.restartAfterHang("окно не отвечает дольше минуты")
+		}
+		if !responsive {
+			continue
+		}
+		if now.Sub(lastPing) >= healthPingEvery {
+			lastPing = now
+			runtime.EventsEmit(a.ctx, healthPingEvent, a.health.nextSeq())
+		}
+		switch policy.page(now, a.health.last()) {
+		case hangReload:
+			a.log.Warn("интерфейс не отвечает на пинг, перезагружаю страницу", zap.Time("last_pong", a.health.last()))
+			a.snapshotHang("page")
+			runtime.WindowReloadApp(a.ctx)
+		case hangRestart:
+			a.restartAfterHang("интерфейс не ожил после перезагрузки страницы")
+		}
+	}
+}
+
+func (a *App) snapshotHang(kind string) {
+	dir := a.cfg.LogDir
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		a.log.Warn("каталог журналов", zap.Error(err))
+		return
+	}
+	stamp := time.Now().Format("20060102-150405")
+	buf := make([]byte, 8<<20)
+	n := goruntime.Stack(buf, true)
+	stacks := filepath.Join(dir, fmt.Sprintf("hang-%s-%s-goroutines.txt", stamp, kind))
+	if err := os.WriteFile(stacks, buf[:n], 0o644); err != nil {
+		a.log.Warn("запись стеков зависания", zap.Error(err))
+	}
+	dump := filepath.Join(dir, fmt.Sprintf("hang-%s-%s.dmp", stamp, kind))
+	if err := requestMinidump(dump); err != nil {
+		a.log.Warn("минидамп зависания", zap.Error(err))
+	}
+	pruneOldest(dir, "hang-*", hangFilesKept)
+	a.log.Warn("снимок зависания записан", zap.String("goroutines", stacks), zap.String("minidump", dump))
+}
+
+func (a *App) restartAfterHang(reason string) {
+	if a.gaveUp.Load() {
+		return
+	}
+	next, ok := nextRestart(a.restarts, time.Since(a.startedAt))
+	if !ok {
+		a.gaveUp.Store(true)
+		a.log.Error("перезапуск после зависания пропущен: слишком много перезапусков подряд",
+			zap.String("reason", reason), zap.Int("restarts", a.restarts))
+		return
+	}
+	a.log.Error("перезапускаю приложение после зависания", zap.String("reason", reason), zap.Int("restart", next))
+	if err := relaunchSelf(next); err != nil {
+		a.gaveUp.Store(true)
+		a.log.Error("перезапуск после зависания не удался", zap.Error(err))
+		return
+	}
+	_ = a.log.Sync()
+	os.Exit(3)
+}
+
+func pruneOldest(dir, pattern string, keep int) {
+	matches, err := filepath.Glob(filepath.Join(dir, pattern))
+	if err != nil || len(matches) <= keep {
+		return
+	}
+	sort.Strings(matches)
+	for _, m := range matches[:len(matches)-keep] {
+		_ = os.Remove(m)
+	}
+}

@@ -54,12 +54,16 @@ func (a *App) showRest(since time.Time) {
 	a.restPrev = a.mode
 	if a.mode == modeMain {
 		a.restPlacement = savePlacement()
-		a.mainW, a.mainH = runtime.WindowGetSize(a.ctx)
+		a.mainPlacement = a.restPlacement
 	}
-	showWithoutActivation()
-	setNoActivate(true)
-	runtime.WindowSetSize(a.ctx, restWidth, restHeight)
-	placeAtTopCenter(0)
+	a.window(func() {
+		setNoActivate(true)
+		showWithoutActivation()
+		if !placeAtTopCenter(restWidth, restHeight, 0) {
+			runtime.WindowSetSize(a.ctx, restWidth, restHeight)
+		}
+	})
+	a.log.Info("окно: отдых", zap.String("from", a.mode), zap.Time("since", since))
 	a.mode = modeRest
 	runtime.EventsEmit(a.ctx, "activity:rest", since)
 	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeRest)
@@ -71,20 +75,16 @@ func (a *App) hideRest() {
 	if a.mode != modeRest {
 		return
 	}
-	setNoActivate(false)
 	st := a.engine.Snapshot()
 	if st.SessionID != nil && (a.restPrev == modeOverlay || st.Phase == engine.PhaseFocus) {
 		a.layoutOverlayLocked()
 		return
 	}
-	if a.mainW > 0 && a.mainH > 0 {
-		runtime.WindowSetSize(a.ctx, a.mainW, a.mainH)
+	p := a.mainPlacement
+	if a.restPrev == modeMain {
+		p = a.restPlacement
 	}
-	if !restorePlacement(a.restPlacement) {
-		dropTopmost()
-	}
-	a.mode = modeMain
-	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeMain)
+	a.showMainLocked(p, !p.valid, true)
 }
 
 func (a *App) GetRestSince() string {
