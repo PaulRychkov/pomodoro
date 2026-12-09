@@ -235,8 +235,7 @@ func (t *Tracker) Tick(ctx context.Context) {
 	}
 	v := t.verdictFor(ctx, s, now, lastInput)
 	limit := t.idleLimit(lastInput, t.opt.Thresholds.For(v, t.screen.Changing(now, t.opt.Thresholds.ScreenFresh)), switched)
-	lastActive, limit := t.engagement(v, s, lastInput, limit)
-	idleFor := now.Sub(lastActive)
+	idleFor := now.Sub(lastInput)
 	kind := v.Kind
 	if t.lockedFor(s.Locked, now) || idleFor >= limit {
 		kind = models.ActivityIdle
@@ -244,8 +243,8 @@ func (t *Tracker) Tick(ctx context.Context) {
 	st := t.deps.Control.Snapshot()
 	present := now.Sub(lastInput) < t.opt.Thresholds.Interactive
 	t.observe(now, kind, v)
-	t.account(ctx, now, kind, v, s, lastActive, runningFocus(st))
-	t.act(ctx, now, kind, v, lastActive, present, cfg, st)
+	t.account(ctx, now, kind, v, s, lastInput, runningFocus(st))
+	t.act(ctx, now, kind, v, lastInput, present, cfg, st)
 	t.maybeCreate(ctx, now, kind, v)
 	t.publish(now, kind, v, s, idleFor, limit)
 	t.prune(ctx, now)
@@ -340,23 +339,6 @@ func (t *Tracker) idleLimit(lastInput time.Time, live time.Duration, switched bo
 	}
 	t.lastLimit = live
 	return max(live, t.carriedLimit)
-}
-
-func (t *Tracker) engagement(v Verdict, s Sample, lastInput time.Time, limit time.Duration) (time.Time, time.Duration) {
-	watchCap := t.opt.Thresholds.WatchCap(v, s.Window)
-	change := t.screen.LastChange()
-	if watchCap <= 0 || !change.After(lastInput) {
-		return lastInput, limit
-	}
-	limit = max(limit, t.opt.Thresholds.Watching)
-	latest := lastInput.Add(watchCap - limit)
-	if !latest.After(lastInput) {
-		return lastInput, limit
-	}
-	if change.After(latest) {
-		change = latest
-	}
-	return change, limit
 }
 
 func (t *Tracker) verdictFor(ctx context.Context, s Sample, now, lastInput time.Time) Verdict {
@@ -625,7 +607,7 @@ func (t *Tracker) closeSegment(ctx context.Context, now time.Time) {
 	t.segKey = ""
 }
 
-func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict, lastActive time.Time, present bool, cfg models.ActivityConfig, st engine.State) {
+func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict, lastInput time.Time, present bool, cfg models.ActivityConfig, st engine.State) {
 	restLong := t.restSince != nil && now.Sub(*t.restSince) >= t.opt.RestGrace
 	switch {
 	case kind == models.ActivityRest && restLong && !t.restShown:
@@ -653,7 +635,7 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 		t.autoPaused = nil
 		switch {
 		case kind == models.ActivityIdle:
-			t.pause(ctx, now, id, lastActive)
+			t.pause(ctx, now, id, lastInput)
 		case kind == models.ActivityRest && restLong:
 			t.pause(ctx, now, id, *t.restSince)
 		}

@@ -86,7 +86,7 @@ func TestScreenChangesExtendIdleThreshold(t *testing.T) {
 	}
 }
 
-func TestFollowingTheAgentAtWorkIsActivity(t *testing.T) {
+func TestAgentOutputWithoutInputPausesFromTheLastInput(t *testing.T) {
 	h := newHarness(nil)
 	h.window("code", "Помидор и оверлей таймера - Projects - Visual Studio Code")
 	h.sampler.sample.Window.AIAgent = "claude"
@@ -94,19 +94,18 @@ func TestFollowingTheAgentAtWorkIsActivity(t *testing.T) {
 	if _, ok := h.control.find("start"); !ok {
 		t.Fatalf("expected the AI pomodoro, got %v", h.control.names())
 	}
-	changingScreen(h, 450, false)
-	if _, ok := h.control.find("pause"); ok || h.control.published.Kind != models.ActivityUseful {
-		t.Fatalf("watching the agent work for fifteen minutes is activity, got %v status %+v", h.control.names(), h.control.published)
-	}
-	lastChange := h.now
-	h.run(4*time.Minute, false)
+	lastInput := h.now
+	changingScreen(h, 140, false)
 	if _, ok := h.control.find("pause"); ok {
-		t.Fatalf("reading the agent answer right after it stops is activity, got %v", h.control.names())
+		t.Fatalf("less than five minutes without input is not idle yet, got %v", h.control.names())
 	}
-	h.run(90*time.Second, false)
+	changingScreen(h, 20, false)
 	pause, ok := h.control.find("pause")
-	if !ok || pause.at.Sub(lastChange) > 6*time.Second || pause.at.Before(lastChange.Add(-6*time.Second)) {
-		t.Fatalf("pause is backdated to the last change on screen %v, got %+v (%v)", lastChange, pause, h.control.names())
+	if !ok {
+		t.Fatalf("five minutes without input pauses even while the agent keeps printing, got %v", h.control.names())
+	}
+	if !pause.at.Equal(lastInput) {
+		t.Fatalf("pause at %v, want the last input %v", pause.at, lastInput)
 	}
 }
 
@@ -119,26 +118,9 @@ func TestAgentWorkingAloneStartsNothing(t *testing.T) {
 	if len(h.control.calls) != 0 {
 		t.Fatalf("an agent working on its own while nobody touches the laptop must not start a pomodoro, got %v", h.control.names())
 	}
-	h.run(4*time.Second, true)
-	if _, ok := h.control.find("start"); !ok {
-		t.Fatalf("the first input in front of the working agent starts the pomodoro, got %v", h.control.names())
-	}
-}
-
-func TestFollowingTheAgentHasACap(t *testing.T) {
-	h := newHarness(nil)
-	h.window("code", "Помидор и оверлей таймера - Projects - Visual Studio Code")
-	h.sampler.sample.Window.AIAgent = "claude"
 	h.run(62*time.Second, true)
-	lastInput := h.now
-	changingScreen(h, 930, false)
-	pause, ok := h.control.find("pause")
-	if !ok {
-		t.Fatalf("thirty minutes without input pauses even while the screen changes, got %v", h.control.names())
-	}
-	want := lastInput.Add(DefaultThresholds().AgentCap - DefaultThresholds().Watching)
-	if !pause.at.Equal(want) {
-		t.Fatalf("pause at %v, want %v", pause.at, want)
+	if _, ok := h.control.find("start"); !ok {
+		t.Fatalf("a minute of work in front of the agent starts the pomodoro, got %v", h.control.names())
 	}
 }
 
