@@ -43,6 +43,11 @@ const (
 	modeRest          = "rest"
 	restWidth         = 140
 	restHeight        = 24
+	overlayPanelMaxW  = 420
+	overlayPanelMaxH  = 520
+	overlayHoverPoll  = 200 * time.Millisecond
+	overlayHoverDwell = 2
+	overlayHoverEvent = "overlay:hover"
 )
 
 type App struct {
@@ -69,6 +74,9 @@ type App struct {
 	restPrev      string
 	restPlacement windowPlacement
 	restSince     time.Time
+	panelOpen     bool
+	hovered       bool
+	hoverWatch    bool
 }
 
 type StatePush struct {
@@ -433,12 +441,94 @@ func (a *App) EnterOverlay() error {
 func (a *App) layoutOverlayLocked() {
 	s := a.engine.Settings()
 	setNoActivate(false)
+	a.panelOpen = false
+	a.hovered = false
 	runtime.WindowSetSize(a.ctx, s.Overlay.Size, s.Overlay.Size)
 	if !placeAtTopCenter(overlayHiddenTop) {
 		runtime.WindowSetAlwaysOnTop(a.ctx, true)
 	}
 	a.mode = modeOverlay
+	if !a.hoverWatch {
+		a.hoverWatch = true
+		go a.watchOverlayHover()
+	}
 	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeOverlay)
+}
+
+func overlayFrame(size, panelW, panelH int) (int, int) {
+	if panelW <= 0 || panelH <= 0 {
+		return size, size
+	}
+	return max(size, min(panelW, overlayPanelMaxW)), size + min(panelH, overlayPanelMaxH)
+}
+
+func (a *App) SetOverlayPanel(width, height int) error {
+	if err := a.backend(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mode != modeOverlay {
+		return nil
+	}
+	if width <= 0 || height <= 0 {
+		a.panelOpen = false
+		a.resizeOverlayLocked(0, 0)
+		return nil
+	}
+	if !a.hovered {
+		runtime.EventsEmit(a.ctx, overlayHoverEvent, false)
+		return nil
+	}
+	a.panelOpen = true
+	a.resizeOverlayLocked(width, height)
+	return nil
+}
+
+func (a *App) resizeOverlayLocked(width, height int) {
+	size := a.engine.Settings().Overlay.Size
+	w, h := overlayFrame(size, width, height)
+	if !resizeKeepingTopCenter(w, h) {
+		runtime.WindowSetSize(a.ctx, w, h)
+	}
+}
+
+func (a *App) watchOverlayHover() {
+	ticker := time.NewTicker(overlayHoverPoll)
+	defer ticker.Stop()
+	streak := 0
+	for range ticker.C {
+		inside, known := cursorOverOwnWindow()
+		a.mu.Lock()
+		if a.mode != modeOverlay {
+			a.hoverWatch = false
+			a.hovered = false
+			a.mu.Unlock()
+			return
+		}
+		if !known {
+			a.mu.Unlock()
+			continue
+		}
+		if inside {
+			streak++
+		} else {
+			streak = 0
+		}
+		switch {
+		case inside && !a.hovered && streak >= overlayHoverDwell:
+			a.hovered = true
+			runtime.EventsEmit(a.ctx, overlayHoverEvent, true)
+		case !inside && a.hovered:
+			a.hovered = false
+			if a.panelOpen {
+				a.panelOpen = false
+				a.resizeOverlayLocked(0, 0)
+			}
+			runtime.EventsEmit(a.ctx, overlayHoverEvent, false)
+		}
+		a.mu.Unlock()
+	}
 }
 
 func (a *App) ExitOverlay() error {
@@ -447,6 +537,7 @@ func (a *App) ExitOverlay() error {
 	if a.mode != modeOverlay {
 		return nil
 	}
+	a.panelOpen = false
 	runtime.WindowSetAlwaysOnTop(a.ctx, false)
 	if a.mainW > 0 && a.mainH > 0 {
 		runtime.WindowSetSize(a.ctx, a.mainW, a.mainH)

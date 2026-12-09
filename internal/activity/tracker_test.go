@@ -14,16 +14,17 @@ import (
 func TestAutoFocusStartsOnUsefulActivityAndPausesOnIdle(t *testing.T) {
 	h := newHarness(nil)
 	h.window("code", "main.go - pomodoro - Visual Studio Code")
-	h.run(50*time.Second, true)
+	h.run(6*time.Second, true)
 	if len(h.control.calls) != 0 {
 		t.Fatalf("started too early: %v", h.control.names())
 	}
-	h.run(12*time.Second, true)
+	h.run(6*time.Second, true)
 	start, ok := h.control.find("start")
 	if !ok || start.binding.Task == nil || start.binding.Task.ExternalID != "task-ai" {
 		t.Fatalf("expected focus bound to the AI topic task, got %+v (%v)", start.binding, h.control.names())
 	}
 
+	h.run(2*time.Second, true)
 	lastInput := h.now
 	h.run(118*time.Second, false)
 	if _, ok := h.control.find("pause"); ok {
@@ -88,7 +89,7 @@ func TestRestActivityPausesFocusAndShowsRestTimer(t *testing.T) {
 	}
 	h.window("chrome", "Смешные коты 2026 - YouTube - Google Chrome")
 	restStart := h.now.Add(2 * time.Second)
-	h.run(28*time.Second, true)
+	h.run(8*time.Second, true)
 	if _, ok := h.control.find("pause"); ok {
 		t.Fatal("rest grace period ignored")
 	}
@@ -173,11 +174,11 @@ func TestSwitchingToRemoteDesktopParksAIPomodoroAndStartsWork(t *testing.T) {
 		t.Fatalf("expected the AI pomodoro, got %+v (%v)", first, h.control.names())
 	}
 	remoteWindow(h)
-	h.run(50*time.Second, true)
+	h.run(6*time.Second, true)
 	if len(h.control.calls) != 1 {
-		t.Fatalf("switched before a minute of remote work: %v", h.control.names())
+		t.Fatalf("switched before ten seconds of remote work: %v", h.control.names())
 	}
-	h.run(12*time.Second, true)
+	h.run(6*time.Second, true)
 	last := h.control.calls[len(h.control.calls)-1]
 	if last.name != "start" || last.binding.Task == nil || last.binding.Task.ExternalID != "task-work" {
 		t.Fatalf("remote work must park the AI pomodoro and start the work one, got %v", h.control.names())
@@ -220,7 +221,7 @@ func TestShortGlanceElsewhereKeepsThePomodoro(t *testing.T) {
 	h.sampler.sample.Window.AIAgent = "claude"
 	h.run(62*time.Second, true)
 	h.window("chrome", "Вакансии Go-разработчика — hh.ru - Google Chrome")
-	h.run(40*time.Second, true)
+	h.run(6*time.Second, true)
 	h.window("code", "a.go - pomodoro - Visual Studio Code")
 	h.sampler.sample.Window.AIAgent = "claude"
 	h.run(2*time.Minute, true)
@@ -266,6 +267,58 @@ func TestAgentHearsThePreviousActivity(t *testing.T) {
 	h.run(20*time.Second, true)
 	if agent.last.Window.App != "someunknowntool" || agent.last.Previous != "Работа с ИИ и другое" {
 		t.Fatalf("the agent must be told what the user did before this window, got %+v", agent.last)
+	}
+}
+
+func TestPomodoroCountsOnlyItsRunningUsefulTime(t *testing.T) {
+	h := newHarness(nil)
+	h.cfg.AutoFocus = false
+	id := uuid.New()
+	h.control.state = engine.State{SessionID: &id, Phase: engine.PhaseFocus, Task: &models.TaskRef{Source: "tasks", ExternalID: "task-ai"}}
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	h.run(20*time.Second, true)
+	h.control.state.Paused = true
+	h.run(10*time.Second, true)
+	h.control.state.Paused = false
+	remoteWindow(h)
+	h.run(30*time.Second, true)
+	h.window("chrome", "Смешные коты 2026 - YouTube - Google Chrome")
+	h.run(6*time.Second, true)
+
+	svc := Service{Store: h.store, Tracker: h.tracker}
+	got, err := svc.Session(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Useful != 50 || len(got.Activities) != 2 {
+		t.Fatalf("expected 30 s of work and 20 s with AI, got %+v", got)
+	}
+	if got.Activities[0].Activity != "Работа" || got.Activities[0].Seconds != 30 {
+		t.Fatalf("largest activity first: %+v", got.Activities)
+	}
+	if got.Activities[1].Activity != "Работа с ИИ и другое" || got.Activities[1].Seconds != 20 {
+		t.Fatalf("time on pause must not count: %+v", got.Activities)
+	}
+	other, _ := svc.Session(context.Background(), uuid.New())
+	if other.Useful != 0 || len(other.Activities) != 0 {
+		t.Fatalf("another pomodoro has nothing: %+v", other)
+	}
+}
+
+func TestTitleCountersAndSpinnersAreTheSameWindow(t *testing.T) {
+	cases := [][2]string{
+		{"(3) Telegram Web - Google Chrome", "(12) Telegram Web - Google Chrome"},
+		{"✳ Claude Code", "⠋ Claude Code"},
+		{"● app.go - pomodoro - Visual Studio Code", "app.go - pomodoro - Visual Studio Code"},
+	}
+	for _, c := range cases {
+		a, b := cacheKey(Window{App: "x", Title: c[0]}), cacheKey(Window{App: "x", Title: c[1]})
+		if a != b {
+			t.Errorf("%q and %q must be one window: %q vs %q", c[0], c[1], a, b)
+		}
+	}
+	if cacheKey(Window{App: "x", Title: "2026 plan"}) != "x\x002026 plan" {
+		t.Error("leading digits of a real title must stay")
 	}
 }
 

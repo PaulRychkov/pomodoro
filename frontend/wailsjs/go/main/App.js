@@ -50,6 +50,10 @@ export function GetRestSince() {
   return window['go']['main']['App']['GetRestSince']();
 }
 
+export function GetSessionActivity(arg1) {
+  return window['go']['main']['App']['GetSessionActivity'](arg1);
+}
+
 export function GetSettings() {
   return window['go']['main']['App']['GetSettings']();
 }
@@ -104,6 +108,10 @@ export function SaveSettings(arg1) {
 
 export function SearchTasks(arg1) {
   return window['go']['main']['App']['SearchTasks'](arg1);
+}
+
+export function SetOverlayPanel(arg1, arg2) {
+  return window['go']['main']['App']['SetOverlayPanel'](arg1, arg2);
 }
 
 export function SetPlanSlot(arg1, arg2) {

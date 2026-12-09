@@ -37,6 +37,8 @@ var (
 	procGetWindowLongPtrW        = user32.NewProc("GetWindowLongPtrW")
 	procSetWindowLongPtrW        = user32.NewProc("SetWindowLongPtrW")
 	procGetForegroundWindow      = user32.NewProc("GetForegroundWindow")
+	procGetDpiForWindow          = user32.NewProc("GetDpiForWindow")
+	procGetCursorPos             = user32.NewProc("GetCursorPos")
 
 	hwndTopmost   = ^uintptr(0)
 	hwndNoTopmost = ^uintptr(1)
@@ -111,6 +113,49 @@ func placeAtTopCenter(hiddenFraction float64) bool {
 	return ok != 0
 }
 
+func windowScale(hwnd uintptr) float64 {
+	if procGetDpiForWindow.Find() != nil {
+		return 1
+	}
+	dpi, _, _ := procGetDpiForWindow.Call(hwnd)
+	if dpi == 0 {
+		return 1
+	}
+	return float64(dpi) / 96
+}
+
+func cursorOverOwnWindow() (inside, known bool) {
+	hwnd := ownWindow()
+	if hwnd == 0 {
+		return false, false
+	}
+	var window winRect
+	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&window))); ok == 0 {
+		return false, false
+	}
+	var p struct{ X, Y int32 }
+	if ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&p))); ok == 0 {
+		return false, false
+	}
+	return p.X >= window.Left && p.X < window.Right && p.Y >= window.Top && p.Y < window.Bottom, true
+}
+
+func resizeKeepingTopCenter(width, height int) bool {
+	hwnd := ownWindow()
+	if hwnd == 0 {
+		return false
+	}
+	var window winRect
+	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&window))); ok == 0 {
+		return false
+	}
+	scale := windowScale(hwnd)
+	w := int(math.Round(float64(width) * scale))
+	h := int(math.Round(float64(height) * scale))
+	x := int(window.Left+window.Right)/2 - w/2
+	ok, _, _ := procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), uintptr(int(window.Top)), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
+	return ok != 0
+}
 func dropTopmost() {
 	hwnd := ownWindow()
 	if hwnd == 0 {

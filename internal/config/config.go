@@ -102,7 +102,7 @@ func Load() (Config, error) {
 	v.SetDefault("agent_url", "https://openrouter.ai/api/v1")
 	v.SetDefault("agent_key", os.Getenv("OPENROUTER_API_KEY"))
 	v.SetDefault("agent_model", "z-ai/glm-5.3-flash")
-	v.SetDefault("agent_max_calls", 400)
+	v.SetDefault("agent_max_calls", 1000)
 	v.SetDefault("agent_screenshots", true)
 	v.SetDefault("activity_remote_work", "Работа")
 

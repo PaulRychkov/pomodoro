@@ -164,6 +164,40 @@ export namespace activity {
 		    return a;
 		}
 	}
+	export class SessionActivity {
+	    session_id: number[];
+	    useful_seconds: number;
+	    activities: ActivityTotal[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SessionActivity(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.session_id = source["session_id"];
+	        this.useful_seconds = source["useful_seconds"];
+	        this.activities = this.convertValues(source["activities"], ActivityTotal);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Status {
 	    tracking: boolean;
 	    kind: string;

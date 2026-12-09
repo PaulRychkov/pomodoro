@@ -32,6 +32,7 @@ func (h *Handler) rpcRoutes(api *gin.RouterGroup) {
 	rpc.GET("/picker-tree", h.rpcPickerTree)
 	rpc.GET("/activity-report", h.activityReport)
 	rpc.GET("/activity-status", h.activityStatus)
+	rpc.GET("/session-activity", h.activitySession)
 	rpc.GET("/presets", h.rpcListPresets)
 	rpc.POST("/presets", h.rpcSavePreset)
 	rpc.DELETE("/presets/:name", h.rpcDeletePreset)

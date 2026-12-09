@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -107,6 +108,17 @@ func (a *App) GetActivityReport(date string) (activity.Report, error) {
 		return activity.Report{}, err
 	}
 	return a.activity.Report(a.ctx, date)
+}
+
+func (a *App) GetSessionActivity(id string) (activity.SessionActivity, error) {
+	if err := a.backend(); err != nil {
+		return activity.SessionActivity{}, err
+	}
+	sid, err := uuid.Parse(id)
+	if err != nil {
+		return activity.SessionActivity{}, fmt.Errorf("session id: %w", err)
+	}
+	return a.activity.Session(a.ctx, sid)
 }
 
 type activityControl struct {

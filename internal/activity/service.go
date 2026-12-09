@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/PaulRychkov/pomodoro/internal/models"
 )
 
@@ -41,19 +43,37 @@ func (s *Service) Report(ctx context.Context, date string) (Report, error) {
 	}
 	if s.Tracker != nil {
 		if cur, ok := s.Tracker.Current(); ok && cur.StartedAt.Before(to) && cur.EndedAt.After(from) {
-			replaced := false
-			for i := range segs {
-				if segs[i].ID == cur.ID {
-					segs[i] = cur
-					replaced = true
-				}
-			}
-			if !replaced {
-				segs = append(segs, cur)
-			}
+			segs = withCurrent(segs, cur)
 		}
 	}
 	return BuildReport(date, from, to, segs), nil
+}
+
+func (s *Service) Session(ctx context.Context, sessionID uuid.UUID) (SessionActivity, error) {
+	var segs []models.ActivitySegment
+	if s.Store != nil {
+		var err error
+		segs, err = s.Store.ListSessionSegments(ctx, sessionID)
+		if err != nil {
+			return SessionActivity{}, err
+		}
+	}
+	if s.Tracker != nil {
+		if cur, ok := s.Tracker.Current(); ok {
+			segs = withCurrent(segs, cur)
+		}
+	}
+	return SessionTotals(sessionID, segs), nil
+}
+
+func withCurrent(segs []models.ActivitySegment, cur models.ActivitySegment) []models.ActivitySegment {
+	for i := range segs {
+		if segs[i].ID == cur.ID {
+			segs[i] = cur
+			return segs
+		}
+	}
+	return append(segs, cur)
 }
 
 func (s *Service) Status() Status {

@@ -50,10 +50,10 @@ func NewAgent(cfg AgentConfig) *Agent {
 		cfg.Model = "z-ai/glm-5.3-flash"
 	}
 	if cfg.CallLimit <= 0 {
-		cfg.CallLimit = 400
+		cfg.CallLimit = 1000
 	}
 	if cfg.MinInterval <= 0 {
-		cfg.MinInterval = 15 * time.Second
+		cfg.MinInterval = 3 * time.Second
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 45 * time.Second

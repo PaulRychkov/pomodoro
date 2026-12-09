@@ -70,6 +70,24 @@ func (h *Handler) activityReport(c *gin.Context) {
 	c.JSON(http.StatusOK, r)
 }
 
+func (h *Handler) activitySession(c *gin.Context) {
+	raw := c.Param("id")
+	if raw == "" {
+		raw = c.Query("id")
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_id", "session id must be a UUID")
+		return
+	}
+	r, err := h.activityService().Session(c.Request.Context(), id)
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "activity_session", err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, r)
+}
+
 func (h *Handler) activityStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, h.activityService().Status())
 }
@@ -101,6 +119,7 @@ func (h *Handler) Router() *gin.Engine {
 	api.GET("/plan", h.getDayPlan)
 	api.GET("/activity/report", h.activityReport)
 	api.GET("/activity/status", h.activityStatus)
+	api.GET("/activity/sessions/:id", h.activitySession)
 	h.rpcRoutes(api)
 
 	if h.sync != nil {

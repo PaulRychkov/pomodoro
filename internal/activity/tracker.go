@@ -2,9 +2,11 @@ package activity
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -62,14 +64,14 @@ func DefaultOptions() Options {
 		Tick:        2 * time.Second,
 		ThumbEvery:  3,
 		Thresholds:  DefaultThresholds(),
-		Settle:      4 * time.Second,
+		Settle:      5 * time.Second,
 		CacheTTL:    10 * time.Minute,
 		FailTTL:     2 * time.Minute,
-		RestGrace:   30 * time.Second,
-		StartAfter:  time.Minute,
-		SwitchAfter: time.Minute,
+		RestGrace:   10 * time.Second,
+		StartAfter:  10 * time.Second,
+		SwitchAfter: 10 * time.Second,
 		ResumeAfter: 6 * time.Second,
-		CreateAfter: 2 * time.Minute,
+		CreateAfter: 30 * time.Second,
 		TreeTTL:     5 * time.Minute,
 		FlushEvery:  time.Minute,
 		Retention:   180 * 24 * time.Hour,
@@ -231,9 +233,10 @@ func (t *Tracker) Tick(ctx context.Context) {
 	if s.Locked || idleFor >= limit {
 		kind = models.ActivityIdle
 	}
+	st := t.deps.Control.Snapshot()
 	t.observe(now, kind, v)
-	t.account(ctx, now, kind, v, s, lastInput)
-	t.act(ctx, now, kind, v, lastInput, cfg)
+	t.account(ctx, now, kind, v, s, lastInput, runningFocus(st))
+	t.act(ctx, now, kind, v, lastInput, cfg, st)
 	t.maybeCreate(ctx, now, kind, v)
 	t.publish(now, kind, v, s, idleFor, limit)
 	t.prune(ctx, now)
@@ -278,8 +281,16 @@ func appReusable(app string) bool {
 	return !browserApps[app] && !mediaApps[app] && !messagingApps[app]
 }
 
+var counterPrefix = regexp.MustCompile(`^\(\d+\+?\)\s*`)
+
+func stableTitle(title string) string {
+	s := counterPrefix.ReplaceAllString(strings.TrimSpace(title), "")
+	s = strings.TrimLeftFunc(s, func(r rune) bool { return r != '(' && !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	return counterPrefix.ReplaceAllString(s, "")
+}
+
 func cacheKey(w Window) string {
-	return w.App + "\x00" + w.Title
+	return w.App + "\x00" + stableTitle(w.Title)
 }
 
 func (t *Tracker) verdictFor(ctx context.Context, s Sample, now time.Time) Verdict {
@@ -430,14 +441,29 @@ func (t *Tracker) observe(now time.Time, kind string, v Verdict) {
 	}
 }
 
-func (t *Tracker) account(ctx context.Context, now time.Time, kind string, v Verdict, s Sample, lastInput time.Time) {
+func runningFocus(st engine.State) *uuid.UUID {
+	if st.SessionID == nil || st.Phase != engine.PhaseFocus || st.Paused {
+		return nil
+	}
+	id := *st.SessionID
+	return &id
+}
+
+func (t *Tracker) account(ctx context.Context, now time.Time, kind string, v Verdict, s Sample, lastInput time.Time, running *uuid.UUID) {
 	app, title := s.Window.App, s.Window.Title
 	if s.Own && t.seg != nil {
 		app, title = t.seg.App, t.seg.Title
 	}
+	if kind == models.ActivityIdle {
+		running = nil
+	}
+	session := ""
+	if running != nil {
+		session = running.String()
+	}
 	key := kind
 	if kind != models.ActivityIdle {
-		key = strings.Join([]string{kind, v.Activity, v.Category, app}, "\x00")
+		key = strings.Join([]string{kind, v.Activity, v.Category, app, session}, "\x00")
 	}
 	if t.seg != nil && key == t.segKey {
 		t.seg.EndedAt = now.UTC()
@@ -472,6 +498,7 @@ func (t *Tracker) account(ctx context.Context, now time.Time, kind string, v Ver
 		Title:     truncate(title, 200),
 		Summary:   v.Summary,
 		Detector:  v.Detector,
+		SessionID: running,
 		Source:    "laptop",
 	}
 	if kind == models.ActivityIdle {
@@ -519,7 +546,7 @@ func sameBinding(st engine.State, b engine.Binding) bool {
 	return false
 }
 
-func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict, lastInput time.Time, cfg models.ActivityConfig) {
+func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict, lastInput time.Time, cfg models.ActivityConfig, st engine.State) {
 	restLong := t.restSince != nil && now.Sub(*t.restSince) >= t.opt.RestGrace
 	switch {
 	case kind == models.ActivityRest && restLong && !t.restShown:
@@ -533,7 +560,6 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 	if now.Before(t.holdUntil) {
 		return
 	}
-	st := t.deps.Control.Snapshot()
 	t.noteSessionEnd(now, st)
 	productive := kind == models.ActivityUseful || kind == models.ActivityRemote
 	productiveFor := time.Duration(0)

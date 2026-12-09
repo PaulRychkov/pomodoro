@@ -1,4 +1,4 @@
-import type { ActivityReport, ActivityStatus, Binding, PickerNode, PlanSlot, Preset, ScheduleEntry, Session, Settings, SlotPatch, State, StatePush, TaskOption } from "./types";
+import type { ActivityReport, ActivityStatus, SessionActivity, Binding, PickerNode, PlanSlot, Preset, ScheduleEntry, Session, Settings, SlotPatch, State, StatePush, TaskOption } from "./types";
 
 interface GoApp {
   GetState(): Promise<State>;
@@ -27,10 +27,12 @@ interface GoApp {
   ChooseSoundFile(): Promise<string>;
   GetActivityStatus(): Promise<ActivityStatus>;
   GetActivityReport(date: string): Promise<ActivityReport>;
+  GetSessionActivity(id: string): Promise<SessionActivity>;
   GetRestSince(): Promise<string>;
   GetMode(): Promise<string>;
   EnterOverlay(): Promise<void>;
   ExitOverlay(): Promise<void>;
+  SetOverlayPanel(width: number, height: number): Promise<void>;
   Minimise(): Promise<void>;
   Quit(): Promise<void>;
 }
@@ -96,10 +98,12 @@ const wailsApi = {
   chooseSoundFile: () => app().ChooseSoundFile(),
   getActivityStatus: () => app().GetActivityStatus(),
   getActivityReport: (date: string) => app().GetActivityReport(date),
+  getSessionActivity: (id: string) => app().GetSessionActivity(id),
   getRestSince: () => app().GetRestSince(),
   getMode: () => app().GetMode(),
   enterOverlay: () => app().EnterOverlay(),
   exitOverlay: () => app().ExitOverlay(),
+  setOverlayPanel: (width: number, height: number) => app().SetOverlayPanel(width, height),
   minimise: () => app().Minimise(),
   quit: () => app().Quit(),
 };
@@ -144,10 +148,12 @@ const restApi: typeof wailsApi = {
   chooseSoundFile: async () => "",
   getActivityStatus: () => rpc<ActivityStatus>("GET", "/activity-status"),
   getActivityReport: (date: string) => rpc<ActivityReport>("GET", "/activity-report" + (date ? "?date=" + encodeURIComponent(date) : "")),
+  getSessionActivity: (id: string) => rpc<SessionActivity>("GET", "/session-activity?id=" + encodeURIComponent(id)),
   getRestSince: async () => "",
   getMode: async () => "main",
   enterOverlay: async () => undefined,
   exitOverlay: async () => undefined,
+  setOverlayPanel: async (_width: number, _height: number) => undefined,
   minimise: async () => undefined,
   quit: async () => undefined,
 };
@@ -215,6 +221,13 @@ export function onModeChange(cb: (mode: WindowMode) => void): () => void {
     return () => undefined;
   }
   return window.runtime.EventsOn("pomodoro:mode", (data) => cb(data as WindowMode));
+}
+
+export function onOverlayHover(cb: (inside: boolean) => void): () => void {
+  if (!window.runtime) {
+    return () => undefined;
+  }
+  return window.runtime.EventsOn("overlay:hover", (data) => cb(Boolean(data)));
 }
 
 export function onRestStart(cb: (since: string) => void): () => void {

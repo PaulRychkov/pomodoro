@@ -31,6 +31,8 @@ export function GetPresetSchedule():Promise<Array<plan.ScheduleEntry>>;
 
 export function GetRestSince():Promise<string>;
 
+export function GetSessionActivity(arg1:string):Promise<activity.SessionActivity>;
+
 export function GetSettings():Promise<models.Settings>;
 
 export function GetState():Promise<engine.State>;
@@ -58,6 +60,8 @@ export function SavePreset(arg1:string):Promise<Array<models.Preset>>;
 export function SaveSettings(arg1:models.Settings):Promise<models.Settings>;
 
 export function SearchTasks(arg1:string):Promise<Array<tasksclient.TaskOption>>;
+
+export function SetOverlayPanel(arg1:number,arg2:number):Promise<void>;
 
 export function SetPlanSlot(arg1:number,arg2:main.SlotPatch):Promise<Array<plan.SlotView>>;
 

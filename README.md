@@ -17,9 +17,9 @@ Desktop app for Windows 10/11 built with Wails v2: one Go process with a React U
 - Plan UI: slots grouped by periods with headers like "10:00–14:00 · Work" and a counter "Work 5 of 8 · others 3". The plan rereads every minute and on every state change. In browser and Android mode the reasons of a change (`started`, `completed`, `stopped`, `paused`, `resumed`, `settings`, `day_rolled`) are derived from state snapshots, so the plan, the session list and the end signal update the same way as on desktop.
 - Day presets: the current plan (slot count and lengths) is saved under a name and assigned to weekdays; on such a day pomodoros are laid out from the preset in order.
 - Day progress: dots by blocks, long breaks are separated by wider gaps.
-- Overlay: a small frameless, always-on-top, translucent window with a shrinking circular timer. When a focus starts, the main window collapses into the overlay automatically and the overlay is placed at the top center of the screen with the top 20% of the circle off-screen. It can be dragged, size, opacity and digits are adjustable on the fly, a double click on the circle or Esc returns the main window, and it returns by itself when the timer stops.
-- Activity tracking on the laptop (Settings → "Активность на ноутбуке", off by default). Every 2 seconds the tracker reads the foreground window, its process and the time since the last input; nothing is injected and no other window receives a message. A vision agent (any OpenAI-compatible chat API, OpenRouter by default) gets a 1024 px JPEG of the visible part of the foreground window plus the activity tree and answers whether the screen shows useful work, which tree node it belongs to, whether the user is reading or watching. Without a key or after an API error, a rule classifier (app names and window titles) takes over, so tracking never stops. Educational videos and articles (YouTube lectures, Medium, Habr, docs) count as useful, news, games, entertainment video, social networks and shopping count as rest.
-- Auto-start (two separate switches): after 1 minute of continuous useful activity a focus starts on the matching plan slot or tree node; after 30 seconds of rest a due break starts. With auto-start on, the pomodoro follows the activity: after 1 minute on another activity (for example switching from an AI chat to remote desktop work) the current focus, running or paused, is parked and the pomodoro of the new activity starts or resumes its parked one. A focus paused by hand is never resumed by the tracker. A manual stop blocks auto-start for 15 minutes unless the activity changes. When an activity fits no node, the agent proposes one, and after 2 minutes it is created in the task tree under the suggested topic.
+- Overlay: a small frameless, always-on-top, translucent window with a shrinking circular timer. When a focus starts, the main window collapses into the overlay automatically and the overlay is placed at the top center of the screen with the top 20% of the circle off-screen. It can be dragged, size, opacity and digits are adjustable on the fly, a double click on the circle or Esc returns the main window, and it returns by itself when the timer stops. The grey, already spent part of a focus is painted in shades of blue by the useful activities of this pomodoro (useful work and remote desktop), one sector per activity sized by its share of the pomodoro, largest first from 12 o'clock; time on pause and non-useful time stay grey, and the current activity grows live between updates. Hovering the circle opens a card under it with the useful time of this pomodoro and of the whole day, each with activities ordered by volume and the time spent on them. Hover is taken from the real cursor position (polled every 200 ms while the overlay is shown, the card opens after 0.4 s over the circle), so stale WebView mouse events never open it; the window grows downward around the circle, which stays in place, and never takes focus.
+- Activity tracking on the laptop (Settings → "Активность на ноутбуке", off by default). Every 2 seconds the tracker reads the foreground window, its process and the time since the last input; nothing is injected and no other window receives a message. A new window gets the rule verdict at once, and the agent is asked only after the window has stayed in front for 5 seconds. Unread counters such as "(3)" and spinner glyphs at the start of a title are ignored, so a chat or an agent that keeps retitling its window stays the same window. A vision agent (any OpenAI-compatible chat API, OpenRouter by default) gets a 1024 px JPEG of the visible part of the foreground window plus the activity tree and answers whether the screen shows useful work, which tree node it belongs to, whether the user is reading or watching. Without a key or after an API error, a rule classifier (app names and window titles) takes over, so tracking never stops. Educational videos and articles (YouTube lectures, Medium, Habr, docs) count as useful, news, games, entertainment video, social networks and shopping count as rest.
+- Auto-start (two separate switches): after 10 seconds of continuous useful activity a focus starts on the matching plan slot or tree node; after 10 seconds of rest a due break starts. With auto-start on, the pomodoro follows the activity within seconds: after 10 seconds on another activity (for example switching from an AI chat to remote desktop work) the current focus, running or paused, is parked and the pomodoro of the new activity starts or resumes its parked one. A focus paused by hand is never resumed by the tracker. A manual stop blocks auto-start for 15 minutes unless the activity changes. When an activity fits no node, the agent proposes one, and after 30 seconds it is created in the task tree under the suggested topic.
 - Rest timer: only for non-useful activities and only while no useful work is going on, a small pill at the top center shows the name of the activity (news, games, video, social, shopping, messaging) and how long it lasts; it uses the ecosystem palette, never takes focus and stays above all windows. Useful activities always get the standard pomodoro circle. System utilities (Explorer, Settings, Task Manager, power and hardware tools) continue the current activity instead of counting as rest.
 - Inactivity detection: the running focus is paused, backdated to the last input, when the user is idle longer than the limit for what is on screen: 2 minutes for interactive work, 3 for reading, 5 while the screen keeps changing (for example an AI agent writing), 10 for useful video and for remote desktop. These follow common practice of time trackers (Time Doctor 2–3 min, ActivityWatch 3 min, RescueTime and Hubstaff 5 min) and reading speed (about 240 words per minute, so a screen of text takes 2–3 minutes). The focus resumes after 6 seconds of activity. Idle time is logged as "inactive screen" with the pauses it caused.
 - Remote desktop: when Windows App / Remote Desktop (msrdc, mstsc) is in front, the time counts as remote work bound to the "Работа" plan slot, and the pomodoro circle stays visible above the remote desktop window. The tracker never captures remote, streaming or control windows (Moonlight, RustDesk, AnyDesk, TeamViewer, Hyper-V), only reads their title. Input that goes into the remote session is still seen by Windows; the periodic keep-alive input the RDP client generates by itself is learned from its period and ignored.
@@ -35,7 +35,7 @@ pomodoro/
 ├── main.go               Wails entry point, sound asset handler
 ├── app.go                App: frontend bindings, background core startup, overlay
 ├── plan.go               day plan and preset bindings
-├── activity.go           activity tracker wiring, rest timer window, remote desktop guard
+├── activity.go           activity tracker wiring and the rest timer window
 ├── overlay_windows.go    Win32 placement of the overlay and rest timer (top center, no activation)
 ├── wails.json            Wails CLI config and version info
 ├── docker-compose.yml    PostgreSQL 16 on port 5434
@@ -43,6 +43,7 @@ pomodoro/
 │   └── src/
 │       ├── App.tsx       main screen, main and overlay modes
 │       ├── api.ts        Wails bindings or REST adapter
+│       ├── useful.ts     useful time by activity and the painted sectors of the overlay
 │       └── components/   TimerRing, TimerPie, DayProgress, BindingPicker,
 │                         PlanToday, SessionsToday, SettingsView, Overlay,
 │                         RestTimer, ActivityToday
@@ -111,13 +112,13 @@ The frontend is built automatically (`-s` skips it). Development mode: `wails de
 | POMO_AGENT_URL | https://openrouter.ai/api/v1 | OpenAI-compatible chat API of the activity agent (OpenRouter or a gateway such as `https://api.proxyapi.ru/openrouter/v1`) |
 | POMO_AGENT_KEY | `OPENROUTER_API_KEY` | API key; empty means the rule classifier only |
 | POMO_AGENT_MODEL | z-ai/glm-5.3-flash | vision model |
-| POMO_AGENT_MAX_CALLS | 400 | agent calls per day (at most one per 15 s, verdicts cached for 10 min) |
+| POMO_AGENT_MAX_CALLS | 1000 | agent calls per day (at most one per 3 s, only for a window that stayed for 5 s, verdicts cached for 10 min) |
 | POMO_AGENT_SCREENSHOTS | true | send a screenshot of the foreground window; `false` sends only app and title |
 | POMO_ACTIVITY_REMOTE_WORK | Работа | plan slot, tree node or label for remote desktop time |
 
 User settings of the timer (lengths, day blocks, autostarts, sound, overlay, plan layout, `activity {track, auto_focus, auto_break}`) live in the `settings` table and are edited in the UI and through MCP. Plan layout: `day_start_minutes` / `day_end_minutes` (360 / 1200 by default), `window_share_percent` (67) and `day_blocks` (rhythm of long breaks).
 
-Migrations run at desktop startup. The latest are PostgreSQL `0011_activity` and SQLite `0006_activity`: `settings.activity` and the `activity_segments` table (kind `useful | rest | idle | remote | unknown`, category, activity, app, title, detector, the session it paused). Segments older than 180 days are pruned.
+Migrations run at desktop startup. The latest are PostgreSQL `0011_activity` and SQLite `0006_activity`: `settings.activity` and the `activity_segments` table (kind `useful | rest | idle | remote | unknown`, category, activity, app, title, detector, `session_id` of the focus that was running or that the segment paused, `paused_session`). Segments older than 180 days are pruned.
 
 ## Android
 
@@ -142,6 +143,7 @@ Build: `deploy\build-android.ps1` (frontend → `mobile/webdist` → `gomobile b
 - `GET /api/v1/settings`, `PUT /api/v1/settings` — settings.
 - `GET /api/v1/activity/report?date=YYYY-MM-DD` — activity report of a day (today by default): totals, activities, apps, inactive intervals, pomodoros paused by inactivity, segments.
 - `GET /api/v1/activity/status` — what the tracker sees now and the agent state.
+- `GET /api/v1/activity/sessions/{id}` (RPC: `GET /api/v1/rpc/session-activity?id=`) — useful time of one pomodoro by activity: only segments recorded while that focus was running, pauses excluded.
 - `POST /api/v1/rpc/start-slot` — `{idx}`: start or resume the pomodoro of a plan slot, parking the running focus; returns the state snapshot. The other `/api/v1/rpc/*` calls serve the frontend in browser and Android mode.
 
 Errors: `{"error":{"code":"...","message":"..."}}` with codes `session_active`, `no_active_session`, `already_paused`, `not_paused`, `not_active`, `not_found`, `invalid_input`, `invalid_json`, `not_focus`, `slot_not_found`, `slot_done`.
@@ -162,13 +164,14 @@ Focus sessions only: `pomodoro.started`, `pomodoro.completed`, `pomodoro.abandon
 go test ./...
 ```
 
-- `internal/activity` — tracker scenarios with fake sampler, agent and engine control (auto-start after a minute, idle pause backdated to the last input, rest pause and break, remote desktop, switching, manual stop respected, new activity creation), input filter against RDP keep-alive, idle limits, rule classifier, agent protocol and backoff, segments on SQLite and the day report.
+- `internal/activity` — tracker scenarios with fake sampler, agent and engine control (auto-start and switching within 10 seconds, a short glance elsewhere keeps the pomodoro, idle pause backdated to the last input, rest pause and break, remote desktop, switching, manual stop respected, new activity creation, titles with counters and spinners kept as one window, segments tied to the running pomodoro without its pauses), input filter against RDP keep-alive, idle limits, rule classifier, agent protocol and backoff, segments on SQLite and the day report.
 - `internal/engine` — state machine: pause and resume, backdated pause, day blocks and long breaks, autostarts, interrupted sessions at startup, parked sessions (kept across a restart, switched and resumed, interrupted at the day change), day rollover, rebinding, settings validation, `next_planned_seconds`.
 - `internal/plan` — periods of the day, fitting lengths to periods, invariants over a matrix of settings and rebuild moments, window share and even spreading, recount from facts, manual slot edits, "did not fit today", presets, a realistic weekday plan, starting a slot (parking, moving content, linking outside starts).
-- `internal/handler` — httptest: the full REST contract and error codes.
+- `internal/handler` — httptest: the full REST contract and error codes, including activity of a pomodoro.
 - `internal/store` — SQLite constraints, including parked sessions next to one running session.
 - `internal/relay` — CloudEvents envelope, publish order, Kafka being down.
 - `internal/tasksclient` — task search and filters, source errors.
+- root package — size of the overlay window with the hover card.
 
 ### UI tests
 

@@ -51,7 +51,50 @@ type Report struct {
 	Segments       int                `json:"segments"`
 }
 
+type SessionActivity struct {
+	SessionID  uuid.UUID       `json:"session_id"`
+	Useful     int             `json:"useful_seconds"`
+	Activities []ActivityTotal `json:"activities"`
+}
+
 const minInactiveListed = 60
+
+func SessionTotals(sessionID uuid.UUID, segs []models.ActivitySegment) SessionActivity {
+	out := SessionActivity{SessionID: sessionID, Activities: []ActivityTotal{}}
+	byName := map[string]*ActivityTotal{}
+	for _, s := range segs {
+		if s.SessionID == nil || *s.SessionID != sessionID || s.PausedSession {
+			continue
+		}
+		if s.Kind != models.ActivityUseful && s.Kind != models.ActivityRemote {
+			continue
+		}
+		sec := s.Seconds()
+		if sec == 0 {
+			continue
+		}
+		name := s.Activity
+		if name == "" {
+			name = summaryFor(s.Category)
+		}
+		if byName[name] == nil {
+			byName[name] = &ActivityTotal{Activity: name, Kind: s.Kind, Category: s.Category}
+		}
+		byName[name].Seconds += sec
+		out.Useful += sec
+	}
+	for _, a := range byName {
+		out.Activities = append(out.Activities, *a)
+	}
+	sort.Slice(out.Activities, func(i, j int) bool {
+		a, b := out.Activities[i], out.Activities[j]
+		if a.Seconds != b.Seconds {
+			return a.Seconds > b.Seconds
+		}
+		return a.Activity < b.Activity
+	})
+	return out
+}
 
 func clip(s models.ActivitySegment, from, to time.Time) int {
 	start, end := s.StartedAt, s.EndedAt

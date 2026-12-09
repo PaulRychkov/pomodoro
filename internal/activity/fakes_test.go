@@ -173,6 +173,16 @@ func (m *memSegments) ListSegments(_ context.Context, from, to time.Time) ([]mod
 	return out, nil
 }
 
+func (m *memSegments) ListSessionSegments(_ context.Context, sessionID uuid.UUID) ([]models.ActivitySegment, error) {
+	var out []models.ActivitySegment
+	for _, s := range m.rows {
+		if s.SessionID != nil && *s.SessionID == sessionID {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 func (m *memSegments) PruneSegments(context.Context, time.Time) error { return nil }
 
 func (m *memSegments) byKind(kind string) []models.ActivitySegment {

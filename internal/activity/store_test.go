@@ -77,4 +77,19 @@ func TestGormStoreOnSQLite(t *testing.T) {
 	if _, err := svc.Report(ctx, "09.12.2026"); err != ErrBadDate {
 		t.Fatalf("bad date must be rejected, got %v", err)
 	}
+	work := &models.ActivitySegment{
+		ID: uuid.New(), StartedAt: t0.Add(5 * time.Minute), EndedAt: t0.Add(12 * time.Minute), Kind: models.ActivityRemote,
+		Activity: "Работа", App: "msrdc", SessionID: &sid, Source: "laptop",
+	}
+	if err := st.SaveSegment(ctx, work); err != nil {
+		t.Fatal(err)
+	}
+	mine, err := st.ListSessionSegments(ctx, sid)
+	if err != nil || len(mine) != 2 {
+		t.Fatalf("segments of the session: %+v %v", mine, err)
+	}
+	sa, err := svc.Session(ctx, sid)
+	if err != nil || sa.Useful != 420 || len(sa.Activities) != 1 || sa.Activities[0].Activity != "Работа" {
+		t.Fatalf("session activity must hold only useful time: %+v %v", sa, err)
+	}
 }

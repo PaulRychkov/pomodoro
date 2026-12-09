@@ -21,6 +21,18 @@ func TestActivityEndpointsWithoutTracker(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("bad date: %d", w.Code)
 	}
+	w = env.do(t, http.MethodGet, "/api/v1/activity/sessions/6f0d3c2e-1b7a-4d8e-9c55-2a6b1f0e9d11", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"useful_seconds":0`) || !strings.Contains(w.Body.String(), `"activities":[]`) {
+		t.Fatalf("session activity: %d %s", w.Code, w.Body.String())
+	}
+	w = env.do(t, http.MethodGet, "/api/v1/rpc/session-activity?id=6f0d3c2e-1b7a-4d8e-9c55-2a6b1f0e9d11", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"session_id":"6f0d3c2e-1b7a-4d8e-9c55-2a6b1f0e9d11"`) {
+		t.Fatalf("rpc session activity: %d %s", w.Code, w.Body.String())
+	}
+	w = env.do(t, http.MethodGet, "/api/v1/rpc/session-activity?id=nope", nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("bad session id: %d", w.Code)
+	}
 	w = env.do(t, http.MethodGet, "/api/v1/activity/status", nil)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"tracking":false`) {
 		t.Fatalf("status: %d %s", w.Code, w.Body.String())

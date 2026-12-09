@@ -1,7 +1,9 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CheckCheck, Pause, Play, Square } from "lucide-react";
-import { api } from "../api";
+import { api, onActivityStatus, onOverlayHover } from "../api";
 import TimerPie from "./TimerPie";
-import type { Settings, State } from "../types";
+import { spent, usefulParts, withLive, type UsefulBreakdown } from "../useful";
+import type { ActivityReport, ActivityStatus, SessionActivity, Settings, State } from "../types";
 
 interface OverlayProps {
   state: State;
@@ -9,10 +11,93 @@ interface OverlayProps {
   settings: Settings;
 }
 
+const SESSION_EVERY_MS = 15000;
+const TODAY_EVERY_MS = 60000;
+const TODAY_PARTS = 5;
+const PANEL_GAP = 6;
+
 function fmt(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+interface Fetched<T> {
+  data: T;
+  at: number;
+}
+
+function useActivityFeed(sessionId: string | null, open: boolean) {
+  const [status, setStatus] = useState<ActivityStatus | null>(null);
+  const [today, setToday] = useState<Fetched<ActivityReport> | null>(null);
+  const [session, setSession] = useState<Fetched<SessionActivity> | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .getActivityStatus()
+      .then((s) => alive && setStatus(s))
+      .catch(() => undefined);
+    const off = onActivityStatus((s) => setStatus(s));
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      api
+        .getActivityReport("")
+        .then((data) => alive && setToday({ data, at: Date.now() }))
+        .catch(() => undefined);
+    load();
+    const id = window.setInterval(load, TODAY_EVERY_MS);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [open]);
+
+  const statusKey = status ? status.kind + "\u0000" + status.activity : "";
+  useEffect(() => {
+    if (!sessionId) return;
+    let alive = true;
+    const load = () =>
+      api
+        .getSessionActivity(sessionId)
+        .then((data) => alive && setSession({ data, at: Date.now() }))
+        .catch(() => undefined);
+    load();
+    const id = window.setInterval(load, SESSION_EVERY_MS);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [sessionId, statusKey]);
+
+  return { status, today, session: session && session.data.session_id === sessionId ? session : null };
+}
+
+let panelQueue: Promise<void> = Promise.resolve();
+
+function requestPanel(width: number, height: number) {
+  panelQueue = panelQueue.then(() => api.setOverlayPanel(width, height)).catch(() => undefined);
+}
+
+function PartList({ breakdown, dots, testid }: { breakdown: UsefulBreakdown; dots: boolean; testid: string }) {
+  return (
+    <ul className="mt-1 space-y-0.5">
+      {breakdown.parts.map((p) => (
+        <li key={p.name} data-testid={testid} className="flex h-5 items-center gap-2">
+          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: dots ? p.color : "transparent" }} />
+          <span className="min-w-0 flex-1 truncate">{p.name}</span>
+          <span className="tabular-nums text-muted">{spent(p.seconds)}</span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 export default function Overlay({ state, remaining, settings }: OverlayProps) {
@@ -20,20 +105,60 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
   const active = state.phase !== "idle";
   const fraction = active && state.planned_seconds > 0 ? remaining / state.planned_seconds : 0;
   const isBreak = state.phase === "short_break" || state.phase === "long_break";
+  const isFocus = state.phase === "focus";
   const color = isBreak ? "#5DC9E2" : "#00ADD8";
   const taskTitle = state.task ? state.task.title_snapshot || state.task.external_id : state.label;
-  const hint = isBreak ? "Перерыв" : taskTitle ?? "Фокус";
+  const [open, setOpen] = useState(false);
+  const feed = useActivityFeed(isFocus ? state.session_id : null, open);
+  const now = Date.now();
+  const running = isFocus && !state.paused;
+  const pomodoro = usefulParts(
+    feed.session ? withLive(feed.session.data.activities, running ? feed.status : null, (now - feed.session.at) / 1000) : [],
+  );
+  const today = usefulParts(
+    feed.today ? withLive(feed.today.data.activities, feed.status, (now - feed.today.at) / 1000) : [],
+    TODAY_PARTS,
+  );
+  const panelRef = useRef<HTMLDivElement>(null);
+  const expanded = useRef(false);
+
+  useLayoutEffect(() => {
+    if (open && panelRef.current) {
+      requestPanel(panelRef.current.offsetWidth, panelRef.current.offsetHeight + PANEL_GAP);
+      expanded.current = true;
+    } else if (!open && expanded.current) {
+      requestPanel(0, 0);
+      expanded.current = false;
+    }
+  }, [open, isFocus, pomodoro.parts.length, today.parts.length]);
+
+  useEffect(() => onOverlayHover(setOpen), []);
+
+  useEffect(
+    () => () => {
+      if (expanded.current) requestPanel(0, 0);
+    },
+    [],
+  );
 
   return (
-    <div data-testid="overlay" className="draggable group flex h-screen w-screen select-none items-center justify-center">
+    <div
+      data-testid="overlay"
+      className="draggable group flex h-screen w-screen select-none flex-col items-center"
+    >
       <div
-        className="draggable relative"
+        className="draggable relative shrink-0"
         style={{ width: o.size, height: o.size }}
         onDoubleClick={() => void api.exitOverlay()}
-        title={`${hint} · тяни мышью, чтобы двигать · двойной клик или F9 — развернуть`}
       >
         <div className="draggable" style={{ opacity: o.circle_opacity }}>
-          <TimerPie size={o.size} fraction={fraction} color={color} />
+          <TimerPie
+            size={o.size}
+            fraction={fraction}
+            color={color}
+            spent={isFocus ? pomodoro.parts : []}
+            plannedSeconds={state.planned_seconds}
+          />
         </div>
         {active && taskTitle && (
           <div
@@ -96,6 +221,42 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
           </div>
         )}
       </div>
+      {open && (
+        <div
+          ref={panelRef}
+          data-testid="overlay-useful"
+          className="no-drag w-60 shrink-0 rounded-xl bg-surface/95 px-3 py-2 text-[11px] leading-4 text-ink shadow-md ring-1 ring-slate-200/80"
+          style={{ marginTop: PANEL_GAP }}
+        >
+          {isFocus && (
+            <section data-testid="useful-pomodoro" className="mb-2">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="font-semibold">Этот помидор</span>
+                <span data-testid="pomodoro-total" className="font-semibold tabular-nums text-primary-dark">
+                  {spent(pomodoro.total)}
+                </span>
+              </div>
+              {pomodoro.parts.length > 0 ? (
+                <PartList breakdown={pomodoro} dots testid="pomodoro-item" />
+              ) : (
+                <p className="mt-1 text-muted">Полезной активности пока не было</p>
+              )}
+            </section>
+          )}
+          <section data-testid="useful-today" className={isFocus ? "border-t border-slate-100 pt-1.5" : ""}>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="font-semibold">Сегодня полезно</span>
+              <span data-testid="today-total" className="font-semibold tabular-nums text-primary-dark">
+                {spent(today.total)}
+              </span>
+            </div>
+            {today.parts.length > 0 && <PartList breakdown={today} dots={false} testid="today-item" />}
+          </section>
+          <p className="mt-1.5 truncate border-t border-slate-100 pt-1.5 text-[10px] text-muted">
+            {isBreak ? "Перерыв" : taskTitle ?? "Фокус"} · двойной клик или F9 — развернуть
+          </p>
+        </div>
+      )}
     </div>
   );
 }

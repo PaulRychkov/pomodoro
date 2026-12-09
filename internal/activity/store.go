@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"github.com/PaulRychkov/pomodoro/internal/models"
@@ -13,6 +14,7 @@ import (
 type SegmentStore interface {
 	SaveSegment(ctx context.Context, s *models.ActivitySegment) error
 	ListSegments(ctx context.Context, from, to time.Time) ([]models.ActivitySegment, error)
+	ListSessionSegments(ctx context.Context, sessionID uuid.UUID) ([]models.ActivitySegment, error)
 	PruneSegments(ctx context.Context, before time.Time) error
 }
 
@@ -35,6 +37,18 @@ func (g GormStore) ListSegments(ctx context.Context, from, to time.Time) ([]mode
 		Find(&out).Error
 	if err != nil {
 		return nil, fmt.Errorf("list activity segments: %w", err)
+	}
+	return out, nil
+}
+
+func (g GormStore) ListSessionSegments(ctx context.Context, sessionID uuid.UUID) ([]models.ActivitySegment, error) {
+	var out []models.ActivitySegment
+	err := g.DB.WithContext(ctx).
+		Where("session_id = ?", sessionID).
+		Order("started_at").
+		Find(&out).Error
+	if err != nil {
+		return nil, fmt.Errorf("list activity segments of a session: %w", err)
 	}
 	return out, nil
 }

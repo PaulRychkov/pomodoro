@@ -108,6 +108,12 @@ export interface ActivityTotal {
   seconds: number;
 }
 
+export interface SessionActivity {
+  session_id: string;
+  useful_seconds: number;
+  activities: ActivityTotal[];
+}
+
 export interface InactiveInterval {
   from: string;
   to: string;
