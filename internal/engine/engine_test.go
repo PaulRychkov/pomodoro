@@ -1060,11 +1060,11 @@ func TestInitKeepsTodaysPausedFocusParkedAndInterruptsTheRest(t *testing.T) {
 	if got.EndedAt != nil || got.PausedAt == nil {
 		t.Fatalf("paused focus of today must stay parked: ended=%v paused=%v", got.EndedAt, got.PausedAt)
 	}
-	for _, id := range []uuid.UUID{running.ID, pausedBreak.ID} {
-		s, _ := mem.SessionByID(id)
-		if s.Outcome == nil || *s.Outcome != models.OutcomeInterrupted {
-			t.Fatalf("session %s outcome = %v, want interrupted", s.Kind, s.Outcome)
-		}
+	if s, _ := mem.SessionByID(pausedBreak.ID); s.EndedAt != nil || s.PausedAt == nil {
+		t.Fatalf("paused break of today must wait for the next absence: %+v", s)
+	}
+	if s, _ := mem.SessionByID(running.ID); s.Outcome == nil || *s.Outcome != models.OutcomeInterrupted {
+		t.Fatalf("running focus outcome = %v, want interrupted", s.Outcome)
 	}
 	if st := e.Snapshot(); st.Phase != PhaseIdle || e.ActiveSession() != nil {
 		t.Fatalf("engine must be idle with the parked session aside, phase %s", st.Phase)
@@ -1154,7 +1154,7 @@ func TestSwitchFocusToTheActiveOneOnlyResumes(t *testing.T) {
 	}
 }
 
-func TestSwitchFocusEndsRunningBreak(t *testing.T) {
+func TestSwitchFocusParksRunningBreak(t *testing.T) {
 	e, mem, clock := newTestEngine(t, nil)
 	ctx := context.Background()
 	brk, err := e.StartBreak(ctx)
@@ -1166,12 +1166,180 @@ func TestSwitchFocusEndsRunningBreak(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ended, _ := mem.SessionByID(*brk.SessionID)
-	if ended.EndedAt == nil || ended.Outcome == nil || *ended.Outcome != models.OutcomeAbandoned {
-		t.Fatalf("break must end when a focus is switched on: %+v", ended)
+	parked, _ := mem.SessionByID(*brk.SessionID)
+	if parked.EndedAt != nil || parked.PausedAt == nil || !parked.PausedAt.Equal(clock.Now()) {
+		t.Fatalf("break must wait while the focus runs: %+v", parked)
 	}
 	if st := e.Snapshot(); st.Phase != PhaseFocus || *st.SessionID != *id || st.PlannedSeconds != 1500 {
 		t.Fatalf("focus must run with the default length: %+v", st)
+	}
+}
+
+func TestTakeBreakStartsFromTheLastInput(t *testing.T) {
+	e, mem, clock := newTestEngine(t, nil)
+	ctx := context.Background()
+	if _, err := e.TakeBreak(ctx, clock.Now()); !errors.Is(err, ErrNothingToBreak) {
+		t.Fatalf("nothing runs and no break is due, got %v", err)
+	}
+	focus, err := e.StartFocus(ctx, Binding{Label: strPtr("работа")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(10 * time.Minute)
+	lastInput := clock.Now().Add(-30 * time.Second)
+	st, err := e.TakeBreak(ctx, lastInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Phase != PhaseShortBreak || st.Paused || *st.SessionID == *focus.SessionID || st.RemainingSeconds != 270 || !st.ResumesFocus {
+		t.Fatalf("break must run from the last input: %+v", st)
+	}
+	if id := e.InterruptedFocus(ctx); id == nil || *id != *focus.SessionID {
+		t.Fatalf("the break remembers the pomodoro it interrupted, got %v", id)
+	}
+	brk, _ := mem.SessionByID(*st.SessionID)
+	if !brk.StartedAt.Equal(lastInput) {
+		t.Fatalf("break started at %v, want %v", brk.StartedAt, lastInput)
+	}
+	parked, _ := mem.SessionByID(*focus.SessionID)
+	if parked.EndedAt != nil || parked.PausedAt == nil || !parked.PausedAt.Equal(lastInput) {
+		t.Fatalf("focus must wait, paused at the last input: %+v", parked)
+	}
+	again, err := e.TakeBreak(ctx, clock.Now())
+	if err != nil || *again.SessionID != *st.SessionID {
+		t.Fatalf("a running break stays as it is: %+v %v", again, err)
+	}
+}
+
+func TestWorkDuringBreakContinuesThePomodoroAndTheBreakWaits(t *testing.T) {
+	e, mem, clock := newTestEngine(t, nil)
+	ctx := context.Background()
+	focus, _ := e.StartFocus(ctx, Binding{Label: strPtr("работа")})
+	clock.Advance(10 * time.Minute)
+	brk, err := e.TakeBreak(ctx, clock.Now().Add(-30*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(2 * time.Minute)
+	id, err := e.SwitchFocus(ctx, focus.SessionID, nil, strPtr("работа"), 0)
+	if err != nil || *id != *focus.SessionID {
+		t.Fatalf("the same pomodoro must continue: %v %v", id, err)
+	}
+	if st := e.Snapshot(); st.Phase != PhaseFocus || st.Paused || st.PausedTotal != 150 || st.RemainingSeconds != 1500-570 {
+		t.Fatalf("pomodoro continues where it stopped: %+v", st)
+	}
+	waiting, _ := mem.SessionByID(*brk.SessionID)
+	if waiting.EndedAt != nil || waiting.PausedAt == nil {
+		t.Fatalf("break must wait: %+v", waiting)
+	}
+	if id := e.InterruptedFocus(ctx); id != nil {
+		t.Fatalf("a running pomodoro is not interrupted, got %v", id)
+	}
+
+	clock.Advance(time.Minute)
+	st, err := e.TakeBreak(ctx, clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *st.SessionID != *brk.SessionID || st.Phase != PhaseShortBreak || st.RemainingSeconds != 150 || st.PausedTotal != 60 {
+		t.Fatalf("the next absence continues the same break: %+v", st)
+	}
+}
+
+func TestBreakEndingOnItsOwnContinuesTheInterruptedPomodoro(t *testing.T) {
+	e, _, clock := newTestEngine(t, func(s *models.Settings) { s.AutoStartFocus = true })
+	ctx := context.Background()
+	focus, _ := e.StartFocus(ctx, Binding{Label: strPtr("работа")})
+	clock.Advance(10 * time.Minute)
+	if _, err := e.TakeBreak(ctx, clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(5 * time.Minute)
+	if err := e.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st := e.Snapshot()
+	if st.Phase != PhaseFocus || *st.SessionID != *focus.SessionID || st.RemainingSeconds != 900 || st.ResumesFocus {
+		t.Fatalf("after the break the same pomodoro continues: %+v", st)
+	}
+}
+
+func TestCompletedPomodoroContinuesTheBreakOfItsCycle(t *testing.T) {
+	e, mem, clock := newTestEngine(t, func(s *models.Settings) { s.AutoStartBreak = true })
+	ctx := context.Background()
+	focus, _ := e.StartFocus(ctx, Binding{Label: strPtr("работа")})
+	clock.Advance(10 * time.Minute)
+	brk, _ := e.TakeBreak(ctx, clock.Now())
+	clock.Advance(time.Minute)
+	if _, err := e.SwitchFocus(ctx, focus.SessionID, nil, strPtr("работа"), 0); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(15 * time.Minute)
+	if err := e.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st := e.Snapshot()
+	if st.CompletedToday != 1 || *st.SessionID != *brk.SessionID || st.RemainingSeconds != 240 {
+		t.Fatalf("the break begun inside this pomodoro continues after it: %+v", st)
+	}
+	if done, _ := mem.SessionByID(*focus.SessionID); done.Outcome == nil || *done.Outcome != models.OutcomeCompleted {
+		t.Fatalf("pomodoro must complete: %+v", done)
+	}
+}
+
+func TestBreakOfAnEarlierPomodoroIsClosedWhenTheNextOneCompletes(t *testing.T) {
+	e, mem, clock := newTestEngine(t, func(s *models.Settings) { s.AutoStartBreak = true })
+	ctx := context.Background()
+	if _, err := e.StartFocus(ctx, Binding{Label: strPtr("первый")}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(10 * time.Minute)
+	old, _ := e.TakeBreak(ctx, clock.Now())
+	clock.Advance(time.Minute)
+	parkedAt := clock.Now()
+	if _, err := e.SwitchFocus(ctx, nil, nil, strPtr("второй"), 0); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(25 * time.Minute)
+	if err := e.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st := e.Snapshot()
+	if st.SessionID == nil || *st.SessionID == *old.SessionID || st.RemainingSeconds != 300 {
+		t.Fatalf("a fresh break follows the completed pomodoro: %+v", st)
+	}
+	closed, _ := mem.SessionByID(*old.SessionID)
+	if closed.EndedAt == nil || closed.Outcome == nil || *closed.Outcome != models.OutcomeAbandoned || !closed.EndedAt.Equal(parkedAt) {
+		t.Fatalf("the earlier break ends where it stopped: %+v", closed)
+	}
+}
+
+func TestDropBreakClosesOnlyAWaitingBreak(t *testing.T) {
+	e, mem, clock := newTestEngine(t, nil)
+	ctx := context.Background()
+	brk, _ := e.StartBreak(ctx)
+	if err := e.DropBreak(ctx, *brk.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if running, _ := mem.SessionByID(*brk.SessionID); running.EndedAt != nil {
+		t.Fatal("a running break is not dropped")
+	}
+	clock.Advance(time.Minute)
+	if _, err := e.SwitchFocus(ctx, nil, nil, strPtr("работа"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.DropBreak(ctx, *brk.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	dropped, _ := mem.SessionByID(*brk.SessionID)
+	if dropped.EndedAt == nil || dropped.Outcome == nil || *dropped.Outcome != models.OutcomeAbandoned {
+		t.Fatalf("a waiting break is closed: %+v", dropped)
+	}
+	if _, err := e.TakeBreak(ctx, clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if st := e.Snapshot(); *st.SessionID == *brk.SessionID {
+		t.Fatal("a dropped break never comes back")
 	}
 }
 

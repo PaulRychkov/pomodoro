@@ -33,6 +33,7 @@ func (h *Handler) rpcRoutes(api *gin.RouterGroup) {
 	rpc.GET("/search-tasks", h.rpcSearchTasks)
 	rpc.GET("/day-plan", h.rpcPlan(false))
 	rpc.POST("/refresh-day-plan", h.rpcPlan(true))
+	rpc.GET("/plan-advice", h.rpcPlanAdvice)
 	rpc.POST("/set-plan-slot", h.rpcSetPlanSlot)
 	rpc.GET("/plan-candidates", h.rpcPlanCandidates)
 	rpc.GET("/picker-tree", h.rpcPickerTree)
@@ -166,6 +167,15 @@ func (h *Handler) rpcPlan(refresh bool) gin.HandlerFunc {
 		}
 		c.JSON(http.StatusOK, slots)
 	}
+}
+
+func (h *Handler) rpcPlanAdvice(c *gin.Context) {
+	advice, err := h.plan.Advice(c.Request.Context())
+	if err != nil {
+		h.writeEngineError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, advice)
 }
 
 func (h *Handler) rpcSetPlanSlot(c *gin.Context) {

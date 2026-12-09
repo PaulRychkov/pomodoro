@@ -21,6 +21,13 @@ func (a *App) GetDayPlan() ([]plan.SlotView, error) {
 	return a.plan.Day(a.ctx, false)
 }
 
+func (a *App) GetPlanAdvice() (*plan.Advice, error) {
+	if err := a.backend(); err != nil {
+		return nil, err
+	}
+	return a.plan.Advice(a.ctx)
+}
+
 func (a *App) RefreshDayPlan() ([]plan.SlotView, error) {
 	if err := a.backend(); err != nil {
 		return nil, err

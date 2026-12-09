@@ -52,6 +52,18 @@ func TestMCPActivityReportTool(t *testing.T) {
 	}
 }
 
+func TestPlanAdviceEndpoint(t *testing.T) {
+	env := newEnv(t, nil)
+	w := env.do(t, http.MethodGet, "/api/v1/rpc/plan-advice", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("plan advice: %d %s", w.Code, w.Body.String())
+	}
+	body := strings.TrimSpace(w.Body.String())
+	if body != "null" && !strings.Contains(body, `"title"`) {
+		t.Fatalf("plan advice is either empty or names a topic: %s", body)
+	}
+}
+
 func TestSkipBreakNeedsARunningBreak(t *testing.T) {
 	env := newEnv(t, nil)
 	w := env.do(t, http.MethodPost, "/api/v1/rpc/skip-break", map[string]any{})

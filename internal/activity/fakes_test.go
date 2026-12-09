@@ -62,24 +62,62 @@ type call struct {
 }
 
 type fakeControl struct {
-	state     engine.State
-	calls     []call
-	restShown bool
-	restSince time.Time
-	published Status
+	state       engine.State
+	calls       []call
+	restShown   bool
+	restSince   time.Time
+	published   Status
+	parked      *engine.State
+	parkedBreak *engine.State
 }
 
 func (f *fakeControl) Snapshot() engine.State { return f.state }
 
 func (f *fakeControl) StartActivity(_ context.Context, b engine.Binding) (*uuid.UUID, error) {
+	if f.state.SessionID != nil && f.state.Phase != engine.PhaseFocus {
+		brk := f.state
+		brk.Paused = true
+		f.parkedBreak = &brk
+	}
+	f.calls = append(f.calls, call{name: "start", binding: b})
+	if f.parked != nil {
+		resumed := *f.parked
+		resumed.Paused = false
+		f.state, f.parked = resumed, nil
+		return resumed.SessionID, nil
+	}
 	id := uuid.New()
 	f.state.SessionID = &id
 	f.state.Phase = engine.PhaseFocus
 	f.state.Paused = false
 	f.state.Label = b.Label
 	f.state.Task = b.Task
-	f.calls = append(f.calls, call{name: "start", binding: b})
 	return &id, nil
+}
+
+func (f *fakeControl) TakeBreak(_ context.Context, at time.Time) error {
+	focus := f.state.SessionID != nil && f.state.Phase == engine.PhaseFocus
+	due := f.state.NextPhase == engine.PhaseShortBreak || f.state.NextPhase == engine.PhaseLongBreak
+	if !focus && f.parkedBreak == nil && !due {
+		return engine.ErrNothingToBreak
+	}
+	if focus {
+		parked := f.state
+		parked.Paused = true
+		f.parked = &parked
+	}
+	brk := engine.State{Phase: engine.PhaseShortBreak, NextPhase: engine.PhaseShortBreak}
+	if f.parkedBreak != nil {
+		brk = *f.parkedBreak
+		brk.Paused = false
+		f.parkedBreak = nil
+	} else {
+		id := uuid.New()
+		brk.SessionID = &id
+	}
+	f.state = brk
+	f.calls = append(f.calls, call{name: "take_break", at: at})
+	return nil
 }
 
 func (f *fakeControl) PauseAt(_ context.Context, _ uuid.UUID, at time.Time) error {
@@ -91,6 +129,13 @@ func (f *fakeControl) PauseAt(_ context.Context, _ uuid.UUID, at time.Time) erro
 func (f *fakeControl) Resume(context.Context, uuid.UUID) error {
 	f.state.Paused = false
 	f.calls = append(f.calls, call{name: "resume"})
+	return nil
+}
+
+func (f *fakeControl) Retitle(_ context.Context, _ uuid.UUID, b engine.Binding) error {
+	f.state.Label = b.Label
+	f.state.Task = b.Task
+	f.calls = append(f.calls, call{name: "retitle", binding: b})
 	return nil
 }
 
@@ -121,6 +166,16 @@ func (f *fakeControl) names() []string {
 		out = append(out, c.name)
 	}
 	return out
+}
+
+func (f *fakeControl) count(name string) int {
+	n := 0
+	for _, c := range f.calls {
+		if c.name == name {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeControl) find(name string) (call, bool) {

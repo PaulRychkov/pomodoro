@@ -245,6 +245,32 @@ test.describe("автостарт", () => {
     expect(again.status()).toBe(409);
   });
 
+  test("перерыв из-за отсутствия: кнопка «К помидору» продолжает прерванный помидор", async ({ page, request }) => {
+    const ui = await boot(request, page);
+    const started = await request.post("/api/v1/rpc/start-focus", { data: { label: "Английский" } });
+    expect(started.ok(), await started.text()).toBe(true);
+    const focus = (await getState(request)).session_id;
+    await advance(request, 600);
+
+    const brk = await request.post("/__test/take-break", { data: { idle_seconds: 30 } });
+    expect(brk.ok(), await brk.text()).toBe(true);
+    await expect(ui.phaseTitle).toHaveText("Короткий перерыв");
+    const skip = page.getByTestId("btn-skip-break");
+    await expect(skip).toHaveText("К помидору");
+    let st = await getState(request);
+    expect(st.resumes_focus).toBe(true);
+    expect(st.remaining_seconds).toBeLessThanOrEqual(270);
+
+    await advance(request, 60);
+    await skip.click();
+    await expect(ui.phaseTitle).toContainText("Фокус");
+    await expect(page.getByTestId("now-title")).toHaveText("Английский");
+    st = await getState(request);
+    expect(st.session_id).toBe(focus);
+    expect(st.remaining_seconds).toBeGreaterThanOrEqual(925);
+    expect(st.remaining_seconds).toBeLessThanOrEqual(931);
+  });
+
   test("auto_start_break: перерыв начинается сразу после фокуса, фокус — после перерыва", async ({
     page,
     request,

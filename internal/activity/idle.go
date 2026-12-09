@@ -7,38 +7,26 @@ import (
 )
 
 type Thresholds struct {
-	Interactive time.Duration
-	Reading     time.Duration
-	Watching    time.Duration
+	Idle        time.Duration
 	Media       time.Duration
-	Remote      time.Duration
+	Present     time.Duration
 	ScreenFresh time.Duration
 }
 
 func DefaultThresholds() Thresholds {
 	return Thresholds{
-		Interactive: 2 * time.Minute,
-		Reading:     3 * time.Minute,
-		Watching:    5 * time.Minute,
+		Idle:        30 * time.Second,
 		Media:       10 * time.Minute,
-		Remote:      10 * time.Minute,
+		Present:     2 * time.Minute,
 		ScreenFresh: 30 * time.Second,
 	}
 }
 
 func (t Thresholds) For(v Verdict, screenChanging bool) time.Duration {
-	switch {
-	case v.Kind == models.ActivityRemote:
-		return t.Remote
-	case v.Media && screenChanging:
+	if v.Media && screenChanging && v.Kind != models.ActivityRemote {
 		return t.Media
-	case screenChanging:
-		return t.Watching
-	case v.Reading:
-		return t.Reading
-	default:
-		return t.Interactive
 	}
+	return t.Idle
 }
 
 const (

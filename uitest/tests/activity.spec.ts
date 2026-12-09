@@ -112,6 +112,7 @@ test.describe("активность на ноутбуке", () => {
             GetActivityReport: () => rpc("GET", "/activity-report"),
             GetActivityStatus: () => rpc("GET", "/activity-status"),
             GetSessionActivity: (id: string) => rpc("GET", "/session-activity?id=" + encodeURIComponent(id)),
+            GetPlanAdvice: () => rpc("GET", "/plan-advice"),
             SetOverlayPanel: async (width: number, height: number) => {
               w.__panel.push([width, height]);
             },
@@ -161,6 +162,9 @@ test.describe("активность на ноутбуке", () => {
     await expect(day.nth(2)).toContainText("Слепая печать2 мин");
     await expect(day.nth(3)).toContainText("Английский1 мин");
     await expect.poll(async () => (await panelCalls()).at(-1)?.[0]).toBe(240);
+    const advice = await (await request.get("/api/v1/rpc/plan-advice")).json();
+    expect(advice?.title, "в плане дня есть что посоветовать").toBeTruthy();
+    await expect(page.getByTestId("overlay-plan"), "помидор без темы — карточка говорит, что по плану сейчас").toHaveText(`По плану сейчас: ${advice.title}`);
     await expect(page.getByTestId("overlay-now")).toHaveCount(0);
     const withoutNow = (await panelCalls()).at(-1)?.[1] ?? 0;
     await page.evaluate(() => {
@@ -178,6 +182,23 @@ test.describe("активность на ноутбуке", () => {
     await expect(panel).toHaveCount(0);
     await expect.poll(async () => (await panelCalls()).at(-1)).toEqual([0, 0]);
   });
+  test("главный экран подсказывает, что делать сейчас по плану", async ({ page, request }) => {
+    await reset(request, { now: "10:00", settings: { activity: { track: true, auto_focus: false, auto_break: false } } });
+    const before = await (await request.get("/api/v1/rpc/plan-advice")).json();
+    expect(before?.title).toBeTruthy();
+    expect(before.matches).toBe(false);
+    const ui = new PomodoroPage(page);
+    await ui.open();
+    const line = page.getByTestId("activity-plan");
+    await expect(line).toHaveText(`По плану сейчас: ${before.title}`);
+
+    const started = await request.post("/api/v1/rpc/start-slot", { data: { idx: before.idx } });
+    expect(started.ok(), await started.text()).toBe(true);
+    const after = await (await request.get("/api/v1/rpc/plan-advice")).json();
+    expect(after.matches, "помидор из плана совпадает с планом").toBe(true);
+    await expect(line).toHaveText(after.next ? `Совпадает с планом · дальше: ${after.next}` : "Совпадает с планом");
+  });
+
   test("без слежения и без данных карточки нет", async ({ page, request }) => {
     await reset(request, { now: "10:00" });
     const ui = new PomodoroPage(page);

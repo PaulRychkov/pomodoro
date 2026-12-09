@@ -199,6 +199,9 @@ func findByName(nodes []Node, name string) (Node, bool) {
 
 func (v *Verdict) resolve(nodes []Node) {
 	v.binding = nil
+	if v.Detector == DetectorAgent {
+		v.alignWithCategory(nodes)
+	}
 	if v.NodeID != "" {
 		if n, ok := findNode(nodes, v.NodeID); ok {
 			v.Activity = n.Name

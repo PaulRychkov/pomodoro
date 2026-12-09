@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Activity, Bot, MonitorOff } from "lucide-react";
+import { Activity, Bot, CalendarClock, MonitorOff } from "lucide-react";
 import { api, onActivityStatus } from "../api";
+import { adviceLine, usePlanAdvice } from "../advice";
 import type { ActivityKind, ActivityReport, ActivityStatus } from "../types";
 
 const KIND_LABEL: Record<ActivityKind, string> = {
@@ -39,9 +40,18 @@ function agentLine(st: ActivityStatus | null): string {
   return `агент ${a.model}: ${a.calls_today} из ${a.call_limit} обращений сегодня`;
 }
 
-export default function ActivityToday({ tracking }: { tracking: boolean }) {
+interface ActivityTodayProps {
+  tracking: boolean;
+  phase: string;
+  adviceKey: string;
+}
+
+export default function ActivityToday({ tracking, phase, adviceKey }: ActivityTodayProps) {
   const [report, setReport] = useState<ActivityReport | null>(null);
   const [status, setStatus] = useState<ActivityStatus | null>(null);
+  const advice = usePlanAdvice(tracking, adviceKey);
+  const planLine = adviceLine(advice, phase);
+  const offPlan = Boolean(advice) && !(phase === "focus" && advice?.matches);
 
   useEffect(() => {
     let alive = true;
@@ -94,6 +104,14 @@ export default function ActivityToday({ tracking }: { tracking: boolean }) {
       {kind && status?.summary && status.summary !== status.activity && (
         <p data-testid="activity-summary" className="-mt-1 mb-2 truncate text-xs text-muted">
           {status.summary}
+        </p>
+      )}
+      {planLine && (
+        <p
+          data-testid="activity-plan"
+          className={"mb-2 flex items-center gap-1 text-xs " + (offPlan ? "font-semibold text-primary-dark" : "text-muted")}
+        >
+          <CalendarClock size={12} className="shrink-0" /> <span className="min-w-0 truncate">{planLine}</span>
         </p>
       )}
       {status?.tracking && (

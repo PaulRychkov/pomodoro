@@ -316,6 +316,7 @@ export namespace engine {
 	    day_complete: boolean;
 	    sound_enabled: boolean;
 	    settings_stamp: string;
+	    resumes_focus: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new State(source);
@@ -345,6 +346,7 @@ export namespace engine {
 	        this.day_complete = source["day_complete"];
 	        this.sound_enabled = source["sound_enabled"];
 	        this.settings_stamp = source["settings_stamp"];
+	        this.resumes_focus = source["resumes_focus"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -653,6 +655,26 @@ export namespace models {
 
 export namespace plan {
 	
+	export class Advice {
+	    idx: number;
+	    title: string;
+	    start_minutes?: number;
+	    matches: boolean;
+	    next: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Advice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.idx = source["idx"];
+	        this.title = source["title"];
+	        this.start_minutes = source["start_minutes"];
+	        this.matches = source["matches"];
+	        this.next = source["next"];
+	    }
+	}
 	export class PickerNode {
 	    kind: string;
 	    id: string;

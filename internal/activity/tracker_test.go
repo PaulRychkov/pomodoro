@@ -25,30 +25,104 @@ func TestAutoFocusStartsOnUsefulActivityAndPausesOnIdle(t *testing.T) {
 	}
 
 	h.run(2*time.Second, true)
+	focusID := *h.control.state.SessionID
 	lastInput := h.now
-	h.run(118*time.Second, false)
-	if _, ok := h.control.find("pause"); ok {
-		t.Fatal("paused before the interactive threshold")
+	h.run(28*time.Second, false)
+	if _, ok := h.control.find("take_break"); ok {
+		t.Fatal("break before thirty seconds without input")
 	}
 	h.run(4*time.Second, false)
-	pause, ok := h.control.find("pause")
+	brk, ok := h.control.find("take_break")
 	if !ok {
-		t.Fatalf("expected idle pause, got %v", h.control.names())
+		t.Fatalf("thirty seconds without input start the break, got %v", h.control.names())
 	}
-	if !pause.at.Equal(lastInput) {
-		t.Fatalf("pause must be backdated to the last input %v, got %v", lastInput, pause.at)
+	if !brk.at.Equal(lastInput) {
+		t.Fatalf("the break must be backdated to the last input %v, got %v", lastInput, brk.at)
+	}
+	if h.control.state.Phase != engine.PhaseShortBreak || h.control.parked == nil || *h.control.parked.SessionID != focusID {
+		t.Fatalf("the pomodoro waits while the break runs: %+v", h.control.state)
 	}
 	idle := h.store.byKind(models.ActivityIdle)
-	if len(idle) != 1 || !idle[0].PausedSession || idle[0].SessionID == nil {
+	if len(idle) != 1 || !idle[0].PausedSession || idle[0].SessionID == nil || *idle[0].SessionID != focusID {
 		t.Fatalf("idle segment must record the paused session: %+v", idle)
 	}
 	if !idle[0].StartedAt.Equal(lastInput.UTC()) || idle[0].Activity != "Работа с ИИ и другое" {
 		t.Fatalf("idle segment must start at the last input and keep the activity: %+v", idle[0])
 	}
+	h.run(2*time.Minute, false)
+	if h.control.count("take_break") != 1 {
+		t.Fatalf("one break per absence, got %v", h.control.names())
+	}
 
+	h.run(8*time.Second, true)
+	if h.control.count("start") != 2 || h.control.state.Phase != engine.PhaseFocus || *h.control.state.SessionID != focusID {
+		t.Fatalf("work during the break pauses it and continues the same pomodoro, got %v state %+v", h.control.names(), h.control.state)
+	}
+	if h.control.parkedBreak == nil {
+		t.Fatal("the break waits for the next absence")
+	}
+	breakID := *h.control.parkedBreak.SessionID
+	h.run(40*time.Second, false)
+	if h.control.count("take_break") != 2 || h.control.state.SessionID == nil || *h.control.state.SessionID != breakID {
+		t.Fatalf("the next absence continues the same break, got %v state %+v", h.control.names(), h.control.state)
+	}
+}
+
+func TestIdleWithoutAutoBreakOnlyPauses(t *testing.T) {
+	h := newHarness(nil)
+	h.cfg.AutoBreak = false
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	h.run(12*time.Second, true)
+	lastInput := h.now
+	h.run(32*time.Second, false)
+	pause, ok := h.control.find("pause")
+	if !ok || !pause.at.Equal(lastInput) || h.control.count("take_break") != 0 {
+		t.Fatalf("without auto breaks the pomodoro is only paused at the last input, got %+v (%v)", pause, h.control.names())
+	}
 	h.run(8*time.Second, true)
 	if _, ok := h.control.find("resume"); !ok {
 		t.Fatalf("expected resume when input returns, got %v", h.control.names())
+	}
+}
+
+func TestIdleWithoutPomodoroStartsNoBreak(t *testing.T) {
+	h := newHarness(nil)
+	h.cfg.AutoFocus = false
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	h.run(4*time.Second, true)
+	h.run(5*time.Minute, false)
+	if len(h.control.calls) != 0 {
+		t.Fatalf("nothing to break from, got %v", h.control.names())
+	}
+}
+
+func TestPomodoroStartedWhileNobodyIsThereGoesOnABreak(t *testing.T) {
+	h := newHarness(nil)
+	h.cfg.AutoFocus = false
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	h.run(4*time.Second, true)
+	lastInput := h.now
+	h.run(time.Minute, false)
+	id := uuid.New()
+	h.control.state = engine.State{SessionID: &id, Phase: engine.PhaseFocus}
+	h.run(4*time.Second, false)
+	brk, ok := h.control.find("take_break")
+	if !ok || !brk.at.Equal(lastInput) {
+		t.Fatalf("a pomodoro resumed while the laptop is untouched goes on a break, got %+v (%v)", brk, h.control.names())
+	}
+}
+
+func TestIdleStartsTheDueBreak(t *testing.T) {
+	h := newHarness(nil)
+	h.control.state = engine.State{Phase: engine.PhaseFocus, NextPhase: engine.PhaseShortBreak}
+	h.cfg.AutoFocus = false
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	h.run(4*time.Second, true)
+	lastInput := h.now
+	h.run(34*time.Second, false)
+	brk, ok := h.control.find("take_break")
+	if !ok || !brk.at.Equal(lastInput) || h.control.count("take_break") != 1 {
+		t.Fatalf("a due break starts from the last input, got %+v (%v)", brk, h.control.names())
 	}
 }
 
@@ -68,25 +142,32 @@ func changingScreen(h *harness, ticks int, typing bool) {
 	}
 }
 
-func TestScreenChangesExtendIdleThreshold(t *testing.T) {
-	h := newHarness(nil)
+func TestOnlyAPlayingVideoExtendsTheIdleLimit(t *testing.T) {
+	agent := &fakeAgent{verdict: Verdict{Kind: models.ActivityUseful, Category: CategoryEducation, Media: true, NodeID: "topic-job", Detector: DetectorAgent}}
+	h := newHarness(agent)
 	h.cfg.AutoFocus = false
-	h.window("chrome", "context package - pkg.go.dev - Google Chrome")
-	h.run(4*time.Second, true)
+	h.window("chrome", "Go concurrency patterns - YouTube - Google Chrome")
+	h.run(10*time.Second, true)
 	changingScreen(h, 120, false)
-	if h.control.published.Kind == models.ActivityIdle {
-		t.Fatalf("a changing screen must count as watching for up to five minutes, status %+v", h.control.published)
+	if h.control.published.Kind == models.ActivityIdle || h.control.published.IdleLimit != int(DefaultThresholds().Media/time.Second) {
+		t.Fatalf("a playing lecture keeps the ten minute limit, status %+v", h.control.published)
 	}
-	if h.control.published.IdleLimit != int(DefaultThresholds().Watching/time.Second) {
-		t.Fatalf("expected watching threshold, got %d", h.control.published.IdleLimit)
-	}
-	h.run(64*time.Second, false)
+	h.run(40*time.Second, false)
 	if h.control.published.Kind != models.ActivityIdle {
-		t.Fatalf("expected idle once the screen stops changing, got %+v", h.control.published)
+		t.Fatalf("a stopped video is idle after thirty seconds, got %+v", h.control.published)
+	}
+
+	reading := newHarness(nil)
+	reading.cfg.AutoFocus = false
+	reading.window("chrome", "context package - pkg.go.dev - Google Chrome")
+	reading.run(4*time.Second, true)
+	changingScreen(reading, 16, false)
+	if reading.control.published.Kind != models.ActivityIdle || reading.control.published.IdleLimit != int(DefaultThresholds().Idle/time.Second) {
+		t.Fatalf("anything else is idle after thirty seconds without input, got %+v", reading.control.published)
 	}
 }
 
-func TestAgentOutputWithoutInputPausesFromTheLastInput(t *testing.T) {
+func TestAgentOutputWithoutInputIsABreakFromTheLastInput(t *testing.T) {
 	h := newHarness(nil)
 	h.window("code", "Помидор и оверлей таймера - Projects - Visual Studio Code")
 	h.sampler.sample.Window.AIAgent = "claude"
@@ -95,17 +176,17 @@ func TestAgentOutputWithoutInputPausesFromTheLastInput(t *testing.T) {
 		t.Fatalf("expected the AI pomodoro, got %v", h.control.names())
 	}
 	lastInput := h.now
-	changingScreen(h, 140, false)
-	if _, ok := h.control.find("pause"); ok {
-		t.Fatalf("less than five minutes without input is not idle yet, got %v", h.control.names())
+	changingScreen(h, 14, false)
+	if _, ok := h.control.find("take_break"); ok {
+		t.Fatalf("less than thirty seconds without input is not idle yet, got %v", h.control.names())
 	}
-	changingScreen(h, 20, false)
-	pause, ok := h.control.find("pause")
+	changingScreen(h, 2, false)
+	brk, ok := h.control.find("take_break")
 	if !ok {
-		t.Fatalf("five minutes without input pauses even while the agent keeps printing, got %v", h.control.names())
+		t.Fatalf("thirty seconds without input start the break even while the agent keeps printing, got %v", h.control.names())
 	}
-	if !pause.at.Equal(lastInput) {
-		t.Fatalf("pause at %v, want the last input %v", pause.at, lastInput)
+	if !brk.at.Equal(lastInput) {
+		t.Fatalf("break at %v, want the last input %v", brk.at, lastInput)
 	}
 }
 
@@ -194,13 +275,13 @@ func TestRemoteDesktopIsWorkAndNeverCaptured(t *testing.T) {
 	if h.control.published.Kind != models.ActivityRemote || h.control.published.Title != "" {
 		t.Fatalf("status %+v", h.control.published)
 	}
-	h.run(9*time.Minute, false)
-	if _, ok := h.control.find("pause"); ok {
-		t.Fatal("remote work paused before ten minutes without input")
+	h.run(28*time.Second, false)
+	if _, ok := h.control.find("take_break"); ok {
+		t.Fatal("remote work went on a break before thirty seconds without input")
 	}
-	h.run(62*time.Second, false)
-	if _, ok := h.control.find("pause"); !ok {
-		t.Fatalf("remote work must pause after ten minutes without input, got %v", h.control.names())
+	h.run(4*time.Second, false)
+	if _, ok := h.control.find("take_break"); !ok {
+		t.Fatalf("remote work goes on a break after thirty seconds without input, got %v", h.control.names())
 	}
 }
 
@@ -219,12 +300,70 @@ func TestRemoteDesktopContinuesTheSamePomodoro(t *testing.T) {
 	}
 	remoteWindow(h)
 	h.run(3*time.Minute, true)
-	if len(h.control.calls) != 1 {
+	if h.control.count("start") != 1 {
 		t.Fatalf("one pomodoro counts all useful work, got %v", h.control.names())
 	}
 	got, err := (&Service{Store: h.store, Tracker: h.tracker}).Session(context.Background(), *h.control.state.SessionID)
 	if err != nil || len(got.Activities) != 2 || got.Activities[0].Activity != "Работа" || got.Activities[1].Activity != "Работа с ИИ и другое" {
 		t.Fatalf("the pomodoro must hold both activities, largest first: %+v %v", got, err)
+	}
+	if task := h.control.state.Task; task == nil || task.ExternalID != "task-work" {
+		t.Fatalf("the pomodoro takes the name of the work it mostly holds, got %+v (%v)", task, h.control.names())
+	}
+}
+
+func TestPomodoroKeepsItsNameUntilAnotherActivityOutweighsIt(t *testing.T) {
+	h := newHarness(nil)
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.sampler.sample.Window.AIAgent = "claude"
+	h.run(3*time.Minute, true)
+	remoteWindow(h)
+	h.run(2*time.Minute, true)
+	if _, ok := h.control.find("retitle"); ok {
+		t.Fatalf("two minutes of other work must not rename a pomodoro of three minutes of AI work, got %v", h.control.names())
+	}
+	h.run(2*time.Minute, true)
+	retitle, ok := h.control.find("retitle")
+	if !ok || retitle.binding.Task == nil || retitle.binding.Task.ExternalID != "task-work" {
+		t.Fatalf("once remote work outweighs AI work the pomodoro is named after it, got %+v (%v)", retitle, h.control.names())
+	}
+	if h.control.count("retitle") != 1 {
+		t.Fatalf("the name changes once, got %v", h.control.names())
+	}
+}
+
+func TestResumedPomodoroOfAnotherTopicIsRenamedToTheWorkDone(t *testing.T) {
+	h := newHarness(nil)
+	id := uuid.New()
+	h.control.state = engine.State{SessionID: &id, Phase: engine.PhaseFocus, Task: &models.TaskRef{Source: "tasks", ExternalID: "task-job", TitleSnapshot: "Поиск работы"}}
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.sampler.sample.Window.AIAgent = "claude"
+	h.run(30*time.Second, true)
+	retitle, ok := h.control.find("retitle")
+	if !ok || retitle.binding.Task == nil || retitle.binding.Task.ExternalID != "task-ai" {
+		t.Fatalf("a pomodoro named after a topic nobody works on takes the name of the real work, got %+v (%v)", retitle, h.control.names())
+	}
+}
+
+func TestAgentNodeMustFitItsCategory(t *testing.T) {
+	agent := &fakeAgent{verdict: Verdict{Kind: models.ActivityUseful, Category: CategoryAI, NodeID: "topic-typing", Summary: "Отладка помидора через Claude Code", Detector: DetectorAgent}}
+	h := newHarness(agent)
+	h.window("code", "Помидор и оверлей таймера - Projects - Visual Studio Code")
+	h.run(20*time.Second, true)
+	if h.control.published.Activity != "Работа с ИИ и другое" {
+		t.Fatalf("an AI verdict must not land on the typing node, got %+v", h.control.published)
+	}
+	agent.verdict = Verdict{Kind: models.ActivityUseful, Category: CategoryTyping, NodeID: "topic-typing", Detector: DetectorAgent}
+	h.window("chrome", "Typing practice - keybr.com - Google Chrome")
+	h.run(20*time.Second, true)
+	if h.control.published.Activity != "Слепая печать" {
+		t.Fatalf("a typing verdict keeps the typing node, got %+v", h.control.published)
+	}
+	agent.verdict = Verdict{Kind: models.ActivityUseful, Category: CategoryAI, NewActivity: "Отладка таймера", Detector: DetectorAgent}
+	h.window("code", "b.go - other - Visual Studio Code")
+	h.run(60*time.Second, true)
+	if h.control.published.Activity != "Работа с ИИ и другое" || len(h.catalog.created) != 0 {
+		t.Fatalf("an AI verdict uses the AI node instead of inventing a new activity, got %+v created %v", h.control.published, h.catalog.created)
 	}
 }
 
@@ -234,8 +373,11 @@ func TestManuallyStartedPomodoroKeepsCountingOnOtherWork(t *testing.T) {
 	h.control.state = engine.State{SessionID: &id, Phase: engine.PhaseFocus, Task: &models.TaskRef{Source: "tasks", ExternalID: "task-ai"}}
 	remoteWindow(h)
 	h.run(3*time.Minute, true)
-	if len(h.control.calls) != 0 {
+	if h.control.count("start") != 0 || h.control.count("pause") != 0 {
 		t.Fatalf("other useful work must not start another pomodoro, got %v", h.control.names())
+	}
+	if task := h.control.state.Task; task == nil || task.ExternalID != "task-work" {
+		t.Fatalf("the pomodoro is named after the work done in it, got %+v", task)
 	}
 }
 
@@ -258,14 +400,15 @@ func TestAutoPausedPomodoroResumesOnAnyUsefulWork(t *testing.T) {
 	h.window("code", "a.go - pomodoro - Visual Studio Code")
 	h.sampler.sample.Window.AIAgent = "claude"
 	h.run(12*time.Second, true)
+	focusID := *h.control.state.SessionID
 	h.run(3*time.Minute, false)
-	if _, ok := h.control.find("pause"); !ok {
-		t.Fatalf("expected an idle pause, got %v", h.control.names())
+	if _, ok := h.control.find("take_break"); !ok {
+		t.Fatalf("expected an idle break, got %v", h.control.names())
 	}
 	remoteWindow(h)
 	h.run(10*time.Second, true)
-	if got := h.control.names(); len(got) != 3 || got[2] != "resume" {
-		t.Fatalf("other useful work resumes the same pomodoro, got %v", got)
+	if got := h.control.names(); len(got) != 3 || got[2] != "start" || *h.control.state.SessionID != focusID {
+		t.Fatalf("other useful work continues the same pomodoro, got %v", got)
 	}
 }
 
@@ -279,8 +422,11 @@ func TestOtherUsefulActivityKeepsThePomodoro(t *testing.T) {
 	h.window("code", "a.go - pomodoro - Visual Studio Code")
 	h.sampler.sample.Window.AIAgent = "claude"
 	h.run(2*time.Minute, true)
-	if len(h.control.calls) != 1 {
+	if h.control.count("start") != 1 || h.control.count("pause") != 0 {
 		t.Fatalf("switching between useful activities must keep one pomodoro, got %v", h.control.names())
+	}
+	if task := h.control.state.Task; task == nil || task.ExternalID != "task-ai" {
+		t.Fatalf("the pomodoro ends named after the work it mostly holds, got %+v (%v)", task, h.control.names())
 	}
 }
 func TestSystemUtilityContinuesTheCurrentActivity(t *testing.T) {
@@ -411,13 +557,13 @@ func TestLockedScreenIsIdleAfterGrace(t *testing.T) {
 	h.sampler.sample.Window = Window{}
 	h.sampler.sample.SecureDesktop = true
 	h.run(6*time.Second, false)
-	if _, ok := h.control.find("pause"); ok {
-		t.Fatalf("a short secure desktop moment must not pause, got %v", h.control.names())
+	if _, ok := h.control.find("take_break"); ok {
+		t.Fatalf("a short secure desktop moment must not start a break, got %v", h.control.names())
 	}
 	h.run(6*time.Second, false)
-	pause, ok := h.control.find("pause")
-	if !ok || !pause.at.Equal(lastInput) {
-		t.Fatalf("a locked screen pauses from the last input %v, got %+v (%v)", lastInput, pause, h.control.names())
+	brk, ok := h.control.find("take_break")
+	if !ok || !brk.at.Equal(lastInput) {
+		t.Fatalf("a locked screen starts the break from the last input %v, got %+v (%v)", lastInput, brk, h.control.names())
 	}
 	if h.control.published.Kind != models.ActivityIdle {
 		t.Fatalf("locked screen is idle, got %+v", h.control.published)
@@ -431,15 +577,17 @@ func TestFocusMovingWithoutInputKeepsTheIdleThreshold(t *testing.T) {
 	if _, ok := h.control.find("start"); !ok {
 		t.Fatalf("expected the work pomodoro, got %v", h.control.names())
 	}
-	h.run(4*time.Minute, false)
+	lastInput := h.now
+	h.run(20*time.Second, false)
 	h.window("code", "a.go - pomodoro - Visual Studio Code")
-	h.run(2*time.Minute, false)
-	if _, ok := h.control.find("pause"); ok {
-		t.Fatalf("a window taking focus without input keeps the remote threshold, got %v", h.control.names())
+	h.run(8*time.Second, false)
+	if _, ok := h.control.find("take_break"); ok {
+		t.Fatalf("a window taking focus without input is not input, got %v", h.control.names())
 	}
-	h.run(4*time.Minute+10*time.Second, false)
-	if _, ok := h.control.find("pause"); !ok {
-		t.Fatalf("ten minutes without input must pause, got %v", h.control.names())
+	h.run(4*time.Second, false)
+	brk, ok := h.control.find("take_break")
+	if !ok || !brk.at.Equal(lastInput) {
+		t.Fatalf("thirty seconds after the last input the break starts, got %+v (%v)", brk, h.control.names())
 	}
 }
 

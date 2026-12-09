@@ -42,6 +42,10 @@ export function GetPickerTree() {
   return window['go']['main']['App']['GetPickerTree']();
 }
 
+export function GetPlanAdvice() {
+  return window['go']['main']['App']['GetPlanAdvice']();
+}
+
 export function GetPresetSchedule() {
   return window['go']['main']['App']['GetPresetSchedule']();
 }

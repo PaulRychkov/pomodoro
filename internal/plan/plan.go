@@ -340,6 +340,16 @@ func (s *Service) HandleFocusCompleted(ctx context.Context) (string, bool, error
 		return "", false, nil
 	}
 	last := slots[lastIdx]
+	ses := s.completedSession(ctx, now, last.SessionID)
+	if ses != nil && hasTopic(ses) && !sameTopic(last, ses) {
+		last.SetTask(ses.TaskRef())
+		last.Label = ses.Label
+		if err := s.Store.Plans().Upsert(ctx, &last); err != nil {
+			return "", false, err
+		}
+		slots[lastIdx] = last
+		defer func() { _, _ = s.Day(ctx, true) }()
+	}
 	if last.TaskExternalID == nil {
 		return "", false, nil
 	}
@@ -348,8 +358,8 @@ func (s *Service) HandleFocusCompleted(ctx context.Context) (string, bool, error
 	if m := secToMin(last.FocusSeconds); m != nil && *m > 0 {
 		minutes = *m
 	}
-	if focus, ok := s.completedFocusSeconds(ctx, now, last.SessionID); ok {
-		minutes = (focus + 30) / 60
+	if ses != nil {
+		minutes = (ses.ElapsedFocusSeconds() + 30) / 60
 	}
 	if minutes > 0 {
 		if err := s.Tasks.LogProgress(ctx, ext, minutes, now); err != nil {
@@ -369,16 +379,16 @@ func (s *Service) HandleFocusCompleted(ctx context.Context) (string, bool, error
 	return ext, done, err
 }
 
-func (s *Service) completedFocusSeconds(ctx context.Context, now time.Time, linked *uuid.UUID) (int, bool) {
+func (s *Service) completedSession(ctx context.Context, now time.Time, linked *uuid.UUID) *models.Session {
 	if linked != nil {
 		if ses, err := s.Store.Sessions().Get(ctx, *linked); err == nil && ses != nil && isCompletedFocus(*ses) {
-			return ses.ElapsedFocusSeconds(), true
+			return ses
 		}
 	}
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	sessions, err := s.Store.Sessions().ListRange(ctx, dayStart, now.Add(time.Minute))
 	if err != nil {
-		return 0, false
+		return nil
 	}
 	var latest *models.Session
 	for i := range sessions {
@@ -387,10 +397,18 @@ func (s *Service) completedFocusSeconds(ctx context.Context, now time.Time, link
 			latest = ses
 		}
 	}
-	if latest == nil {
-		return 0, false
+	return latest
+}
+
+func hasTopic(ses *models.Session) bool {
+	return ses.TaskExternalID != nil && *ses.TaskExternalID != "" || ses.Label != nil && strings.TrimSpace(*ses.Label) != ""
+}
+
+func sameTopic(sl models.PlanSlot, ses *models.Session) bool {
+	if sl.TaskExternalID != nil || ses.TaskExternalID != nil {
+		return sl.TaskExternalID != nil && ses.TaskExternalID != nil && *sl.TaskExternalID == *ses.TaskExternalID
 	}
-	return latest.ElapsedFocusSeconds(), true
+	return sl.Label != nil && ses.Label != nil && strings.EqualFold(strings.TrimSpace(*sl.Label), strings.TrimSpace(*ses.Label))
 }
 
 func (s *Service) Candidates(ctx context.Context) ([]tasksclient.TaskOption, error) {

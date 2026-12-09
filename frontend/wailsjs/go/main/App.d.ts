@@ -27,6 +27,8 @@ export function GetMode():Promise<string>;
 
 export function GetPickerTree():Promise<Array<plan.PickerNode>>;
 
+export function GetPlanAdvice():Promise<plan.Advice>;
+
 export function GetPresetSchedule():Promise<Array<plan.ScheduleEntry>>;
 
 export function GetRestSince():Promise<string>;

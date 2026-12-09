@@ -3,6 +3,7 @@ import { CheckCheck, Pause, Play, SkipForward, Square } from "lucide-react";
 import { api, onActivityStatus, onOverlayHover } from "../api";
 import TimerPie from "./TimerPie";
 import { spent, usefulParts, withLive, type UsefulBreakdown } from "../useful";
+import { adviceKey, adviceLine, usePlanAdvice } from "../advice";
 import type { ActivityReport, ActivityStatus, SessionActivity, Settings, State } from "../types";
 
 interface OverlayProps {
@@ -120,6 +121,9 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
     TODAY_PARTS,
   );
   const nowLine = feed.status?.tracking && feed.status.kind !== "idle" ? feed.status.summary : "";
+  const advice = usePlanAdvice(open, adviceKey(state));
+  const planLine = adviceLine(advice, state.phase);
+  const offPlan = Boolean(advice) && !(isFocus && advice?.matches);
   const panelRef = useRef<HTMLDivElement>(null);
   const expanded = useRef(false);
 
@@ -131,7 +135,7 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
       requestPanel(0, 0);
       expanded.current = false;
     }
-  }, [open, isFocus, pomodoro.parts.length, today.parts.length, Boolean(nowLine)]);
+  }, [open, isFocus, pomodoro.parts.length, today.parts.length, Boolean(nowLine), Boolean(planLine)]);
 
   useEffect(() => onOverlayHover(setOpen), []);
 
@@ -204,7 +208,7 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
                 <button
                   data-testid="overlay-btn-skip-break"
                   className="rounded-full bg-slate-800/80 p-1.5 text-white hover:bg-primary"
-                  title="Отменить перерыв и начать помидор той же темы"
+                  title={state.resumes_focus ? "Закончить перерыв и продолжить прерванный помидор" : "Отменить перерыв и начать помидор той же темы"}
                   onClick={() => void api.skipBreak()}
                 >
                   <SkipForward size={14} />
@@ -266,6 +270,16 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
           {nowLine && (
             <p data-testid="overlay-now" className="mt-1.5 truncate border-t border-slate-100 pt-1.5 text-ink">
               Сейчас: {nowLine}
+            </p>
+          )}
+          {planLine && (
+            <p
+              data-testid="overlay-plan"
+              className={
+                "mt-1.5 truncate border-t border-slate-100 pt-1.5 " + (offPlan ? "font-semibold text-primary-dark" : "text-muted")
+              }
+            >
+              {planLine}
             </p>
           )}
           <p className="mt-1.5 truncate border-t border-slate-100 pt-1.5 text-[10px] text-muted">

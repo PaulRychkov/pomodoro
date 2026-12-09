@@ -214,17 +214,66 @@ func matchCategory(v *Verdict, nodes []Node, title string) {
 			return
 		}
 	}
-	for _, hint := range categoryNodeHints[v.Category] {
-		for _, n := range nodes {
-			name := " " + normalize(n.Name) + " "
-			if strings.Contains(name, " "+hint) {
-				v.NodeID = n.ID
-				return
-			}
-		}
+	if n, ok := hintedNode(nodes, v.Category); ok {
+		v.NodeID = n.ID
+		return
 	}
 	if name, ok := categoryNewActivity[v.Category]; ok {
 		v.NewActivity = name
+	}
+}
+
+func hintedNode(nodes []Node, category string) (Node, bool) {
+	hints := categoryNodeHints[category]
+	for _, hint := range hints {
+		for _, n := range nodes {
+			if normalize(n.Name) == hint {
+				return n, true
+			}
+		}
+	}
+	for _, hint := range hints {
+		for _, n := range nodes {
+			if strings.Contains(" "+normalize(n.Name)+" ", " "+hint) {
+				return n, true
+			}
+		}
+	}
+	return Node{}, false
+}
+
+func fitsCategory(n Node, category string) bool {
+	hints := categoryNodeHints[category]
+	if len(hints) == 0 {
+		return true
+	}
+	path := n.Path
+	if path == "" {
+		path = n.Name
+	}
+	path = " " + normalize(path) + " "
+	for _, hint := range hints {
+		if strings.Contains(path, " "+hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *Verdict) alignWithCategory(nodes []Node) {
+	if v.Kind != models.ActivityUseful || len(categoryNodeHints[v.Category]) == 0 {
+		return
+	}
+	if n, ok := findNode(nodes, v.NodeID); ok && fitsCategory(n, v.Category) {
+		return
+	}
+	if n, ok := hintedNode(nodes, v.Category); ok {
+		v.NodeID, v.NewActivity, v.NewParentID = n.ID, "", ""
+		return
+	}
+	v.NodeID = ""
+	if v.NewActivity == "" {
+		v.NewActivity = categoryNewActivity[v.Category]
 	}
 }
 

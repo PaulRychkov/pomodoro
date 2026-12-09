@@ -131,6 +131,12 @@ func (c activityControl) Snapshot() engine.State {
 
 func (c activityControl) StartActivity(ctx context.Context, b engine.Binding) (*uuid.UUID, error) {
 	a := c.app
+	if ok, err := a.plan.ResumeInterrupted(ctx); ok {
+		if err == nil {
+			return a.engine.Snapshot().SessionID, nil
+		}
+		a.log.Warn("продолжение прерванного помидора", zap.Error(err))
+	}
 	if idx, ok := a.parkedSlot(ctx, b); ok {
 		err := a.plan.StartSlot(ctx, idx)
 		if err == nil {
@@ -155,6 +161,16 @@ func (c activityControl) PauseAt(ctx context.Context, id uuid.UUID, at time.Time
 
 func (c activityControl) Resume(ctx context.Context, id uuid.UUID) error {
 	_, err := c.app.engine.ResumeSession(ctx, id)
+	return err
+}
+
+func (c activityControl) Retitle(ctx context.Context, id uuid.UUID, b engine.Binding) error {
+	_, err := c.app.engine.Relabel(ctx, id, b)
+	return err
+}
+
+func (c activityControl) TakeBreak(ctx context.Context, at time.Time) error {
+	_, err := c.app.engine.TakeBreak(ctx, at)
 	return err
 }
 

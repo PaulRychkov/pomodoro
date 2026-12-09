@@ -129,6 +129,25 @@ func (s *server) registerControl(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]int{"saved": len(segs)})
 	})
+	mux.HandleFunc("POST /__test/take-break", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			IdleSeconds float64 `json:"idle_seconds"`
+		}
+		if !decodeBody(w, r, &body) {
+			return
+		}
+		s.mu.RLock()
+		eng := s.cur.engine
+		s.mu.RUnlock()
+		at := s.clock.Now().Add(-time.Duration(body.IdleSeconds * float64(time.Second)))
+		state, err := eng.TakeBreak(r.Context(), at)
+		if err != nil {
+			writeControlError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, state)
+	})
+
 	mux.HandleFunc("GET /__test/clock", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, s.clockView())
 	})

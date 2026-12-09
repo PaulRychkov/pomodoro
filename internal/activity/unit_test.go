@@ -67,12 +67,13 @@ func TestThresholds(t *testing.T) {
 		changing bool
 		want     time.Duration
 	}{
-		{Verdict{Kind: models.ActivityUseful}, false, 2 * time.Minute},
-		{Verdict{Kind: models.ActivityUseful, Reading: true}, false, 3 * time.Minute},
-		{Verdict{Kind: models.ActivityUseful}, true, 5 * time.Minute},
+		{Verdict{Kind: models.ActivityUseful}, false, 30 * time.Second},
+		{Verdict{Kind: models.ActivityUseful, Reading: true}, false, 30 * time.Second},
+		{Verdict{Kind: models.ActivityUseful}, true, 30 * time.Second},
 		{Verdict{Kind: models.ActivityUseful, Media: true}, true, 10 * time.Minute},
-		{Verdict{Kind: models.ActivityUseful, Media: true}, false, 2 * time.Minute},
-		{Verdict{Kind: models.ActivityRemote}, false, 10 * time.Minute},
+		{Verdict{Kind: models.ActivityUseful, Media: true}, false, 30 * time.Second},
+		{Verdict{Kind: models.ActivityRemote}, false, 30 * time.Second},
+		{Verdict{Kind: models.ActivityRemote, Media: true}, true, 30 * time.Second},
 	}
 	for _, c := range cases {
 		if got := th.For(c.v, c.changing); got != c.want {

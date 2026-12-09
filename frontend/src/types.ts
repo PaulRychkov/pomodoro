@@ -34,6 +34,7 @@ export interface State {
   day_complete: boolean;
   sound_enabled: boolean;
   settings_stamp: string;
+  resumes_focus?: boolean;
 }
 
 export interface StatePush {
@@ -112,6 +113,14 @@ export interface SessionActivity {
   session_id: string;
   useful_seconds: number;
   activities: ActivityTotal[];
+}
+
+export interface PlanAdvice {
+  idx: number;
+  title: string;
+  start_minutes: number | null;
+  matches: boolean;
+  next: string;
 }
 
 export interface InactiveInterval {

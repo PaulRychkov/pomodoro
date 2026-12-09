@@ -22,6 +22,8 @@ var (
 type Focuser interface {
 	ActiveSession() *models.Session
 	SwitchFocus(ctx context.Context, resume *uuid.UUID, task *models.TaskRef, label *string, plannedSeconds int) (*uuid.UUID, error)
+	DropBreak(ctx context.Context, id uuid.UUID) error
+	InterruptedFocus(ctx context.Context) *uuid.UUID
 }
 
 const (
@@ -236,6 +238,40 @@ func (s *Service) SkipBreak(ctx context.Context) error {
 	active := s.Focus.ActiveSession()
 	if active == nil || active.Kind == models.KindFocus {
 		return ErrNoBreak
+	}
+	if err := s.startTopic(ctx); err != nil {
+		return err
+	}
+	if err := s.Focus.DropBreak(ctx, active.ID); err != nil {
+		return fmt.Errorf("skip break: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) ResumeInterrupted(ctx context.Context) (bool, error) {
+	if s.Focus == nil {
+		return false, nil
+	}
+	id := s.Focus.InterruptedFocus(ctx)
+	if id == nil {
+		return false, nil
+	}
+	if rows, err := s.Store.Plans().ListDay(ctx, s.today()); err == nil {
+		for _, sl := range rows {
+			if sl.SessionID != nil && *sl.SessionID == *id && sl.Idx >= s.Completed() {
+				return true, s.StartSlot(ctx, sl.Idx)
+			}
+		}
+	}
+	if _, err := s.Focus.SwitchFocus(ctx, id, nil, nil, 0); err != nil {
+		return true, fmt.Errorf("resume interrupted focus: %w", err)
+	}
+	return true, nil
+}
+
+func (s *Service) startTopic(ctx context.Context) error {
+	if ok, err := s.ResumeInterrupted(ctx); ok {
+		return err
 	}
 	task, label := s.lastFocusTopic(ctx)
 	if views, err := s.Day(ctx, false); err == nil {

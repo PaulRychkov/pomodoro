@@ -2,6 +2,7 @@ package activity
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 	"sync"
@@ -20,7 +21,9 @@ type Controller interface {
 	StartActivity(ctx context.Context, b engine.Binding) (*uuid.UUID, error)
 	PauseAt(ctx context.Context, id uuid.UUID, at time.Time) error
 	Resume(ctx context.Context, id uuid.UUID) error
+	Retitle(ctx context.Context, id uuid.UUID, b engine.Binding) error
 	StartBreak(ctx context.Context) error
+	TakeBreak(ctx context.Context, at time.Time) error
 	ShowRest(since time.Time)
 	HideRest()
 	Publish(st Status)
@@ -52,14 +55,15 @@ type Options struct {
 	RestGrace  time.Duration
 	StartAfter time.Duration
 
-	ResumeAfter time.Duration
-	CreateAfter time.Duration
-	TreeTTL     time.Duration
-	FlushEvery  time.Duration
-	Retention   time.Duration
-	HoldAfter   time.Duration
-	StopPause   time.Duration
-	Async       bool
+	ResumeAfter   time.Duration
+	RetitleMargin time.Duration
+	CreateAfter   time.Duration
+	TreeTTL       time.Duration
+	FlushEvery    time.Duration
+	Retention     time.Duration
+	HoldAfter     time.Duration
+	StopPause     time.Duration
+	Async         bool
 }
 
 func DefaultOptions() Options {
@@ -76,14 +80,15 @@ func DefaultOptions() Options {
 		RestGrace:  10 * time.Second,
 		StartAfter: 10 * time.Second,
 
-		ResumeAfter: 6 * time.Second,
-		CreateAfter: 30 * time.Second,
-		TreeTTL:     5 * time.Minute,
-		FlushEvery:  time.Minute,
-		Retention:   180 * 24 * time.Hour,
-		HoldAfter:   30 * time.Second,
-		StopPause:   15 * time.Minute,
-		Async:       true,
+		ResumeAfter:   6 * time.Second,
+		RetitleMargin: 20 * time.Second,
+		CreateAfter:   30 * time.Second,
+		TreeTTL:       5 * time.Minute,
+		FlushEvery:    time.Minute,
+		Retention:     180 * 24 * time.Hour,
+		HoldAfter:     30 * time.Second,
+		StopPause:     15 * time.Minute,
+		Async:         true,
 	}
 }
 
@@ -142,8 +147,14 @@ type Tracker struct {
 	restShown       bool
 	seg             *models.ActivitySegment
 	segKey          string
+	segBinding      *engine.Binding
+	shareSession    uuid.UUID
+	shares          map[uuid.UUID]share
+	sharesRetry     time.Time
 	flushedAt       time.Time
 	autoPaused      *uuid.UUID
+	awayFrom        time.Time
+	awayFocus       uuid.UUID
 	lastUseful      string
 	holdUntil       time.Time
 	lastSession     *uuid.UUID
@@ -241,7 +252,7 @@ func (t *Tracker) Tick(ctx context.Context) {
 		kind = models.ActivityIdle
 	}
 	st := t.deps.Control.Snapshot()
-	present := now.Sub(lastInput) < t.opt.Thresholds.Interactive
+	present := now.Sub(lastInput) < t.opt.Thresholds.Present
 	t.observe(now, kind, v)
 	t.account(ctx, now, kind, v, s, lastInput, runningFocus(st))
 	t.act(ctx, now, kind, v, lastInput, present, cfg, st)
@@ -389,7 +400,7 @@ func (t *Tracker) needsRecheck(c cached, now, lastInput time.Time) bool {
 	if c.failed || age < t.opt.Recheck {
 		return false
 	}
-	engaged := now.Sub(lastInput) < t.opt.Thresholds.Interactive || t.screen.Changing(now, t.opt.Thresholds.ScreenFresh)
+	engaged := now.Sub(lastInput) < t.opt.Thresholds.Present || t.screen.Changing(now, t.opt.Thresholds.ScreenFresh)
 	return engaged && (t.contentChanged || age >= t.opt.CacheTTL)
 }
 
@@ -557,6 +568,7 @@ func (t *Tracker) account(ctx context.Context, now time.Time, kind string, v Ver
 			prev.EndedAt = prev.StartedAt
 		}
 		t.save(ctx, now)
+		t.noteClosed(prev, t.segBinding)
 	}
 	seg := &models.ActivitySegment{
 		ID:        uuid.New(),
@@ -582,6 +594,10 @@ func (t *Tracker) account(ctx context.Context, now time.Time, kind string, v Ver
 		id := b.Task.ExternalID
 		seg.TaskExternalID = &id
 	}
+	t.segBinding = nil
+	if kind != models.ActivityIdle {
+		t.segBinding = v.Binding()
+	}
 	t.seg = seg
 	t.segKey = key
 	t.save(ctx, now)
@@ -603,8 +619,10 @@ func (t *Tracker) closeSegment(ctx context.Context, now time.Time) {
 	}
 	t.seg.EndedAt = now.UTC()
 	t.save(ctx, now)
+	t.noteClosed(t.seg, t.segBinding)
 	t.seg = nil
 	t.segKey = ""
+	t.segBinding = nil
 }
 
 func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict, lastInput time.Time, present bool, cfg models.ActivityConfig, st engine.State) {
@@ -629,32 +647,44 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 	}
 	b := v.Binding()
 	focus := st.SessionID != nil && st.Phase == engine.PhaseFocus
+	onBreak := st.SessionID != nil && (st.Phase == engine.PhaseShortBreak || st.Phase == engine.PhaseLongBreak)
 	switch {
 	case focus && !st.Paused:
 		id := *st.SessionID
 		t.autoPaused = nil
 		switch {
 		case kind == models.ActivityIdle:
-			t.pause(ctx, now, id, lastInput)
+			t.away(ctx, now, cfg, &id, lastInput)
 		case kind == models.ActivityRest && restLong:
 			t.pause(ctx, now, id, *t.restSince)
+		case productive && cfg.AutoFocus:
+			t.retitle(ctx, now, id, st)
 		}
 	case focus && st.Paused:
 		id := *st.SessionID
 		ours := t.autoPaused != nil && *t.autoPaused == id
-		if !ours || !productive || !present || productiveFor < t.opt.ResumeAfter {
-			return
+		switch {
+		case !ours:
+		case kind == models.ActivityIdle && cfg.AutoBreak:
+			t.away(ctx, now, cfg, &id, lastInput)
+		case productive && present && productiveFor >= t.opt.ResumeAfter:
+			if err := t.deps.Control.Resume(ctx, id); err != nil {
+				t.deps.Log.Warn("автопродолжение помидора", zap.Error(err))
+				t.holdUntil = now.Add(t.opt.HoldAfter)
+				return
+			}
+			t.autoPaused = nil
 		}
-		if err := t.deps.Control.Resume(ctx, id); err != nil {
-			t.deps.Log.Warn("автопродолжение помидора", zap.Error(err))
-			t.holdUntil = now.Add(t.opt.HoldAfter)
-			return
+	case onBreak && !st.Paused:
+		if productive && present && cfg.AutoFocus && b != nil && productiveFor >= t.opt.ResumeAfter {
+			t.start(ctx, now, *b)
 		}
-		t.autoPaused = nil
 	case st.SessionID == nil:
 		switch {
 		case productive && present && cfg.AutoFocus && b != nil && productiveFor >= t.opt.StartAfter && t.startAllowed(now):
 			t.start(ctx, now, *b)
+		case kind == models.ActivityIdle && cfg.AutoBreak:
+			t.away(ctx, now, cfg, nil, lastInput)
 		case kind == models.ActivityRest && restLong && present && cfg.AutoBreak &&
 			(st.NextPhase == engine.PhaseShortBreak || st.NextPhase == engine.PhaseLongBreak):
 			if err := t.deps.Control.StartBreak(ctx); err != nil {
@@ -662,6 +692,40 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 				t.holdUntil = now.Add(t.opt.HoldAfter)
 			}
 		}
+	}
+}
+
+func (t *Tracker) away(ctx context.Context, now time.Time, cfg models.ActivityConfig, focusID *uuid.UUID, lastInput time.Time) {
+	if !cfg.AutoBreak {
+		if focusID != nil {
+			t.pause(ctx, now, *focusID, lastInput)
+		}
+		return
+	}
+	focus := uuid.Nil
+	if focusID != nil {
+		focus = *focusID
+	}
+	if t.awayFrom.Equal(lastInput) && t.awayFocus == focus {
+		return
+	}
+	t.awayFrom, t.awayFocus = lastInput, focus
+	err := t.deps.Control.TakeBreak(ctx, lastInput)
+	switch {
+	case errors.Is(err, engine.ErrNothingToBreak):
+		return
+	case err != nil:
+		t.deps.Log.Warn("перерыв по отсутствию активности", zap.Error(err))
+		t.awayFrom = time.Time{}
+		t.holdUntil = now.Add(t.opt.HoldAfter)
+		return
+	}
+	t.autoPaused = nil
+	if focusID != nil && t.seg != nil {
+		sid := *focusID
+		t.seg.SessionID = &sid
+		t.seg.PausedSession = true
+		t.save(ctx, now)
 	}
 }
 

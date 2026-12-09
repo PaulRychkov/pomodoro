@@ -11,6 +11,7 @@ import PlanToday from "./components/PlanToday";
 import Overlay from "./components/Overlay";
 import RestTimer from "./components/RestTimer";
 import ActivityToday from "./components/ActivityToday";
+import { adviceKey } from "./advice";
 import { fmtClock } from "./time";
 import type { Binding, PlanSlot, Settings, State } from "./types";
 
@@ -397,10 +398,10 @@ export default function App() {
                       <button
                         data-testid="btn-skip-break"
                         className="flex items-center gap-2 rounded-xl border border-primary/50 px-5 py-3 text-sm text-primary-dark hover:bg-primary hover:text-white"
-                        title="Отменить перерыв и сразу начать помидор той же темы"
+                        title={state.resumes_focus ? "Закончить перерыв и продолжить прерванный помидор" : "Отменить перерыв и сразу начать помидор той же темы"}
                         onClick={() => run(api.skipBreak())}
                       >
-                        <SkipForward size={16} /> Новый помидор
+                        <SkipForward size={16} /> {state.resumes_focus ? "К помидору" : "Новый помидор"}
                       </button>
                     )}
                     {focusing && (
@@ -469,7 +470,11 @@ export default function App() {
                 onPlanChanged={setPlan}
               />
               <SessionsToday version={sessionsVersion} />
-              <ActivityToday tracking={Boolean(settings.activity?.track)} />
+              <ActivityToday
+                tracking={Boolean(settings.activity?.track)}
+                phase={state.phase}
+                adviceKey={`${sessionsVersion}|${adviceKey(state)}`}
+              />
             </div>
           </div>
         )}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, onActivityStatus } from "../api";
+import { adviceLine, usePlanAdvice } from "../advice";
 
 const REST_NAME: Record<string, string> = {
   news: "Новости",
@@ -49,13 +50,16 @@ export default function RestTimer({ since }: { since: string | null }) {
     };
   }, []);
 
+  const advice = usePlanAdvice(true, since ?? "");
+  const planLine = adviceLine(advice, "idle");
   const start = since ? Date.parse(since) : NaN;
   const elapsed = Number.isNaN(start) ? 0 : (now - start) / 1000;
   return (
     <div data-testid="rest-timer" className="flex h-screen w-screen select-none items-center justify-center">
       <span
+        data-testid="rest-pill"
         className="flex items-center gap-1.5 rounded-full bg-surface/85 px-2.5 py-0.5 text-[11px] leading-4 shadow-sm"
-        title={summary || "Неполезная активность"}
+        title={[summary || "Неполезная активность", planLine].filter(Boolean).join("\n")}
       >
         <span data-testid="rest-name" className="font-medium text-muted">
           {restName(category)}

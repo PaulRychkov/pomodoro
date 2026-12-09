@@ -189,6 +189,35 @@ func TestSkipBreakStartsTheTopicJustFinished(t *testing.T) {
 		t.Fatalf("the slot of that topic is pulled to now and runs: %+v", views[1])
 	}
 }
+func TestSkippingAnIdleBreakContinuesTheInterruptedPomodoro(t *testing.T) {
+	f := newFixture(t, "08:00")
+	eng := withEngine(t, f)
+	ctx := context.Background()
+	f.day(t, false)
+	startSlot(t, f, 0)
+	focus := *eng.Snapshot().SessionID
+	f.advance(10 * time.Minute)
+	brk, err := eng.TakeBreak(ctx, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.advance(time.Minute)
+	if err := f.svc.SkipBreak(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st := eng.Snapshot()
+	if st.Phase != engine.PhaseFocus || *st.SessionID != focus || st.PausedTotal != 60 {
+		t.Fatalf("skipping the break continues the same pomodoro: %+v", st)
+	}
+	dropped, _ := f.st.Sessions().Get(ctx, *brk.SessionID)
+	if dropped == nil || dropped.EndedAt == nil {
+		t.Fatalf("the skipped break is closed: %+v", dropped)
+	}
+	if v := f.day(t, false)[0]; v.SessionState != SessionRunning {
+		t.Fatalf("the slot of the pomodoro runs again: %+v", v)
+	}
+}
+
 func TestRefreshKeepsParkedSlot(t *testing.T) {
 	f := newFixture(t, "08:00")
 	withEngine(t, f)

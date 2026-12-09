@@ -1,4 +1,4 @@
-import type { ActivityReport, ActivityStatus, SessionActivity, Binding, PickerNode, PlanSlot, Preset, ScheduleEntry, Session, Settings, SlotPatch, State, StatePush, TaskOption } from "./types";
+import type { ActivityReport, ActivityStatus, SessionActivity, Binding, PickerNode, PlanAdvice, PlanSlot, Preset, ScheduleEntry, Session, Settings, SlotPatch, State, StatePush, TaskOption } from "./types";
 
 interface GoApp {
   GetState(): Promise<State>;
@@ -15,6 +15,7 @@ interface GoApp {
   SearchTasks(query: string): Promise<TaskOption[]>;
   GetDayPlan(): Promise<PlanSlot[]>;
   RefreshDayPlan(): Promise<PlanSlot[]>;
+  GetPlanAdvice(): Promise<PlanAdvice | null>;
   SetPlanSlot(idx: number, p: SlotPatch): Promise<PlanSlot[]>;
   ListPlanCandidates(): Promise<TaskOption[]>;
   GetPickerTree(): Promise<PickerNode[]>;
@@ -87,6 +88,7 @@ const wailsApi = {
   searchTasks: (query: string) => app().SearchTasks(query),
   getDayPlan: () => app().GetDayPlan(),
   refreshDayPlan: () => app().RefreshDayPlan(),
+  getPlanAdvice: () => app().GetPlanAdvice(),
   setPlanSlot: (idx: number, p: SlotPatch) => app().SetPlanSlot(idx, p),
   listPlanCandidates: () => app().ListPlanCandidates(),
   getPickerTree: () => app().GetPickerTree(),
@@ -125,6 +127,7 @@ const restApi: typeof wailsApi = {
   searchTasks: (query: string) => rpc<TaskOption[]>("GET", "/search-tasks?q=" + encodeURIComponent(query)),
   getDayPlan: () => rpc<PlanSlot[]>("GET", "/day-plan"),
   refreshDayPlan: () => rpc<PlanSlot[]>("POST", "/refresh-day-plan", {}),
+  getPlanAdvice: () => rpc<PlanAdvice | null>("GET", "/plan-advice"),
   setPlanSlot: (idx: number, p: SlotPatch) => rpc<PlanSlot[]>("POST", "/set-plan-slot", { idx, ...p }),
   listPlanCandidates: () => rpc<TaskOption[]>("GET", "/plan-candidates"),
   getPickerTree: () => rpc<PickerNode[]>("GET", "/picker-tree"),
