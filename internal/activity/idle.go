@@ -1,0 +1,159 @@
+package activity
+
+import (
+	"time"
+
+	"github.com/PaulRychkov/pomodoro/internal/models"
+)
+
+type Thresholds struct {
+	Interactive time.Duration
+	Reading     time.Duration
+	Watching    time.Duration
+	Media       time.Duration
+	Remote      time.Duration
+	ScreenFresh time.Duration
+}
+
+func DefaultThresholds() Thresholds {
+	return Thresholds{
+		Interactive: 2 * time.Minute,
+		Reading:     3 * time.Minute,
+		Watching:    5 * time.Minute,
+		Media:       10 * time.Minute,
+		Remote:      10 * time.Minute,
+		ScreenFresh: 30 * time.Second,
+	}
+}
+
+func (t Thresholds) For(v Verdict, screenChanging bool) time.Duration {
+	switch {
+	case v.Kind == models.ActivityRemote:
+		return t.Remote
+	case v.Media && screenChanging:
+		return t.Media
+	case screenChanging:
+		return t.Watching
+	case v.Reading:
+		return t.Reading
+	default:
+		return t.Interactive
+	}
+}
+
+const (
+	burstGap        = 8 * time.Second
+	periodTolerance = 3 * time.Second
+	minPeriod       = 20 * time.Second
+	periodSamples   = 4
+)
+
+type InputFilter struct {
+	raw       time.Time
+	effective time.Time
+	isolated  []time.Time
+	period    time.Duration
+}
+
+func (f *InputFilter) Observe(rawLast time.Time) time.Time {
+	if f.raw.IsZero() {
+		f.raw = rawLast
+		f.effective = rawLast
+		return f.effective
+	}
+	if !rawLast.After(f.raw) {
+		return f.effective
+	}
+	gap := rawLast.Sub(f.raw)
+	f.raw = rawLast
+	if gap <= burstGap {
+		f.effective = rawLast
+		return f.effective
+	}
+	f.isolated = append(f.isolated, rawLast)
+	if len(f.isolated) > periodSamples {
+		f.isolated = f.isolated[len(f.isolated)-periodSamples:]
+	}
+	if f.period > 0 && absDuration(gap-f.period) <= periodTolerance {
+		return f.effective
+	}
+	if p := detectPeriod(f.isolated); p > 0 {
+		f.period = p
+		return f.effective
+	}
+	f.effective = rawLast
+	return f.effective
+}
+
+func (f *InputFilter) Period() time.Duration {
+	return f.period
+}
+
+func detectPeriod(events []time.Time) time.Duration {
+	if len(events) < periodSamples {
+		return 0
+	}
+	var total time.Duration
+	for i := 1; i < len(events); i++ {
+		total += events[i].Sub(events[i-1])
+	}
+	mean := total / time.Duration(len(events)-1)
+	if mean < minPeriod {
+		return 0
+	}
+	for i := 1; i < len(events); i++ {
+		if absDuration(events[i].Sub(events[i-1])-mean) > periodTolerance {
+			return 0
+		}
+	}
+	return mean
+}
+
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
+}
+
+type ScreenWatch struct {
+	prev       []byte
+	lastChange time.Time
+}
+
+const (
+	pixelDelta    = 12
+	changedPixels = 0.015
+)
+
+func (w *ScreenWatch) Observe(thumb []byte, now time.Time) {
+	if len(thumb) == 0 {
+		return
+	}
+	if len(w.prev) == len(thumb) && thumbChanged(w.prev, thumb) {
+		w.lastChange = now
+	}
+	w.prev = thumb
+}
+
+func (w *ScreenWatch) Reset() {
+	w.prev = nil
+}
+
+func (w *ScreenWatch) Changing(now time.Time, fresh time.Duration) bool {
+	return !w.lastChange.IsZero() && now.Sub(w.lastChange) <= fresh
+}
+
+func thumbChanged(a, b []byte) bool {
+	changed := 0
+	for i := range a {
+		d := int(a[i]) - int(b[i])
+		if d < 0 {
+			d = -d
+		}
+		if d >= pixelDelta {
+			changed++
+		}
+	}
+	return float64(changed) >= changedPixels*float64(len(a))
+}

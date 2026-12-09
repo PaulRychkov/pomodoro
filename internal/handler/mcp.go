@@ -6,6 +6,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/PaulRychkov/pomodoro/internal/activity"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/plan"
@@ -110,6 +111,11 @@ func (h *Handler) newMCPHandler() http.Handler {
 		Name:        "update_plan_settings",
 		Description: "Настройки раскладки дня: учёба до/после рабочих окон (минуты), доля помидоров задаче окна (%), размеры блоков. Пустой вызов просто возвращает текущие настройки",
 	}, h.mcpUpdatePlanSettings)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "get_activity_report",
+		Description: "Активность на ноутбуке за день (аналог телефонной статистики): секунды полезной работы, удалённой работы, отдыха (новости, игры, развлекательное видео, соцсети) и неактивного экрана; разбивка по активностям из дерева задач и по приложениям; раздел inactive_screen — простои, из-за которых помидор ставился на паузу; current — что происходит сейчас",
+	}, h.mcpGetActivityReport)
 
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true})
 }
@@ -333,4 +339,22 @@ func (h *Handler) mcpGetTodayStats(ctx context.Context, req *mcp.CallToolRequest
 		AbandonedToday:    abandoned,
 		ActivePhase:       string(st.Phase),
 	}, nil
+}
+
+type activityReportInput struct {
+	Date string `json:"date,omitempty" jsonschema:"день в формате YYYY-MM-DD; по умолчанию сегодня"`
+}
+
+type activityReportOutput struct {
+	Report  activity.Report `json:"report"`
+	Current activity.Status `json:"current"`
+}
+
+func (h *Handler) mcpGetActivityReport(ctx context.Context, _ *mcp.CallToolRequest, in activityReportInput) (*mcp.CallToolResult, activityReportOutput, error) {
+	svc := h.activityService()
+	r, err := svc.Report(ctx, in.Date)
+	if err != nil {
+		return nil, activityReportOutput{}, err
+	}
+	return nil, activityReportOutput{Report: r, Current: svc.Status()}, nil
 }

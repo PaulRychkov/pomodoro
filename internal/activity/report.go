@@ -1,0 +1,128 @@
+package activity
+
+import (
+	"sort"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/PaulRychkov/pomodoro/internal/models"
+)
+
+type KindTotals struct {
+	Useful  int `json:"useful_seconds"`
+	Remote  int `json:"remote_seconds"`
+	Rest    int `json:"rest_seconds"`
+	Idle    int `json:"inactive_screen_seconds"`
+	Unknown int `json:"unknown_seconds"`
+}
+
+type ActivityTotal struct {
+	Activity string `json:"activity"`
+	Kind     string `json:"kind"`
+	Category string `json:"category"`
+	Seconds  int    `json:"seconds"`
+}
+
+type AppTotal struct {
+	App     string `json:"app"`
+	Kind    string `json:"kind"`
+	Seconds int    `json:"seconds"`
+}
+
+type InactiveInterval struct {
+	From          time.Time  `json:"from"`
+	To            time.Time  `json:"to"`
+	Seconds       int        `json:"seconds"`
+	Activity      string     `json:"activity"`
+	App           string     `json:"app"`
+	SessionID     *uuid.UUID `json:"session_id,omitempty"`
+	PausedSession bool       `json:"paused_session"`
+}
+
+type Report struct {
+	Date           string             `json:"date"`
+	Totals         KindTotals         `json:"totals"`
+	Activities     []ActivityTotal    `json:"activities"`
+	Apps           []AppTotal         `json:"apps"`
+	InactiveScreen []InactiveInterval `json:"inactive_screen"`
+	PausedByIdle   int                `json:"pomodoros_paused_by_inactivity"`
+	PausedByRest   int                `json:"pomodoros_paused_by_rest"`
+	Segments       int                `json:"segments"`
+}
+
+const minInactiveListed = 60
+
+func clip(s models.ActivitySegment, from, to time.Time) int {
+	start, end := s.StartedAt, s.EndedAt
+	if start.Before(from) {
+		start = from
+	}
+	if end.After(to) {
+		end = to
+	}
+	if !end.After(start) {
+		return 0
+	}
+	return int(end.Sub(start) / time.Second)
+}
+
+func BuildReport(date string, from, to time.Time, segs []models.ActivitySegment) Report {
+	r := Report{Date: date, Activities: []ActivityTotal{}, Apps: []AppTotal{}, InactiveScreen: []InactiveInterval{}, Segments: len(segs)}
+	acts := map[[2]string]*ActivityTotal{}
+	apps := map[[2]string]*AppTotal{}
+	for _, s := range segs {
+		sec := clip(s, from, to)
+		if sec == 0 {
+			continue
+		}
+		switch s.Kind {
+		case models.ActivityUseful:
+			r.Totals.Useful += sec
+		case models.ActivityRemote:
+			r.Totals.Remote += sec
+		case models.ActivityRest:
+			r.Totals.Rest += sec
+			if s.PausedSession {
+				r.PausedByRest++
+			}
+		case models.ActivityIdle:
+			r.Totals.Idle += sec
+			if s.PausedSession {
+				r.PausedByIdle++
+			}
+			if sec >= minInactiveListed || s.PausedSession {
+				r.InactiveScreen = append(r.InactiveScreen, InactiveInterval{
+					From: s.StartedAt, To: s.EndedAt, Seconds: sec, Activity: s.Activity, App: s.App,
+					SessionID: s.SessionID, PausedSession: s.PausedSession,
+				})
+			}
+			continue
+		default:
+			r.Totals.Unknown += sec
+		}
+		name := s.Activity
+		if name == "" {
+			name = summaryFor(s.Category)
+		}
+		ak := [2]string{s.Kind, name}
+		if acts[ak] == nil {
+			acts[ak] = &ActivityTotal{Activity: name, Kind: s.Kind, Category: s.Category}
+		}
+		acts[ak].Seconds += sec
+		pk := [2]string{s.Kind, s.App}
+		if apps[pk] == nil {
+			apps[pk] = &AppTotal{App: s.App, Kind: s.Kind}
+		}
+		apps[pk].Seconds += sec
+	}
+	for _, a := range acts {
+		r.Activities = append(r.Activities, *a)
+	}
+	for _, a := range apps {
+		r.Apps = append(r.Apps, *a)
+	}
+	sort.Slice(r.Activities, func(i, j int) bool { return r.Activities[i].Seconds > r.Activities[j].Seconds })
+	sort.Slice(r.Apps, func(i, j int) bool { return r.Apps[i].Seconds > r.Apps[j].Seconds })
+	return r
+}

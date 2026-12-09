@@ -108,6 +108,7 @@ type Engine struct {
 	creditToday    int
 	dayKey         string
 	lastBinding    Binding
+	runningSince   time.Time
 }
 
 func New(st store.Store, clock Clock) *Engine {
@@ -400,6 +401,7 @@ func (e *Engine) startFocusForLocked(ctx context.Context, b Binding, plannedSeco
 		return e.snapshotLocked(), fmt.Errorf("start focus: %w", err)
 	}
 	e.active = s
+	e.runningSince = now
 	e.nextPhase = PhaseFocus
 	e.lastBinding = b
 	e.notifyLocked("started")
@@ -430,6 +432,7 @@ func (e *Engine) startBreakLocked(ctx context.Context) (State, error) {
 		return e.snapshotLocked(), fmt.Errorf("start break: %w", err)
 	}
 	e.active = s
+	e.runningSince = now
 	e.nextPhase = phase
 	e.notifyLocked("started")
 	return e.snapshotLocked(), nil
@@ -487,6 +490,7 @@ func (e *Engine) SwitchFocus(ctx context.Context, resume *uuid.UUID, task *model
 		return nil, fmt.Errorf("resume parked session: %w", err)
 	}
 	e.active = parked
+	e.runningSince = now
 	e.nextPhase = PhaseFocus
 	e.lastBinding = Binding{Label: parked.Label, Task: parked.TaskRef()}
 	e.notifyLocked("started")
@@ -551,7 +555,20 @@ func (e *Engine) PauseSession(ctx context.Context, id uuid.UUID) (State, error) 
 	return e.pauseLocked(ctx)
 }
 
+func (e *Engine) PauseAt(ctx context.Context, id uuid.UUID, at time.Time) (State, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.requireActiveLocked(ctx, id); err != nil {
+		return e.snapshotLocked(), err
+	}
+	return e.pauseAtLocked(ctx, at)
+}
+
 func (e *Engine) pauseLocked(ctx context.Context) (State, error) {
+	return e.pauseAtLocked(ctx, e.clock.Now())
+}
+
+func (e *Engine) pauseAtLocked(ctx context.Context, at time.Time) (State, error) {
 	if e.active == nil {
 		return e.snapshotLocked(), ErrNoActiveSession
 	}
@@ -559,7 +576,21 @@ func (e *Engine) pauseLocked(ctx context.Context) (State, error) {
 		return e.snapshotLocked(), ErrAlreadyPaused
 	}
 	now := e.clock.Now()
-	e.active.PausedAt = &now
+	if at.After(now) {
+		at = now
+	}
+	if at.Before(e.active.StartedAt) {
+		at = e.active.StartedAt
+	}
+	if at.Before(e.runningSince) {
+		at = e.runningSince
+	}
+	if e.active.Kind == models.KindFocus {
+		if limit := e.active.StartedAt.Add(time.Duration(e.active.PlannedDurationSeconds+e.active.PausedTotalSeconds) * time.Second); at.After(limit) {
+			at = limit
+		}
+	}
+	e.active.PausedAt = &at
 	if err := e.store.Sessions().Save(ctx, e.active); err != nil {
 		e.active.PausedAt = nil
 		return e.snapshotLocked(), fmt.Errorf("pause session: %w", err)
@@ -600,6 +631,7 @@ func (e *Engine) resumeLocked(ctx context.Context) (State, error) {
 		e.active.PausedAt = &pausedAt
 		return e.snapshotLocked(), fmt.Errorf("resume session: %w", err)
 	}
+	e.runningSince = now
 	e.notifyLocked("resumed")
 	return e.snapshotLocked(), nil
 }

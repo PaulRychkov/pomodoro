@@ -259,21 +259,22 @@ func (s Session) RemainingSeconds(now time.Time) int {
 }
 
 type Settings struct {
-	ID                   int           `gorm:"primaryKey" json:"-"`
-	FocusDurationSeconds int           `gorm:"not null" json:"focus_duration_seconds"`
-	ShortBreakSeconds    int           `gorm:"not null" json:"short_break_seconds"`
-	LongBreakSeconds     int           `gorm:"not null" json:"long_break_seconds"`
-	DayBlocks            IntList       `gorm:"type:jsonb;not null" json:"day_blocks"`
-	DayStartMin          int           `gorm:"column:day_start_minutes;not null;default:360" json:"day_start_minutes"`
-	DayEndMin            int           `gorm:"column:day_end_minutes;not null;default:1200" json:"day_end_minutes"`
-	WindowSharePercent   int           `gorm:"column:window_share_percent;not null;default:67" json:"window_share_percent"`
-	AutoStartBreak       bool          `gorm:"not null" json:"auto_start_break"`
-	AutoStartFocus       bool          `gorm:"not null" json:"auto_start_focus"`
-	SoundEnabled         bool          `gorm:"not null" json:"sound_enabled"`
-	SoundFile            *string       `json:"sound_file"`
-	Overlay              OverlayConfig `gorm:"type:jsonb;not null" json:"overlay"`
-	CreatedAt            time.Time     `json:"-"`
-	UpdatedAt            time.Time     `json:"-"`
+	ID                   int            `gorm:"primaryKey" json:"-"`
+	FocusDurationSeconds int            `gorm:"not null" json:"focus_duration_seconds"`
+	ShortBreakSeconds    int            `gorm:"not null" json:"short_break_seconds"`
+	LongBreakSeconds     int            `gorm:"not null" json:"long_break_seconds"`
+	DayBlocks            IntList        `gorm:"type:jsonb;not null" json:"day_blocks"`
+	DayStartMin          int            `gorm:"column:day_start_minutes;not null;default:360" json:"day_start_minutes"`
+	DayEndMin            int            `gorm:"column:day_end_minutes;not null;default:1200" json:"day_end_minutes"`
+	WindowSharePercent   int            `gorm:"column:window_share_percent;not null;default:67" json:"window_share_percent"`
+	AutoStartBreak       bool           `gorm:"not null" json:"auto_start_break"`
+	AutoStartFocus       bool           `gorm:"not null" json:"auto_start_focus"`
+	SoundEnabled         bool           `gorm:"not null" json:"sound_enabled"`
+	SoundFile            *string        `json:"sound_file"`
+	Overlay              OverlayConfig  `gorm:"type:jsonb;not null" json:"overlay"`
+	Activity             ActivityConfig `gorm:"type:jsonb;not null" json:"activity"`
+	CreatedAt            time.Time      `json:"-"`
+	UpdatedAt            time.Time      `json:"-"`
 }
 
 func (Settings) TableName() string { return "settings" }
@@ -298,6 +299,71 @@ func DefaultSettings() Settings {
 		SoundEnabled:         true,
 		Overlay:              DefaultOverlay(),
 	}
+}
+
+type ActivityConfig struct {
+	Track     bool `json:"track"`
+	AutoFocus bool `json:"auto_focus"`
+	AutoBreak bool `json:"auto_break"`
+}
+
+func (c ActivityConfig) Value() (driver.Value, error) {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return nil, fmt.Errorf("marshal activity config: %w", err)
+	}
+	return string(b), nil
+}
+
+func (c *ActivityConfig) Scan(src any) error {
+	*c = ActivityConfig{}
+	switch v := src.(type) {
+	case []byte:
+		return json.Unmarshal(v, c)
+	case string:
+		return json.Unmarshal([]byte(v), c)
+	case nil:
+		return nil
+	default:
+		return fmt.Errorf("scan activity config: unsupported type %T", src)
+	}
+}
+
+const (
+	ActivityUseful  = "useful"
+	ActivityRest    = "rest"
+	ActivityIdle    = "idle"
+	ActivityRemote  = "remote"
+	ActivityUnknown = "unknown"
+)
+
+type ActivitySegment struct {
+	ID             uuid.UUID  `gorm:"type:uuid;primaryKey" json:"id"`
+	StartedAt      time.Time  `gorm:"not null" json:"started_at"`
+	EndedAt        time.Time  `gorm:"not null" json:"ended_at"`
+	Kind           string     `gorm:"not null" json:"kind"`
+	Category       string     `gorm:"not null" json:"category"`
+	Activity       string     `gorm:"not null" json:"activity"`
+	TaskExternalID *string    `json:"task_external_id,omitempty"`
+	App            string     `gorm:"not null" json:"app"`
+	Title          string     `gorm:"not null" json:"title"`
+	Summary        string     `gorm:"not null" json:"summary"`
+	Detector       string     `gorm:"not null" json:"detector"`
+	SessionID      *uuid.UUID `gorm:"type:uuid" json:"session_id,omitempty"`
+	PausedSession  bool       `gorm:"not null" json:"paused_session"`
+	Source         string     `gorm:"not null" json:"source"`
+	CreatedAt      time.Time  `json:"-"`
+	UpdatedAt      time.Time  `json:"-"`
+}
+
+func (ActivitySegment) TableName() string { return "activity_segments" }
+
+func (s ActivitySegment) Seconds() int {
+	d := int(s.EndedAt.Sub(s.StartedAt) / time.Second)
+	if d < 0 {
+		return 0
+	}
+	return d
 }
 
 type OutboxEvent struct {

@@ -1,4 +1,4 @@
-import type { Binding, PickerNode, PlanSlot, Preset, ScheduleEntry, Session, Settings, SlotPatch, State, StatePush, TaskOption } from "./types";
+import type { ActivityReport, ActivityStatus, Binding, PickerNode, PlanSlot, Preset, ScheduleEntry, Session, Settings, SlotPatch, State, StatePush, TaskOption } from "./types";
 
 interface GoApp {
   GetState(): Promise<State>;
@@ -25,6 +25,10 @@ interface GoApp {
   GetSettings(): Promise<Settings>;
   SaveSettings(s: Settings): Promise<Settings>;
   ChooseSoundFile(): Promise<string>;
+  GetActivityStatus(): Promise<ActivityStatus>;
+  GetActivityReport(date: string): Promise<ActivityReport>;
+  GetRestSince(): Promise<string>;
+  GetMode(): Promise<string>;
   EnterOverlay(): Promise<void>;
   ExitOverlay(): Promise<void>;
   Minimise(): Promise<void>;
@@ -90,6 +94,10 @@ const wailsApi = {
   getSettings: () => app().GetSettings(),
   saveSettings: (s: Settings) => app().SaveSettings(s),
   chooseSoundFile: () => app().ChooseSoundFile(),
+  getActivityStatus: () => app().GetActivityStatus(),
+  getActivityReport: (date: string) => app().GetActivityReport(date),
+  getRestSince: () => app().GetRestSince(),
+  getMode: () => app().GetMode(),
   enterOverlay: () => app().EnterOverlay(),
   exitOverlay: () => app().ExitOverlay(),
   minimise: () => app().Minimise(),
@@ -134,6 +142,10 @@ const restApi: typeof wailsApi = {
     return data as Settings;
   },
   chooseSoundFile: async () => "",
+  getActivityStatus: () => rpc<ActivityStatus>("GET", "/activity-status"),
+  getActivityReport: (date: string) => rpc<ActivityReport>("GET", "/activity-report" + (date ? "?date=" + encodeURIComponent(date) : "")),
+  getRestSince: async () => "",
+  getMode: async () => "main",
   enterOverlay: async () => undefined,
   exitOverlay: async () => undefined,
   minimise: async () => undefined,
@@ -196,11 +208,30 @@ export function onStatePush(cb: (push: StatePush) => void): () => void {
   return () => window.clearInterval(timer);
 }
 
-export function onModeChange(cb: (mode: "main" | "overlay") => void): () => void {
+export type WindowMode = "main" | "overlay" | "rest";
+
+export function onModeChange(cb: (mode: WindowMode) => void): () => void {
   if (!window.runtime) {
     return () => undefined;
   }
-  return window.runtime.EventsOn("pomodoro:mode", (data) => cb(data as "main" | "overlay"));
+  return window.runtime.EventsOn("pomodoro:mode", (data) => cb(data as WindowMode));
+}
+
+export function onRestStart(cb: (since: string) => void): () => void {
+  if (!window.runtime) {
+    return () => undefined;
+  }
+  return window.runtime.EventsOn("activity:rest", (data) => cb(String(data)));
+}
+
+export function onActivityStatus(cb: (st: ActivityStatus) => void): () => void {
+  if (window.runtime) {
+    return window.runtime.EventsOn("activity:status", (data) => cb(data as ActivityStatus));
+  }
+  const timer = window.setInterval(() => {
+    restApi.getActivityStatus().then(cb).catch(() => undefined);
+  }, 5000);
+  return () => window.clearInterval(timer);
 }
 
 export function playChime(soundFile: string | null): void {

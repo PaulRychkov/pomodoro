@@ -65,6 +65,74 @@ export interface Settings {
   sound_enabled: boolean;
   sound_file: string | null;
   overlay: OverlayConfig;
+  activity?: ActivityConfig;
+}
+
+export interface ActivityConfig {
+  track: boolean;
+  auto_focus: boolean;
+  auto_break: boolean;
+}
+
+export type ActivityKind = "useful" | "rest" | "idle" | "remote" | "unknown";
+
+export interface AgentStatus {
+  enabled: boolean;
+  model: string;
+  calls_today: number;
+  call_limit: number;
+  last_error: string;
+  paused_till?: string;
+}
+
+export interface ActivityStatus {
+  tracking: boolean;
+  kind: ActivityKind | "";
+  activity: string;
+  category: string;
+  app: string;
+  title: string;
+  summary: string;
+  detector: string;
+  since: string | null;
+  rest_since: string | null;
+  idle_seconds: number;
+  idle_limit_seconds: number;
+  agent: AgentStatus;
+}
+
+export interface ActivityTotal {
+  activity: string;
+  kind: ActivityKind;
+  category: string;
+  seconds: number;
+}
+
+export interface InactiveInterval {
+  from: string;
+  to: string;
+  seconds: number;
+  activity: string;
+  app: string;
+  session_id?: string;
+  paused_session: boolean;
+}
+
+export interface ActivityReport {
+  date: string;
+  totals: {
+    useful_seconds: number;
+    remote_seconds: number;
+    rest_seconds: number;
+    inactive_screen_seconds: number;
+    unknown_seconds: number;
+  };
+  activities: ActivityTotal[];
+  apps: { app: string; kind: ActivityKind; seconds: number }[];
+  inactive_screen: InactiveInterval[];
+  pomodoros_paused_by_inactivity: number;
+  pomodoros_paused_by_rest: number;
+  segments: number;
 }
 
 export interface Session {

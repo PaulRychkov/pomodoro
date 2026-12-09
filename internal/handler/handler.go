@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/PaulRychkov/pomodoro/internal/activity"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/plan"
@@ -29,6 +30,7 @@ type Handler struct {
 	sync      *syncer.Service
 	syncToken string
 	static    fs.FS
+	activity  *activity.Service
 }
 
 func New(e *engine.Engine, st store.Store, pl *plan.Service, log *zap.Logger) *Handler {
@@ -41,6 +43,35 @@ func (h *Handler) WithSync(svc *syncer.Service, token string) *Handler {
 	h.sync = svc
 	h.syncToken = token
 	return h
+}
+
+func (h *Handler) WithActivity(svc *activity.Service) *Handler {
+	h.activity = svc
+	return h
+}
+
+func (h *Handler) activityService() *activity.Service {
+	if h.activity == nil {
+		return &activity.Service{}
+	}
+	return h.activity
+}
+
+func (h *Handler) activityReport(c *gin.Context) {
+	r, err := h.activityService().Report(c.Request.Context(), c.Query("date"))
+	if errors.Is(err, activity.ErrBadDate) {
+		writeError(c, http.StatusBadRequest, "invalid_date", err.Error())
+		return
+	}
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "activity_report", err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, r)
+}
+
+func (h *Handler) activityStatus(c *gin.Context) {
+	c.JSON(http.StatusOK, h.activityService().Status())
 }
 
 func (h *Handler) WithStatic(static fs.FS) *Handler {
@@ -68,6 +99,8 @@ func (h *Handler) Router() *gin.Engine {
 	api.GET("/settings", h.getSettings)
 	api.PUT("/settings", h.putSettings)
 	api.GET("/plan", h.getDayPlan)
+	api.GET("/activity/report", h.activityReport)
+	api.GET("/activity/status", h.activityStatus)
 	h.rpcRoutes(api)
 
 	if h.sync != nil {

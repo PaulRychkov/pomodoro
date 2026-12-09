@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCheck, Coffee, Minus, Pause, PictureInPicture2, Play, RefreshCw, Settings as SettingsIcon, Square, Timer, X } from "lucide-react";
-import { api, isDesktop, onModeChange, onStatePush, playChime } from "./api";
+import { api, isDesktop, onModeChange, onRestStart, onStatePush, playChime } from "./api";
+import type { WindowMode } from "./api";
 import { creditLabel, creditTwelfths, formatCreditSum } from "./credit";
 import TimerRing from "./components/TimerRing";
 import DayProgress from "./components/DayProgress";
@@ -8,6 +9,8 @@ import SessionsToday from "./components/SessionsToday";
 import SettingsView from "./components/SettingsView";
 import PlanToday from "./components/PlanToday";
 import Overlay from "./components/Overlay";
+import RestTimer from "./components/RestTimer";
+import ActivityToday from "./components/ActivityToday";
 import { fmtClock } from "./time";
 import type { Binding, PlanSlot, Settings, State } from "./types";
 
@@ -70,7 +73,8 @@ const androidHost = (window as unknown as { AndroidHost?: { openSync: () => void
 export default function App() {
   const [state, setState] = useState<State | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [mode, setMode] = useState<"main" | "overlay">("main");
+  const [mode, setMode] = useState<WindowMode>("main");
+  const [restSince, setRestSince] = useState<string | null>(null);
   const [view, setView] = useState<"timer" | "settings">("timer");
   const [binding, setBinding] = useState<Binding>({ label: null, task: null });
   const [error, setError] = useState<string | null>(null);
@@ -85,6 +89,7 @@ export default function App() {
     let cancelled = false;
     let offState = () => {};
     let offMode = () => {};
+    let offRest = () => {};
     const subscribe = () => {
       offState = onStatePush((push) => {
         setState(push.state);
@@ -108,8 +113,22 @@ export default function App() {
       });
       offMode = onModeChange((m) => {
         setMode(m);
-        document.documentElement.classList.toggle("overlay", m === "overlay");
+        document.documentElement.classList.toggle("overlay", m !== "main");
       });
+      offRest = onRestStart((since) => setRestSince(since));
+      api
+        .getMode()
+        .then((m) => {
+          if (m === "rest" || m === "overlay") {
+            setMode(m);
+            document.documentElement.classList.toggle("overlay", true);
+          }
+        })
+        .catch(() => undefined);
+      api
+        .getRestSince()
+        .then((since) => since && setRestSince(since))
+        .catch(() => undefined);
     };
     const load = () => {
       Promise.resolve()
@@ -135,6 +154,7 @@ export default function App() {
       cancelled = true;
       offState();
       offMode();
+      offRest();
     };
   }, []);
 
@@ -188,6 +208,10 @@ export default function App() {
         {error ?? "Загрузка..."}
       </div>
     );
+  }
+
+  if (mode === "rest") {
+    return <RestTimer since={restSince} />;
   }
 
   if (mode === "overlay") {
@@ -435,6 +459,7 @@ export default function App() {
                 onPlanChanged={setPlan}
               />
               <SessionsToday version={sessionsVersion} />
+              <ActivityToday tracking={Boolean(settings.activity?.track)} />
             </div>
           </div>
         )}

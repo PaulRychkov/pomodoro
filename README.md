@@ -18,6 +18,12 @@ Desktop app for Windows 10/11 built with Wails v2: one Go process with a React U
 - Day presets: the current plan (slot count and lengths) is saved under a name and assigned to weekdays; on such a day pomodoros are laid out from the preset in order.
 - Day progress: dots by blocks, long breaks are separated by wider gaps.
 - Overlay: a small frameless, always-on-top, translucent window with a shrinking circular timer. When a focus starts, the main window collapses into the overlay automatically and the overlay is placed at the top center of the screen with the top 20% of the circle off-screen. It can be dragged, size, opacity and digits are adjustable on the fly, a double click on the circle or Esc returns the main window, and it returns by itself when the timer stops.
+- Activity tracking on the laptop (Settings → "Активность на ноутбуке", off by default). Every 2 seconds the tracker reads the foreground window, its process and the time since the last input; nothing is injected and no other window receives a message. A vision agent (any OpenAI-compatible chat API, OpenRouter by default) gets a 1024 px JPEG of the visible part of the foreground window plus the activity tree and answers whether the screen shows useful work, which tree node it belongs to, whether the user is reading or watching. Without a key or after an API error, a rule classifier (app names and window titles) takes over, so tracking never stops. Educational videos and articles (YouTube lectures, Medium, Habr, docs) count as useful, news, games, entertainment video, social networks and shopping count as rest.
+- Auto-start (two separate switches): after 1 minute of continuous useful activity a focus starts on the matching plan slot or tree node; after 30 seconds of rest a due break starts. An auto-started focus switches to another activity after 3 minutes on it. A manual stop blocks auto-start for 15 minutes unless the activity changes. When an activity fits no node, the agent proposes one, and after 2 minutes it is created in the task tree under the suggested topic.
+- Rest timer: while the user rests outside a session, a small digits-only counter of the rest time sits at the top center of the screen, never takes focus and steps below remote desktop windows.
+- Inactivity detection: the running focus is paused, backdated to the last input, when the user is idle longer than the limit for what is on screen: 2 minutes for interactive work, 3 for reading, 5 while the screen keeps changing (for example an AI agent writing), 10 for useful video and for remote desktop. These follow common practice of time trackers (Time Doctor 2–3 min, ActivityWatch 3 min, RescueTime and Hubstaff 5 min) and reading speed (about 240 words per minute, so a screen of text takes 2–3 minutes). The focus resumes after 6 seconds of activity. Idle time is logged as "inactive screen" with the pauses it caused.
+- Remote desktop: when Windows App / Remote Desktop (msrdc, mstsc) is in front, the time counts as remote work bound to the "Работа" plan slot. The tracker never captures remote, streaming or control windows (Moonlight, RustDesk, AnyDesk, TeamViewer, Hyper-V), only reads their title. Input that goes into the remote session is still seen by Windows; the periodic keep-alive input the RDP client generates by itself is learned from its period and ignored.
+- Activity report: per-day totals of useful, remote, rest and inactive time, top activities and apps, inactive intervals and the pomodoros they paused; shown on the main screen and available through REST and MCP.
 - Background startup: the window opens at once even when the database is not reachable yet (for example before the SSH tunnel is up) and keeps connecting with a backoff from 2 to 15 seconds.
 - End sound: a built-in chime (go:embed) or a custom file (wav, mp3, ogg), played by the frontend through HTML Audio.
 - Persistence: PostgreSQL 16 (GORM and golang-migrate), outbox to Kafka `pomodoro.events` (CloudEvents 1.0, focus events only). Kafka being down does not affect work: events wait in the outbox.
@@ -29,7 +35,8 @@ pomodoro/
 ├── main.go               Wails entry point, sound asset handler
 ├── app.go                App: frontend bindings, background core startup, overlay
 ├── plan.go               day plan and preset bindings
-├── overlay_windows.go    Win32 placement of the overlay (top center, no activation)
+├── activity.go           activity tracker wiring, rest timer window, remote desktop guard
+├── overlay_windows.go    Win32 placement of the overlay and rest timer (top center, no activation)
 ├── wails.json            Wails CLI config and version info
 ├── docker-compose.yml    PostgreSQL 16 on port 5434
 ├── frontend/             React 18, TypeScript, Vite, Tailwind
@@ -37,7 +44,8 @@ pomodoro/
 │       ├── App.tsx       main screen, main and overlay modes
 │       ├── api.ts        Wails bindings or REST adapter
 │       └── components/   TimerRing, TimerPie, DayProgress, BindingPicker,
-│                         PlanToday, SessionsToday, SettingsView, Overlay
+│                         PlanToday, SessionsToday, SettingsView, Overlay,
+│                         RestTimer, ActivityToday
 ├── mobile/               gomobile package: engine, plan and REST on SQLite
 ├── android/              Kotlin wrapper (WebView and settings)
 ├── cmd/
@@ -48,6 +56,7 @@ pomodoro/
     ├── config/           viper: POMO_* over .env
     ├── engine/           timer state machine, parked sessions
     ├── plan/             day plan: periods, slots, effort split, presets, starting a slot
+    ├── activity/         foreground sampler, vision agent, rule classifier, idle limits, tracker, report
     ├── handler/          Gin REST /api/v1, MCP /mcp, sync endpoints
     ├── relay/            outbox relay to Kafka (sarama)
     ├── syncer/           two-way sync of the phone and the PC
@@ -99,10 +108,16 @@ The frontend is built automatically (`-s` skips it). Development mode: `wails de
 | POMO_TASKS_SOURCE | tasks | `source` value of a binding |
 | POMO_SYNC_URL / POMO_SYNC_TOKEN / POMO_SYNC_INTERVAL_SECONDS | empty / empty / 60 | two-way sync of sessions, settings, presets and schedule |
 | POMO_LOG_LEVEL | info | debug, info, warn, error |
+| POMO_AGENT_URL | https://openrouter.ai/api/v1 | OpenAI-compatible chat API of the activity agent |
+| POMO_AGENT_KEY | `OPENROUTER_API_KEY` | API key; empty means the rule classifier only |
+| POMO_AGENT_MODEL | z-ai/glm-5.3-flash | vision model |
+| POMO_AGENT_MAX_CALLS | 400 | agent calls per day (at most one per 15 s, verdicts cached for 10 min) |
+| POMO_AGENT_SCREENSHOTS | true | send a screenshot of the foreground window; `false` sends only app and title |
+| POMO_ACTIVITY_REMOTE_WORK | Работа | plan slot, tree node or label for remote desktop time |
 
-User settings of the timer (lengths, day blocks, autostarts, sound, overlay, plan layout) live in the `settings` table and are edited in the UI and through MCP. Plan layout: `day_start_minutes` / `day_end_minutes` (360 / 1200 by default), `window_share_percent` (67) and `day_blocks` (rhythm of long breaks).
+User settings of the timer (lengths, day blocks, autostarts, sound, overlay, plan layout, `activity {track, auto_focus, auto_break}`) live in the `settings` table and are edited in the UI and through MCP. Plan layout: `day_start_minutes` / `day_end_minutes` (360 / 1200 by default), `window_share_percent` (67) and `day_blocks` (rhythm of long breaks).
 
-Migrations run at desktop startup. The latest are PostgreSQL `0010_parked_sessions` and SQLite `0005_parked_sessions`: only one running session is allowed instead of one open session, so a paused focus can stay open while another runs, and `plan_slots.session_id` links a slot to its session.
+Migrations run at desktop startup. The latest are PostgreSQL `0011_activity` and SQLite `0006_activity`: `settings.activity` and the `activity_segments` table (kind `useful | rest | idle | remote | unknown`, category, activity, app, title, detector, the session it paused). Segments older than 180 days are pruned.
 
 ## Android
 
@@ -125,6 +140,8 @@ Build: `deploy\build-android.ps1` (frontend → `mobile/webdist` → `gomobile b
 - `POST /api/v1/sessions/{id}/pause`, `POST /api/v1/sessions/{id}/resume` — pause and resume.
 - `PATCH /api/v1/sessions/{id}` — rebind `{label}` or `{task}`.
 - `GET /api/v1/settings`, `PUT /api/v1/settings` — settings.
+- `GET /api/v1/activity/report?date=YYYY-MM-DD` — activity report of a day (today by default): totals, activities, apps, inactive intervals, pomodoros paused by inactivity, segments.
+- `GET /api/v1/activity/status` — what the tracker sees now and the agent state.
 - `POST /api/v1/rpc/start-slot` — `{idx}`: start or resume the pomodoro of a plan slot, parking the running focus; returns the state snapshot. The other `/api/v1/rpc/*` calls serve the frontend in browser and Android mode.
 
 Errors: `{"error":{"code":"...","message":"..."}}` with codes `session_active`, `no_active_session`, `already_paused`, `not_paused`, `not_active`, `not_found`, `invalid_input`, `invalid_json`, `not_focus`, `slot_not_found`, `slot_done`.
@@ -133,7 +150,7 @@ The API is meant for one local user: no authentication and open CORS (`*`), so M
 
 ## MCP (localhost:8082/mcp, streamable HTTP)
 
-Tools: `get_active_session`, `start_focus`, `stop_session`, `get_today_stats`, `get_day_plan`, `set_plan_slot` (task or label of a slot and its own `focus_minutes` / `break_minutes`, -1 returns the plan value), `refresh_day_plan`, `update_plan_settings` (`day_start_minutes`, `day_end_minutes`, `window_share_percent`, `day_blocks`; an empty call returns the current values, the plan rebuilds after a change).
+Tools: `get_active_session`, `start_focus`, `stop_session`, `get_today_stats`, `get_day_plan`, `set_plan_slot` (task or label of a slot and its own `focus_minutes` / `break_minutes`, -1 returns the plan value), `refresh_day_plan`, `update_plan_settings` (`day_start_minutes`, `day_end_minutes`, `window_share_percent`, `day_blocks`; an empty call returns the current values, the plan rebuilds after a change), `get_activity_report` (`date?`; the day report and the current tracker status).
 
 ## Events (Kafka `pomodoro.events`, CloudEvents 1.0)
 
@@ -145,7 +162,8 @@ Focus sessions only: `pomodoro.started`, `pomodoro.completed`, `pomodoro.abandon
 go test ./...
 ```
 
-- `internal/engine` — state machine: pause and resume, day blocks and long breaks, autostarts, interrupted sessions at startup, parked sessions (kept across a restart, switched and resumed, interrupted at the day change), day rollover, rebinding, settings validation, `next_planned_seconds`.
+- `internal/activity` — tracker scenarios with fake sampler, agent and engine control (auto-start after a minute, idle pause backdated to the last input, rest pause and break, remote desktop, switching, manual stop respected, new activity creation), input filter against RDP keep-alive, idle limits, rule classifier, agent protocol and backoff, segments on SQLite and the day report.
+- `internal/engine` — state machine: pause and resume, backdated pause, day blocks and long breaks, autostarts, interrupted sessions at startup, parked sessions (kept across a restart, switched and resumed, interrupted at the day change), day rollover, rebinding, settings validation, `next_planned_seconds`.
 - `internal/plan` — periods of the day, fitting lengths to periods, invariants over a matrix of settings and rebuild moments, window share and even spreading, recount from facts, manual slot edits, "did not fit today", presets, a realistic weekday plan, starting a slot (parking, moving content, linking outside starts).
 - `internal/handler` — httptest: the full REST contract and error codes.
 - `internal/store` — SQLite constraints, including parked sessions next to one running session.

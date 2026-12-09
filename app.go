@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
+	"github.com/PaulRychkov/pomodoro/internal/activity"
 	"github.com/PaulRychkov/pomodoro/internal/config"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/handler"
@@ -36,6 +38,11 @@ const (
 	backendRetryFirst = 2 * time.Second
 	backendRetryMax   = 15 * time.Second
 	overlayHiddenTop  = 0.2
+	modeMain          = "main"
+	modeOverlay       = "overlay"
+	modeRest          = "rest"
+	restWidth         = 116
+	restHeight        = 34
 )
 
 type App struct {
@@ -52,9 +59,17 @@ type App struct {
 	stopInit context.CancelFunc
 	shutdown func()
 	mu       sync.Mutex
-	overlay  bool
+	mode     string
 	mainW    int
 	mainH    int
+
+	sampler       activity.Sampler
+	tracker       *activity.Tracker
+	activity      *activity.Service
+	restPrev      string
+	restPlacement windowPlacement
+	restSince     time.Time
+	yielded       bool
 }
 
 type StatePush struct {
@@ -63,7 +78,7 @@ type StatePush struct {
 }
 
 func NewApp(cfg config.Config, log *zap.Logger) *App {
-	return &App{cfg: cfg, log: log, ready: make(chan struct{})}
+	return &App{cfg: cfg, log: log, ready: make(chan struct{}), mode: modeMain, sampler: activity.NewSampler(uint32(os.Getpid()))}
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -71,6 +86,7 @@ func (a *App) startup(ctx context.Context) {
 	initCtx, cancel := context.WithCancel(context.Background())
 	a.stopInit = cancel
 	go a.connectBackend(initCtx)
+	go a.guardRemote(initCtx)
 }
 
 func (a *App) connectBackend(ctx context.Context) {
@@ -222,7 +238,8 @@ func (a *App) initBackend() error {
 	eng.SetBlocksProvider(a.plan.Blocks)
 	go a.refreshPlan(false)
 
-	h := handler.New(eng, st, a.plan, a.log)
+	a.startActivity(backendCtx, st)
+	h := handler.New(eng, st, a.plan, a.log).WithActivity(a.activity)
 	if db := store.DBOf(st); db != nil {
 		syncSvc := &syncer.Service{DB: db, Log: a.log}
 		h.WithSync(syncSvc, a.cfg.SyncToken)
@@ -375,7 +392,7 @@ func (a *App) SaveSettings(s models.Settings) (models.Settings, error) {
 		a.log.Warn("пересборка плана после смены настроек", zap.Error(err))
 	}
 	a.mu.Lock()
-	overlay := a.overlay
+	overlay := a.mode == modeOverlay
 	a.mu.Unlock()
 	if overlay {
 		runtime.WindowSetSize(a.ctx, saved.Overlay.Size, saved.Overlay.Size)
@@ -402,25 +419,37 @@ func (a *App) EnterOverlay() error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.overlay {
+	switch a.mode {
+	case modeOverlay:
 		return nil
+	case modeRest:
+		a.restPrev = modeOverlay
+		return nil
+	}
+	if a.yielded {
+		setOverlayTopmost(false)
 	}
 	showWithoutActivation()
 	a.mainW, a.mainH = runtime.WindowGetSize(a.ctx)
+	a.layoutOverlayLocked()
+	return nil
+}
+
+func (a *App) layoutOverlayLocked() {
 	s := a.engine.Settings()
+	setNoActivate(false)
 	runtime.WindowSetSize(a.ctx, s.Overlay.Size, s.Overlay.Size)
-	if !placeAtTopCenter(overlayHiddenTop) {
+	if !placeAtTopCenter(overlayHiddenTop, !a.yielded) && !a.yielded {
 		runtime.WindowSetAlwaysOnTop(a.ctx, true)
 	}
-	a.overlay = true
-	runtime.EventsEmit(a.ctx, "pomodoro:mode", "overlay")
-	return nil
+	a.mode = modeOverlay
+	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeOverlay)
 }
 
 func (a *App) ExitOverlay() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.overlay {
+	if a.mode != modeOverlay {
 		return nil
 	}
 	runtime.WindowSetAlwaysOnTop(a.ctx, false)
@@ -428,10 +457,16 @@ func (a *App) ExitOverlay() error {
 		runtime.WindowSetSize(a.ctx, a.mainW, a.mainH)
 	}
 	runtime.WindowCenter(a.ctx)
-	a.overlay = false
-	runtime.EventsEmit(a.ctx, "pomodoro:mode", "main")
+	a.mode = modeMain
+	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeMain)
 	runtime.WindowUnminimise(a.ctx)
 	return nil
+}
+
+func (a *App) GetMode() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.mode
 }
 
 func (a *App) Minimise() {

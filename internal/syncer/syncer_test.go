@@ -1,12 +1,70 @@
 package syncer
 
 import (
+	"context"
 	"encoding/json"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/ncruces/go-sqlite3/gormlite"
+	"go.uber.org/zap"
+	"gorm.io/gorm"
+
+	migrationssqlite "github.com/PaulRychkov/pomodoro/internal/migrate/migrations_sqlite"
 	"github.com/PaulRychkov/pomodoro/internal/models"
+	"github.com/PaulRychkov/pomodoro/internal/sqlitemigrate"
 )
+
+func TestIncomingSettingsKeepLocalActivityTracking(t *testing.T) {
+	db, err := gorm.Open(gormlite.Open("file:"+filepath.Join(t.TempDir(), "s.db")), &gorm.Config{
+		NowFunc: func() time.Time { return time.Now().UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, _ := db.DB()
+	defer sqlDB.Close()
+	if err := sqlitemigrate.Up(sqlDB, migrationssqlite.FS); err != nil {
+		t.Fatal(err)
+	}
+	var local models.Settings
+	if err := db.First(&local).Error; err != nil {
+		t.Fatal(err)
+	}
+	local.Activity = models.ActivityConfig{Track: true, AutoFocus: true}
+	if err := db.Save(&local).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var phone map[string]any
+	raw, _ := json.Marshal(local)
+	_ = json.Unmarshal(raw, &phone)
+	delete(phone, "activity")
+	phone["window_share_percent"] = 50
+	phone["updated_at"] = time.Now().UTC().Add(time.Hour)
+	payload, _ := json.Marshal(map[string]any{"settings": []any{phone}})
+	var in Changes
+	if err := json.Unmarshal(payload, &in); err != nil {
+		t.Fatalf("unmarshal %s: %v", payload, err)
+	}
+
+	svc := &Service{DB: db, Log: zap.NewNop()}
+	res, err := svc.Apply(context.Background(), in, false)
+	if err != nil || res.Upserted != 1 {
+		t.Fatalf("apply: %+v %v", res, err)
+	}
+	var got models.Settings
+	if err := db.First(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.WindowSharePercent != 50 {
+		t.Fatalf("the newer phone settings must apply: %+v", got)
+	}
+	if !got.Activity.Track || !got.Activity.AutoFocus {
+		t.Fatalf("activity tracking is a local setting and must survive sync: %+v", got.Activity)
+	}
+}
 
 func TestSettingsPayloadCarriesUpdatedAt(t *testing.T) {
 	s := models.DefaultSettings()

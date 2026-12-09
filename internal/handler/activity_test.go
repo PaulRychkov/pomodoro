@@ -1,0 +1,41 @@
+package handler
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestActivityEndpointsWithoutTracker(t *testing.T) {
+	env := newEnv(t, nil)
+	w := env.do(t, http.MethodGet, "/api/v1/activity/report", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"inactive_screen_seconds":0`) {
+		t.Fatalf("report: %d %s", w.Code, w.Body.String())
+	}
+	w = env.do(t, http.MethodGet, "/api/v1/rpc/activity-report?date=2026-12-09", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"date":"2026-12-09"`) {
+		t.Fatalf("rpc report: %d %s", w.Code, w.Body.String())
+	}
+	w = env.do(t, http.MethodGet, "/api/v1/activity/report?date=bad", nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("bad date: %d", w.Code)
+	}
+	w = env.do(t, http.MethodGet, "/api/v1/activity/status", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"tracking":false`) {
+		t.Fatalf("status: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestMCPActivityReportTool(t *testing.T) {
+	env := newEnv(t, nil)
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_activity_report","arguments":{"date":"2026-12-09"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	w := httptest.NewRecorder()
+	env.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "inactive_screen") {
+		t.Fatalf("mcp call: %d %s", w.Code, w.Body.String())
+	}
+}

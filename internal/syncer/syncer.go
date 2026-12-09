@@ -138,6 +138,10 @@ func (s *Service) upsertByKey(db *gorm.DB, model any, cond string, key any, inco
 }
 
 func (s *Service) applySettings(db *gorm.DB, in models.Settings, res *ApplyResult) {
+	var local models.Settings
+	if err := db.Model(&models.Settings{}).Select("activity").Where("id = ?", 1).Take(&local).Error; err == nil {
+		in.Activity = local.Activity
+	}
 	s.upsertByKey(db, &models.Settings{}, "id = ?", 1, in.UpdatedAt, &in, res)
 }
 

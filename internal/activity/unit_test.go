@@ -1,0 +1,214 @@
+package activity
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PaulRychkov/pomodoro/internal/models"
+)
+
+func TestInputFilterIgnoresPeriodicSyntheticInput(t *testing.T) {
+	var f InputFilter
+	base := t0
+	f.Observe(base)
+	for i := 1; i <= 6; i++ {
+		f.Observe(base.Add(time.Duration(i) * 61 * time.Second))
+	}
+	if f.Period() < 58*time.Second || f.Period() > 64*time.Second {
+		t.Fatalf("period not detected: %v", f.Period())
+	}
+	eff := f.Observe(base.Add(7 * 61 * time.Second))
+	if !eff.Before(base.Add(5 * 61 * time.Second)) {
+		t.Fatalf("periodic input must not count as activity, effective=%v", eff.Sub(base))
+	}
+	burst := base.Add(7*61*time.Second + 5*time.Second)
+	if got := f.Observe(burst); !got.Equal(burst) {
+		t.Fatalf("burst must count as activity, got %v", got.Sub(base))
+	}
+	typing := burst
+	for i := 0; i < 10; i++ {
+		typing = typing.Add(3 * time.Second)
+		f.Observe(typing)
+	}
+	keepAlive := typing.Add(61 * time.Second)
+	if got := f.Observe(keepAlive); !got.Equal(typing) {
+		t.Fatalf("keep-alive a period after real typing must be ignored without relearning, got %v", got.Sub(typing))
+	}
+	if got := f.Observe(keepAlive.Add(62 * time.Second)); !got.Equal(typing) {
+		t.Fatalf("second keep-alive must be ignored too, got %v", got.Sub(typing))
+	}
+	click := keepAlive.Add(62*time.Second + 25*time.Second)
+	if got := f.Observe(click); !got.Equal(click) {
+		t.Fatalf("an off-period click is real input")
+	}
+}
+
+func TestInputFilterKeepsSporadicInput(t *testing.T) {
+	var f InputFilter
+	f.Observe(t0)
+	for _, s := range []int{40, 95, 170, 200, 290} {
+		at := t0.Add(time.Duration(s) * time.Second)
+		if got := f.Observe(at); !got.Equal(at) {
+			t.Fatalf("sporadic input at %ds ignored", s)
+		}
+	}
+}
+
+func TestThresholds(t *testing.T) {
+	th := DefaultThresholds()
+	cases := []struct {
+		v        Verdict
+		changing bool
+		want     time.Duration
+	}{
+		{Verdict{Kind: models.ActivityUseful}, false, 2 * time.Minute},
+		{Verdict{Kind: models.ActivityUseful, Reading: true}, false, 3 * time.Minute},
+		{Verdict{Kind: models.ActivityUseful}, true, 5 * time.Minute},
+		{Verdict{Kind: models.ActivityUseful, Media: true}, true, 10 * time.Minute},
+		{Verdict{Kind: models.ActivityUseful, Media: true}, false, 2 * time.Minute},
+		{Verdict{Kind: models.ActivityRemote}, false, 10 * time.Minute},
+	}
+	for _, c := range cases {
+		if got := th.For(c.v, c.changing); got != c.want {
+			t.Errorf("%+v changing=%v: got %v want %v", c.v, c.changing, got, c.want)
+		}
+	}
+}
+
+func TestRules(t *testing.T) {
+	nodes := Flatten(liveTree())
+	cases := []struct {
+		app, title string
+		kind       string
+		node       string
+		newAct     string
+	}{
+		{"code", "Продолжение работы - game-development - Visual Studio Code", models.ActivityUseful, "topic-ai", ""},
+		{"windowsterminal", "✳ Claude Code", models.ActivityUseful, "topic-ai", ""},
+		{"chrome", "New session - Claude - Google Chrome", models.ActivityUseful, "topic-ai", ""},
+		{"chrome", "Top 10 funny fails - YouTube - Google Chrome", models.ActivityRest, "", ""},
+		{"chrome", "Go env explained: GOOS, GOARCH tutorial - YouTube - Google Chrome", models.ActivityUseful, "task-goenv", ""},
+		{"msedge", "How I structure Go services | by Someone | Medium - Microsoft Edge", models.ActivityUseful, "", "Чтение статей и документации"},
+		{"chrome", "Главные новости дня — Лента.ру - Google Chrome", models.ActivityRest, "", ""},
+		{"chrome", "Вакансии Go-разработчика — hh.ru - Google Chrome", models.ActivityUseful, "topic-job", ""},
+		{"chrome", "Monkeytype - Google Chrome", models.ActivityUseful, "topic-typing", ""},
+		{"steam", "Steam", models.ActivityRest, "", ""},
+		{"telegram", "Telegram", models.ActivityUnknown, "", ""},
+		{"msrdc", "Desktop (Personal)", models.ActivityRemote, "", ""},
+	}
+	for _, c := range cases {
+		v := Rules{}.Classify(Input{Window: Window{App: c.app, Title: c.title}, Nodes: nodes})
+		if v.Kind != c.kind || v.NodeID != c.node || v.NewActivity != c.newAct {
+			t.Errorf("%s %q: got kind=%s node=%s new=%q", c.app, c.title, v.Kind, v.NodeID, v.NewActivity)
+		}
+	}
+}
+
+func TestRunningAIAgentMeansAIProjects(t *testing.T) {
+	w := Window{App: "code", Title: "Разгон и андервольт ноут… - game-development - Visual Studio Code"}
+	if v := (Rules{}).Classify(Input{Window: w}); v.Category != CategoryProgramming {
+		t.Fatalf("plain editor is programming, got %s", v.Category)
+	}
+	w.AIAgent = "claude"
+	v := Rules{}.Classify(Input{Window: w, Nodes: Flatten(liveTree())})
+	if v.Category != CategoryAI || v.NodeID != "topic-ai" {
+		t.Fatalf("editor with Claude Code running is AI project work, got %s node=%s", v.Category, v.NodeID)
+	}
+}
+
+func TestVerdictResolve(t *testing.T) {
+	nodes := Flatten(liveTree())
+	v := Verdict{NodeID: "topic-work"}
+	v.resolve(nodes)
+	if b := v.Binding(); b == nil || b.Label == nil || *b.Label != "Работа" {
+		t.Fatalf("topic without a general task binds by label: %+v", b)
+	}
+	v = Verdict{NewActivity: "работа с ии и другое"}
+	v.resolve(nodes)
+	if v.NodeID != "topic-ai" || v.Binding().Task.ExternalID != "task-ai" {
+		t.Fatalf("a proposed name equal to an existing node must reuse it: %+v", v)
+	}
+	v = Verdict{NodeID: "missing"}
+	v.resolve(nodes)
+	if v.Binding() != nil || v.NodeID != "" {
+		t.Fatalf("unknown node ids are dropped: %+v", v)
+	}
+}
+
+func TestAgentRequestAndAnswer(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer k" {
+			http.Error(w, "bad", http.StatusBadRequest)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &got)
+		fence := strings.Repeat("`", 3)
+		content := fence + "json\n" + `{"useful":true,"category":"ai_projects","node_id":"topic-ai","new_activity":"","new_parent_id":"","reading":false,"media":false,"summary":"чат с агентом"}` + "\n" + fence
+		resp, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": content}}}})
+		_, _ = w.Write(resp)
+	}))
+	defer srv.Close()
+	a := NewAgent(AgentConfig{URL: srv.URL, Key: "k", Screenshots: true})
+	v, err := a.Classify(context.Background(), Input{
+		Window: Window{App: "code", Title: "Claude Code"},
+		Nodes:  Flatten(liveTree()),
+		Shot:   []byte{1, 2, 3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Kind != models.ActivityUseful || v.NodeID != "topic-ai" || v.Detector != DetectorAgent {
+		t.Fatalf("verdict %+v", v)
+	}
+	raw, _ := json.Marshal(got)
+	if !strings.Contains(string(raw), "data:image/jpeg;base64,AQID") || !strings.Contains(string(raw), "topic-ai | Работа с ИИ и другое") {
+		t.Fatalf("request must carry the screenshot and the tree: %s", raw)
+	}
+	if got["model"] != "z-ai/glm-5.3-flash" {
+		t.Fatalf("model %v", got["model"])
+	}
+}
+
+func TestAgentBacksOffOnRejectedKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":{"message":"User not found.","code":401}}`)
+	}))
+	defer srv.Close()
+	a := NewAgent(AgentConfig{URL: srv.URL, Key: "k"})
+	if _, err := a.Classify(context.Background(), Input{}); err == nil {
+		t.Fatal("expected error")
+	}
+	if a.Ready() {
+		t.Fatal("rejected key must pause the agent")
+	}
+	st := a.Status()
+	if !strings.Contains(st.LastError, "401") || st.PausedTill == "" {
+		t.Fatalf("status %+v", st)
+	}
+}
+
+func TestAgentWithoutKeyIsDisabled(t *testing.T) {
+	a := NewAgent(AgentConfig{})
+	if a.Ready() || a.Status().Enabled {
+		t.Fatal("agent without a key must stay disabled")
+	}
+}
+
+func TestUselessAnswerDropsNodes(t *testing.T) {
+	v, err := parseAnswer(`{"useful":false,"category":"news","node_id":"topic-ai","new_activity":"x"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Kind != models.ActivityRest || v.NodeID != "" || v.NewActivity != "" {
+		t.Fatalf("%+v", v)
+	}
+}

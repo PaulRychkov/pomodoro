@@ -1,0 +1,260 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"go.uber.org/zap"
+
+	"github.com/PaulRychkov/pomodoro/internal/activity"
+	"github.com/PaulRychkov/pomodoro/internal/engine"
+	"github.com/PaulRychkov/pomodoro/internal/models"
+	"github.com/PaulRychkov/pomodoro/internal/plan"
+	"github.com/PaulRychkov/pomodoro/internal/store"
+)
+
+const remoteGuardInterval = 400 * time.Millisecond
+
+func (a *App) startActivity(ctx context.Context, st store.Store) {
+	var segments activity.SegmentStore
+	if db := store.DBOf(st); db != nil {
+		segments = activity.GormStore{DB: db}
+	}
+	agent := activity.NewAgent(activity.AgentConfig{
+		URL:         a.cfg.Agent.URL,
+		Key:         a.cfg.Agent.Key,
+		Model:       a.cfg.Agent.Model,
+		CallLimit:   a.cfg.Agent.CallLimit,
+		Screenshots: a.cfg.Agent.Screenshots,
+	})
+	eng := a.engine
+	a.tracker = activity.NewTracker(activity.DefaultOptions(), activity.Deps{
+		Sampler:  a.sampler,
+		Agent:    agent,
+		Control:  activityControl{app: a},
+		Catalog:  activityCatalog{app: a},
+		Store:    segments,
+		Settings: func() models.ActivityConfig { return eng.Settings().Activity },
+		Log:      a.log.Named("activity"),
+	})
+	a.activity = &activity.Service{Store: segments, Tracker: a.tracker}
+	go a.tracker.Run(ctx)
+}
+
+func (a *App) guardRemote(ctx context.Context) {
+	ticker := time.NewTicker(remoteGuardInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		w, err := a.sampler.Foreground()
+		if err != nil {
+			if err == activity.ErrUnsupported {
+				return
+			}
+			continue
+		}
+		protected := activity.IsRemoteClient(w.App, w.Class) || activity.IsProtected(w.App)
+		a.mu.Lock()
+		if protected != a.yielded {
+			a.yielded = protected
+			if a.mode != modeMain {
+				setOverlayTopmost(!protected)
+			}
+		}
+		a.mu.Unlock()
+	}
+}
+
+func (a *App) showRest(since time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.restSince = since
+	if a.mode == modeRest {
+		runtime.EventsEmit(a.ctx, "activity:rest", since)
+		return
+	}
+	a.restPrev = a.mode
+	if a.mode == modeMain {
+		a.restPlacement = savePlacement()
+		a.mainW, a.mainH = runtime.WindowGetSize(a.ctx)
+	}
+	if a.yielded {
+		setOverlayTopmost(false)
+	}
+	showWithoutActivation()
+	setNoActivate(true)
+	runtime.WindowSetSize(a.ctx, restWidth, restHeight)
+	placeAtTopCenter(0, !a.yielded)
+	a.mode = modeRest
+	runtime.EventsEmit(a.ctx, "activity:rest", since)
+	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeRest)
+}
+
+func (a *App) hideRest() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mode != modeRest {
+		return
+	}
+	setNoActivate(false)
+	st := a.engine.Snapshot()
+	if st.SessionID != nil && (a.restPrev == modeOverlay || st.Phase == engine.PhaseFocus) {
+		a.layoutOverlayLocked()
+		return
+	}
+	if a.mainW > 0 && a.mainH > 0 {
+		runtime.WindowSetSize(a.ctx, a.mainW, a.mainH)
+	}
+	if !restorePlacement(a.restPlacement) {
+		setOverlayTopmost(false)
+	}
+	a.mode = modeMain
+	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeMain)
+}
+
+func (a *App) GetRestSince() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mode != modeRest || a.restSince.IsZero() {
+		return ""
+	}
+	return a.restSince.Format(time.RFC3339)
+}
+
+func (a *App) GetActivityStatus() (activity.Status, error) {
+	if err := a.backend(); err != nil {
+		return activity.Status{}, err
+	}
+	return a.activity.Status(), nil
+}
+
+func (a *App) GetActivityReport(date string) (activity.Report, error) {
+	if err := a.backend(); err != nil {
+		return activity.Report{}, err
+	}
+	return a.activity.Report(a.ctx, date)
+}
+
+type activityControl struct {
+	app *App
+}
+
+func (c activityControl) Snapshot() engine.State {
+	return c.app.engine.Snapshot()
+}
+
+func (c activityControl) StartActivity(ctx context.Context, b engine.Binding) (*uuid.UUID, error) {
+	a := c.app
+	if idx, ok := a.slotFor(ctx, b); ok {
+		err := a.plan.StartSlot(ctx, idx)
+		if err == nil {
+			return a.engine.Snapshot().SessionID, nil
+		}
+		a.log.Warn("автостарт слота плана, запускаю помидор без слота", zap.Int("idx", idx), zap.Error(err))
+	}
+	return a.engine.SwitchFocus(ctx, nil, b.Task, b.Label, 0)
+}
+
+func (c activityControl) PauseAt(ctx context.Context, id uuid.UUID, at time.Time) error {
+	_, err := c.app.engine.PauseAt(ctx, id, at)
+	return err
+}
+
+func (c activityControl) Resume(ctx context.Context, id uuid.UUID) error {
+	_, err := c.app.engine.ResumeSession(ctx, id)
+	return err
+}
+
+func (c activityControl) StartBreak(ctx context.Context) error {
+	_, err := c.app.engine.StartBreak(ctx)
+	return err
+}
+
+func (c activityControl) ShowRest(since time.Time) {
+	c.app.showRest(since)
+}
+
+func (c activityControl) HideRest() {
+	c.app.hideRest()
+}
+
+func (c activityControl) Publish(st activity.Status) {
+	runtime.EventsEmit(c.app.ctx, "activity:status", st)
+}
+
+func (a *App) slotFor(ctx context.Context, b engine.Binding) (int, bool) {
+	slots, err := a.plan.Day(ctx, false)
+	if err != nil {
+		return 0, false
+	}
+	completed := a.engine.Snapshot().CompletedToday
+	for _, s := range slots {
+		if s.Idx < completed || s.Done || s.Overflow {
+			continue
+		}
+		if b.Task != nil && s.Task != nil && s.Task.ExternalID == b.Task.ExternalID {
+			return s.Idx, true
+		}
+		if b.Label != nil && s.Task == nil && s.Label != nil && strings.EqualFold(*s.Label, *b.Label) {
+			return s.Idx, true
+		}
+	}
+	return 0, false
+}
+
+type activityCatalog struct {
+	app *App
+}
+
+func (c activityCatalog) Tree(ctx context.Context) ([]activity.Tree, error) {
+	nodes, err := c.app.plan.PickerTree(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var convert func(in []plan.PickerNode) []activity.Tree
+	convert = func(in []plan.PickerNode) []activity.Tree {
+		out := make([]activity.Tree, 0, len(in))
+		for _, n := range in {
+			out = append(out, activity.Tree{
+				Kind: n.Kind, ID: n.ID, Name: n.Name, Source: n.Source, BindTaskID: n.BindTaskID,
+				Children: convert(n.Children),
+			})
+		}
+		return out
+	}
+	return convert(nodes), nil
+}
+
+func (c activityCatalog) CreateActivity(ctx context.Context, name, parentID string) error {
+	_, err := c.app.tasks.CreateTopic(ctx, name, parentID)
+	return err
+}
+
+func (c activityCatalog) RemoteBinding(ctx context.Context) (engine.Binding, string) {
+	a := c.app
+	name := a.cfg.RemoteWork
+	if slots, err := a.plan.Day(ctx, false); err == nil {
+		for _, s := range slots {
+			if s.Task != nil && strings.EqualFold(strings.TrimSpace(s.Task.TitleSnapshot), name) {
+				task := *s.Task
+				return engine.Binding{Task: &task}, name
+			}
+		}
+	}
+	if tree, err := c.Tree(ctx); err == nil {
+		for _, n := range activity.Flatten(tree) {
+			if strings.EqualFold(strings.TrimSpace(n.Name), name) {
+				return n.Binding(), n.Name
+			}
+		}
+	}
+	label := name
+	return engine.Binding{Label: &label}, name
+}

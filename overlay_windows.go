@@ -13,10 +13,14 @@ import (
 const (
 	wailsWindowClass        = "wailsWindow"
 	swShowNoActivate        = 4
+	swShowMinNoActive       = 7
 	monitorDefaultToNearest = 2
 	swpNoSize               = 0x0001
+	swpNoMove               = 0x0002
 	swpNoActivate           = 0x0010
 	swpShowWindow           = 0x0040
+	gwlExStyle              = -20
+	wsExNoActivate          = 0x08000000
 )
 
 var (
@@ -30,8 +34,13 @@ var (
 	procMonitorFromWindow        = user32.NewProc("MonitorFromWindow")
 	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
 	procSetWindowPos             = user32.NewProc("SetWindowPos")
+	procGetWindowLongPtrW        = user32.NewProc("GetWindowLongPtrW")
+	procSetWindowLongPtrW        = user32.NewProc("SetWindowLongPtrW")
+	procGetForegroundWindow      = user32.NewProc("GetForegroundWindow")
 
-	hwndTopmost = ^uintptr(0)
+	hwndTopmost   = ^uintptr(0)
+	hwndNoTopmost = ^uintptr(1)
+	hwndBottom    = uintptr(1)
 
 	ownWindowOnce sync.Once
 	ownWindowHwnd uintptr
@@ -80,7 +89,14 @@ func showWithoutActivation() {
 	}
 }
 
-func placeAtTopCenter(hiddenFraction float64) bool {
+func zOrderFor(topmost bool) uintptr {
+	if topmost {
+		return hwndTopmost
+	}
+	return hwndBottom
+}
+
+func placeAtTopCenter(hiddenFraction float64, topmost bool) bool {
 	hwnd := ownWindow()
 	if hwnd == 0 {
 		return false
@@ -99,6 +115,71 @@ func placeAtTopCenter(hiddenFraction float64) bool {
 	screen := info.RcMonitor
 	x := int(screen.Left + (screen.Right-screen.Left-width)/2)
 	y := int(screen.Top) - int(math.Round(float64(height)*hiddenFraction))
-	ok, _, _ := procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), uintptr(y), 0, 0, swpNoSize|swpNoActivate|swpShowWindow)
+	ok, _, _ := procSetWindowPos.Call(hwnd, zOrderFor(topmost), uintptr(x), uintptr(y), 0, 0, swpNoSize|swpNoActivate|swpShowWindow)
 	return ok != 0
+}
+
+func setOverlayTopmost(topmost bool) {
+	hwnd := ownWindow()
+	if hwnd == 0 {
+		return
+	}
+	_, _, _ = procSetWindowPos.Call(hwnd, zOrderFor(topmost), 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+}
+
+type windowPlacement struct {
+	rect      winRect
+	minimised bool
+	valid     bool
+}
+
+func savePlacement() windowPlacement {
+	hwnd := ownWindow()
+	if hwnd == 0 {
+		return windowPlacement{}
+	}
+	var r winRect
+	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+		return windowPlacement{}
+	}
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	return windowPlacement{rect: r, minimised: iconic != 0, valid: true}
+}
+
+func restorePlacement(p windowPlacement) bool {
+	hwnd := ownWindow()
+	if hwnd == 0 || !p.valid {
+		return false
+	}
+	after := hwndNoTopmost
+	if fg, _, _ := procGetForegroundWindow.Call(); fg != 0 && fg != hwnd {
+		after = fg
+	}
+	r := p.rect
+	ok, _, _ := procSetWindowPos.Call(hwnd, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	if ok != 0 {
+		ok, _, _ = procSetWindowPos.Call(hwnd, after, uintptr(int(r.Left)), uintptr(int(r.Top)),
+			uintptr(int(r.Right-r.Left)), uintptr(int(r.Bottom-r.Top)), swpNoActivate)
+	}
+	if p.minimised {
+		_, _, _ = procShowWindow.Call(hwnd, swShowMinNoActive)
+	}
+	return ok != 0
+}
+
+func setNoActivate(on bool) {
+	hwnd := ownWindow()
+	if hwnd == 0 {
+		return
+	}
+	index := int32(gwlExStyle)
+	idx := uintptr(index)
+	style, _, _ := procGetWindowLongPtrW.Call(hwnd, idx)
+	next := style &^ wsExNoActivate
+	if on {
+		next = style | wsExNoActivate
+	}
+	if next != style {
+		_, _, _ = procSetWindowLongPtrW.Call(hwnd, idx, next)
+	}
 }

@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
+	"github.com/PaulRychkov/pomodoro/internal/activity"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/handler"
 	migrationssqlite "github.com/PaulRychkov/pomodoro/internal/migrate/migrations_sqlite"
@@ -32,6 +33,7 @@ type stack struct {
 	handler http.Handler
 	cancel  context.CancelFunc
 	db      *sql.DB
+	gdb     *gorm.DB
 	dir     string
 }
 
@@ -133,8 +135,9 @@ func buildStack(dir string, cfg stackConfig) (*stack, error) {
 	})
 	go refreshPlan()
 
-	h := handler.New(eng, st, planSvc, cfg.log).WithStatic(cfg.web)
-	return &stack{engine: eng, handler: h.Router(), cancel: cancel, db: sqlDB, dir: dir}, nil
+	h := handler.New(eng, st, planSvc, cfg.log).WithStatic(cfg.web).
+		WithActivity(&activity.Service{Store: activity.GormStore{DB: db}, Now: cfg.clock.Now})
+	return &stack{engine: eng, handler: h.Router(), cancel: cancel, db: sqlDB, gdb: db, dir: dir}, nil
 }
 
 func (s *stack) close() {

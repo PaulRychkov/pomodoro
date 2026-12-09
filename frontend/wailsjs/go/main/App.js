@@ -22,8 +22,20 @@ export function ExitOverlay() {
   return window['go']['main']['App']['ExitOverlay']();
 }
 
+export function GetActivityReport(arg1) {
+  return window['go']['main']['App']['GetActivityReport'](arg1);
+}
+
+export function GetActivityStatus() {
+  return window['go']['main']['App']['GetActivityStatus']();
+}
+
 export function GetDayPlan() {
   return window['go']['main']['App']['GetDayPlan']();
+}
+
+export function GetMode() {
+  return window['go']['main']['App']['GetMode']();
 }
 
 export function GetPickerTree() {
@@ -32,6 +44,10 @@ export function GetPickerTree() {
 
 export function GetPresetSchedule() {
   return window['go']['main']['App']['GetPresetSchedule']();
+}
+
+export function GetRestSince() {
+  return window['go']['main']['App']['GetRestSince']();
 }
 
 export function GetSettings() {

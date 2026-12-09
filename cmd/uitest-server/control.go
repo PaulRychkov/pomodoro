@@ -7,6 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/PaulRychkov/pomodoro/internal/models"
 )
 
 type resetRequest struct {
@@ -103,6 +107,28 @@ func (s *server) registerControl(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, out)
 	})
 
+	mux.HandleFunc("POST /__test/activity-segments", func(w http.ResponseWriter, r *http.Request) {
+		var segs []models.ActivitySegment
+		if !decodeBody(w, r, &segs) {
+			return
+		}
+		s.mu.RLock()
+		gdb := s.cur.gdb
+		s.mu.RUnlock()
+		for i := range segs {
+			if segs[i].ID == uuid.Nil {
+				segs[i].ID = uuid.New()
+			}
+			if segs[i].Source == "" {
+				segs[i].Source = "laptop"
+			}
+			if err := gdb.Create(&segs[i]).Error; err != nil {
+				writeControlError(w, err)
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]int{"saved": len(segs)})
+	})
 	mux.HandleFunc("GET /__test/clock", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, s.clockView())
 	})

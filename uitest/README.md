@@ -54,6 +54,7 @@ Limitation: `rpc/sessions-today` and `GET /sessions` take day bounds from `time.
 - `GET /__test/tasks-log` — planner calls `[{at, kind: progress|complete, occurrence_id, task_id, date, minutes}]`.
 - `DELETE /__test/tasks-log` — clear the log.
 - `GET` and `PUT /__test/tasks` — read or replace the fixture (the log and completed occurrences are kept).
+- `POST /__test/activity-segments` — insert activity segments (JSON array of `models.ActivitySegment`; `id` and `source` are filled in when missing). The tracker itself does not run in the test server, so the activity report is fed through this endpoint.
 
 `reset` recreates everything: a new temporary database (the same migrations as `mobile.go`), new engine, plan and handler. The active handler is swapped atomically and the old stack is shut down. Without `tasks` the fixture is a realistic weekday.
 
@@ -84,3 +85,4 @@ In browser mode there are no push events: the UI learns about state changes by p
 - `tests/switch.spec.ts` — starting another pomodoro from the plan: the running one is parked with its elapsed time, the chosen one runs, never-started slots show no time, a parked pomodoro resumes from its slot and from the main button.
 - `tests/settings.spec.ts` — day bounds and their validation, window share 0 and 100, lengths and blocks, autostart, weekday presets, end sound.
 - `tests/sessions.spec.ts` — today's sessions: rebinding to a label and to a task, partial credit, an abandoned pomodoro.
+- `tests/activity.spec.ts` — activity tracking settings (turning tracking off clears both auto-starts), the day report card with useful, remote, rest and inactive time and the pomodoro paused by inactivity, no card without tracking or data.

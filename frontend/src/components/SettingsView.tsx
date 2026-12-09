@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Music, Play, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { api, isDesktop, playChime } from "../api";
 import { fmtClock, parseClock } from "../time";
-import type { Preset, ScheduleEntry, Settings } from "../types";
+import type { ActivityConfig, Preset, ScheduleEntry, Settings } from "../types";
 
 const DEFAULT_DAY_START = 360;
 const DEFAULT_DAY_END = 1200;
@@ -239,12 +239,23 @@ function TimeInput({
   );
 }
 
+function activityOf(s: Settings): ActivityConfig {
+  return s.activity ?? { track: false, auto_focus: false, auto_break: false };
+}
+
 export default function SettingsView({ settings, onSaved }: SettingsViewProps) {
   const [form, setForm] = useState<Settings>(settings);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => setForm(settings), [settings]);
+  const knownSettings = useRef(JSON.stringify(settings));
+  useEffect(() => {
+    const key = JSON.stringify(settings);
+    if (key !== knownSettings.current) {
+      knownSettings.current = key;
+      setForm(settings);
+    }
+  }, [settings]);
 
   const patch = (p: Partial<Settings>) => setForm((f) => ({ ...f, ...p }));
 
@@ -286,6 +297,32 @@ export default function SettingsView({ settings, onSaved }: SettingsViewProps) {
           <Toggle testid="set-autostart-break" label="Автостарт перерыва" checked={form.auto_start_break} onChange={(v) => patch({ auto_start_break: v })} />
           <Toggle testid="set-autostart-focus" label="Автостарт фокуса" checked={form.auto_start_focus} onChange={(v) => patch({ auto_start_focus: v })} />
         </div>
+      </section>
+
+      <section data-testid="activity-section" className="rounded-2xl bg-surface p-4 shadow-sm sm:p-5">
+        <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-muted">Активность на ноутбуке</h2>
+        <p className="mb-2 text-xs text-muted">
+          Агент смотрит активное окно и экран, понимает, чем вы заняты, и ведёт статистику. Удалённый рабочий стол считается
+          работой и не снимается. Без действий мышью и клавиатурой помидор встаёт на паузу.
+        </p>
+        <Toggle
+          testid="set-activity-track"
+          label="Следить за активностью"
+          checked={Boolean(form.activity?.track)}
+          onChange={(v) => patch({ activity: v ? { ...activityOf(form), track: true } : { track: false, auto_focus: false, auto_break: false } })}
+        />
+        <Toggle
+          testid="set-activity-autofocus"
+          label="Автостарт помидоров по активности"
+          checked={Boolean(form.activity?.auto_focus)}
+          onChange={(v) => patch({ activity: { ...activityOf(form), auto_focus: v, track: v || Boolean(form.activity?.track) } })}
+        />
+        <Toggle
+          testid="set-activity-autobreak"
+          label="Автостарт перерывов по активности"
+          checked={Boolean(form.activity?.auto_break)}
+          onChange={(v) => patch({ activity: { ...activityOf(form), auto_break: v, track: v || Boolean(form.activity?.track) } })}
+        />
       </section>
 
       <section className="rounded-2xl bg-surface p-4 shadow-sm sm:p-5">

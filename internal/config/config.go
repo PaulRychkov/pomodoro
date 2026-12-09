@@ -21,6 +21,16 @@ type Config struct {
 	SyncToken    string
 	SyncURL      string
 	SyncInterval time.Duration
+	Agent        Agent
+	RemoteWork   string
+}
+
+type Agent struct {
+	URL         string
+	Key         string
+	Model       string
+	CallLimit   int
+	Screenshots bool
 }
 
 type Database struct {
@@ -89,6 +99,12 @@ func Load() (Config, error) {
 	v.SetDefault("tasks_url", "http://localhost:8081")
 	v.SetDefault("tasks_source", "tasks")
 	v.SetDefault("log_level", "info")
+	v.SetDefault("agent_url", "https://openrouter.ai/api/v1")
+	v.SetDefault("agent_key", os.Getenv("OPENROUTER_API_KEY"))
+	v.SetDefault("agent_model", "z-ai/glm-5.3-flash")
+	v.SetDefault("agent_max_calls", 400)
+	v.SetDefault("agent_screenshots", true)
+	v.SetDefault("activity_remote_work", "Работа")
 
 	cfg := Config{
 		HTTPPort: v.GetInt("http_port"),
@@ -112,6 +128,14 @@ func Load() (Config, error) {
 		TasksBaseURL: strings.TrimRight(v.GetString("tasks_url"), "/"),
 		TasksSource:  v.GetString("tasks_source"),
 		LogLevel:     v.GetString("log_level"),
+		Agent: Agent{
+			URL:         strings.TrimRight(v.GetString("agent_url"), "/"),
+			Key:         strings.TrimSpace(v.GetString("agent_key")),
+			Model:       v.GetString("agent_model"),
+			CallLimit:   v.GetInt("agent_max_calls"),
+			Screenshots: v.GetBool("agent_screenshots"),
+		},
+		RemoteWork: v.GetString("activity_remote_work"),
 	}
 	if cfg.HTTPPort < 1 || cfg.HTTPPort > 65535 {
 		return Config{}, fmt.Errorf("validate config: invalid http port %d", cfg.HTTPPort)

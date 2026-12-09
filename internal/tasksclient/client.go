@@ -92,6 +92,39 @@ func (c *Client) Topics(ctx context.Context) ([]Topic, error) {
 	return out, nil
 }
 
+func (c *Client) CreateTopic(ctx context.Context, name, parentID string) (Topic, error) {
+	payload := map[string]any{"name": name}
+	if parentID != "" {
+		payload["parent_id"] = parentID
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return Topic{}, fmt.Errorf("encode topic: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v1/topics", strings.NewReader(string(body)))
+	if err != nil {
+		return Topic{}, fmt.Errorf("build topic request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return Topic{}, fmt.Errorf("create topic: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return Topic{}, fmt.Errorf("read topic response: %w", err)
+	}
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		return Topic{}, fmt.Errorf("create topic: unexpected status %d", resp.StatusCode)
+	}
+	var out Topic
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return Topic{}, fmt.Errorf("decode topic response: %w", err)
+	}
+	return out, nil
+}
+
 type rawOccurrence struct {
 	ID     string   `json:"id"`
 	TaskID string   `json:"task_id"`

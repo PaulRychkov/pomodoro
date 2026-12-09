@@ -1,3 +1,228 @@
+export namespace activity {
+	
+	export class ActivityTotal {
+	    activity: string;
+	    kind: string;
+	    category: string;
+	    seconds: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ActivityTotal(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.activity = source["activity"];
+	        this.kind = source["kind"];
+	        this.category = source["category"];
+	        this.seconds = source["seconds"];
+	    }
+	}
+	export class AgentStatus {
+	    enabled: boolean;
+	    model: string;
+	    calls_today: number;
+	    call_limit: number;
+	    last_error: string;
+	    paused_till?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AgentStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.model = source["model"];
+	        this.calls_today = source["calls_today"];
+	        this.call_limit = source["call_limit"];
+	        this.last_error = source["last_error"];
+	        this.paused_till = source["paused_till"];
+	    }
+	}
+	export class AppTotal {
+	    app: string;
+	    kind: string;
+	    seconds: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AppTotal(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.app = source["app"];
+	        this.kind = source["kind"];
+	        this.seconds = source["seconds"];
+	    }
+	}
+	export class InactiveInterval {
+	    // Go type: time
+	    from: any;
+	    // Go type: time
+	    to: any;
+	    seconds: number;
+	    activity: string;
+	    app: string;
+	    session_id?: number[];
+	    paused_session: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new InactiveInterval(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.from = this.convertValues(source["from"], null);
+	        this.to = this.convertValues(source["to"], null);
+	        this.seconds = source["seconds"];
+	        this.activity = source["activity"];
+	        this.app = source["app"];
+	        this.session_id = source["session_id"];
+	        this.paused_session = source["paused_session"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class KindTotals {
+	    useful_seconds: number;
+	    remote_seconds: number;
+	    rest_seconds: number;
+	    inactive_screen_seconds: number;
+	    unknown_seconds: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new KindTotals(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.useful_seconds = source["useful_seconds"];
+	        this.remote_seconds = source["remote_seconds"];
+	        this.rest_seconds = source["rest_seconds"];
+	        this.inactive_screen_seconds = source["inactive_screen_seconds"];
+	        this.unknown_seconds = source["unknown_seconds"];
+	    }
+	}
+	export class Report {
+	    date: string;
+	    totals: KindTotals;
+	    activities: ActivityTotal[];
+	    apps: AppTotal[];
+	    inactive_screen: InactiveInterval[];
+	    pomodoros_paused_by_inactivity: number;
+	    pomodoros_paused_by_rest: number;
+	    segments: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Report(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.date = source["date"];
+	        this.totals = this.convertValues(source["totals"], KindTotals);
+	        this.activities = this.convertValues(source["activities"], ActivityTotal);
+	        this.apps = this.convertValues(source["apps"], AppTotal);
+	        this.inactive_screen = this.convertValues(source["inactive_screen"], InactiveInterval);
+	        this.pomodoros_paused_by_inactivity = source["pomodoros_paused_by_inactivity"];
+	        this.pomodoros_paused_by_rest = source["pomodoros_paused_by_rest"];
+	        this.segments = source["segments"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Status {
+	    tracking: boolean;
+	    kind: string;
+	    activity: string;
+	    category: string;
+	    app: string;
+	    title: string;
+	    summary: string;
+	    detector: string;
+	    // Go type: time
+	    since?: any;
+	    // Go type: time
+	    rest_since?: any;
+	    idle_seconds: number;
+	    idle_limit_seconds: number;
+	    agent: AgentStatus;
+	
+	    static createFrom(source: any = {}) {
+	        return new Status(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.tracking = source["tracking"];
+	        this.kind = source["kind"];
+	        this.activity = source["activity"];
+	        this.category = source["category"];
+	        this.app = source["app"];
+	        this.title = source["title"];
+	        this.summary = source["summary"];
+	        this.detector = source["detector"];
+	        this.since = this.convertValues(source["since"], null);
+	        this.rest_since = this.convertValues(source["rest_since"], null);
+	        this.idle_seconds = source["idle_seconds"];
+	        this.idle_limit_seconds = source["idle_limit_seconds"];
+	        this.agent = this.convertValues(source["agent"], AgentStatus);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
 export namespace engine {
 	
 	export class Binding {
@@ -154,6 +379,22 @@ export namespace main {
 
 export namespace models {
 	
+	export class ActivityConfig {
+	    track: boolean;
+	    auto_focus: boolean;
+	    auto_break: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ActivityConfig(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.track = source["track"];
+	        this.auto_focus = source["auto_focus"];
+	        this.auto_break = source["auto_break"];
+	    }
+	}
 	export class OverlayConfig {
 	    size: number;
 	    digits_size: number;
@@ -316,6 +557,7 @@ export namespace models {
 	    sound_enabled: boolean;
 	    sound_file?: string;
 	    overlay: OverlayConfig;
+	    activity: ActivityConfig;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -335,6 +577,7 @@ export namespace models {
 	        this.sound_enabled = source["sound_enabled"];
 	        this.sound_file = source["sound_file"];
 	        this.overlay = this.convertValues(source["overlay"], OverlayConfig);
+	        this.activity = this.convertValues(source["activity"], ActivityConfig);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
