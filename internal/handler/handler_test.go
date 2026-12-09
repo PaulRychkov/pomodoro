@@ -45,6 +45,7 @@ func newEnv(t *testing.T, mutate func(*models.Settings)) *env {
 		Tasks:     tasksclient.New("http://127.0.0.1:1", "tasks"),
 		Settings:  e.Settings,
 		Completed: func() int { return e.Snapshot().CompletedToday },
+		Focus:     e,
 	}
 	h := New(e, mem, pl, zap.NewNop())
 	return &env{router: h.Router(), engine: e, mem: mem}

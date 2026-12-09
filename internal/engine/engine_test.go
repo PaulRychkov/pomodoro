@@ -37,12 +37,13 @@ func (c *fakeClock) Advance(d time.Duration) {
 func newTestEngine(t *testing.T, mutate func(*models.Settings)) (*Engine, *memstore.Mem, *fakeClock) {
 	t.Helper()
 	mem := memstore.New()
+	s, _ := mem.Settings().Get(context.Background())
+	s.AutoStartBreak = false
 	if mutate != nil {
-		s, _ := mem.Settings().Get(context.Background())
 		mutate(&s)
-		if err := mem.Settings().Save(context.Background(), &s); err != nil {
-			t.Fatalf("save settings: %v", err)
-		}
+	}
+	if err := mem.Settings().Save(context.Background(), &s); err != nil {
+		t.Fatalf("save settings: %v", err)
 	}
 	clock := newFakeClock()
 	e := New(mem, clock)
@@ -191,6 +192,30 @@ func TestTickCompletesFocusExactlyAtDeadlineWithPauses(t *testing.T) {
 	types := mem.OutboxTypes()
 	if len(types) != 2 || types[1] != "pomodoro.completed" {
 		t.Fatalf("outbox = %v, want started+completed", types)
+	}
+}
+
+func TestPartialFinishStartsTheBreak(t *testing.T) {
+	e, _, clock := newTestEngine(t, func(s *models.Settings) { s.AutoStartBreak = true })
+	ctx := context.Background()
+	if _, err := e.StartFocus(ctx, Binding{Label: strPtr("Английский")}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(750 * time.Second)
+	st, err := e.Stop(ctx, models.OutcomeCompleted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Phase != PhaseShortBreak || st.CompletedToday != 1 || st.CreditToday != 0.5 {
+		t.Fatalf("finishing early with credit must start the break: %+v", st)
+	}
+	e2, _, clock2 := newTestEngine(t, func(s *models.Settings) { s.AutoStartBreak = true })
+	if _, err := e2.StartFocus(ctx, Binding{}); err != nil {
+		t.Fatal(err)
+	}
+	clock2.Advance(30 * time.Second)
+	if st, _ := e2.Stop(ctx, models.OutcomeCompleted); st.Phase != PhaseIdle || st.CompletedToday != 0 {
+		t.Fatalf("a finish that earns nothing starts no break: %+v", st)
 	}
 }
 

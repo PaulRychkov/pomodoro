@@ -43,13 +43,15 @@ type Window struct {
 }
 
 type Sample struct {
-	At        time.Time
-	LastInput time.Time
-	Window    Window
-	Remote    bool
-	Protected bool
-	Own       bool
-	Locked    bool
+	At            time.Time
+	LastInput     time.Time
+	Window        Window
+	SecureDesktop bool
+	Remote        bool
+	Protected     bool
+	Own           bool
+	Locked        bool
+	NoWindow      bool
 }
 
 type Node struct {

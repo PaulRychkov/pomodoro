@@ -18,8 +18,8 @@ type Sampler interface {
 }
 
 const (
-	thumbWidth  = 64
-	thumbHeight = 36
+	thumbWidth  = 128
+	thumbHeight = 72
 	shotWidth   = 1024
 )
 
@@ -28,7 +28,8 @@ func classify(s *Sample, ownPID uint32) {
 	s.Own = w.PID == ownPID || IsOwnApp(w.App)
 	s.Remote = IsRemoteClient(w.App, w.Class)
 	s.Protected = s.Remote || IsProtected(w.App)
-	s.Locked = w.Handle == 0 || w.App == "lockapp" || w.App == "logonui"
+	s.Locked = s.SecureDesktop || w.App == "lockapp" || w.App == "logonui"
+	s.NoWindow = w.Handle == 0 && !s.Locked
 }
 
 func grayscale(bgra []byte) []byte {

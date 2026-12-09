@@ -52,22 +52,28 @@ func TestAutoFocusStartsOnUsefulActivityAndPausesOnIdle(t *testing.T) {
 	}
 }
 
-func TestScreenChangesExtendIdleThreshold(t *testing.T) {
-	h := newHarness(nil)
-	h.cfg.AutoFocus = false
-	h.window("windowsterminal", "Claude Code")
-	h.run(4*time.Second, true)
-	frame := 0
-	for i := 0; i < 120; i++ {
-		frame++
+func changingScreen(h *harness, ticks int, typing bool) {
+	for i := 0; i < ticks; i++ {
+		frame := h.now.Unix()
 		thumb := make([]byte, thumbWidth*thumbHeight)
 		for j := range thumb {
-			thumb[j] = byte((j + frame*37) % 251)
+			thumb[j] = byte((int64(j) + frame*37) % 251)
 		}
 		h.sampler.thumb = thumb
 		h.now = h.now.Add(2 * time.Second)
+		if typing {
+			h.typing()
+		}
 		h.tracker.Tick(context.Background())
 	}
+}
+
+func TestScreenChangesExtendIdleThreshold(t *testing.T) {
+	h := newHarness(nil)
+	h.cfg.AutoFocus = false
+	h.window("chrome", "context package - pkg.go.dev - Google Chrome")
+	h.run(4*time.Second, true)
+	changingScreen(h, 120, false)
 	if h.control.published.Kind == models.ActivityIdle {
 		t.Fatalf("a changing screen must count as watching for up to five minutes, status %+v", h.control.published)
 	}
@@ -77,6 +83,62 @@ func TestScreenChangesExtendIdleThreshold(t *testing.T) {
 	h.run(64*time.Second, false)
 	if h.control.published.Kind != models.ActivityIdle {
 		t.Fatalf("expected idle once the screen stops changing, got %+v", h.control.published)
+	}
+}
+
+func TestFollowingTheAgentAtWorkIsActivity(t *testing.T) {
+	h := newHarness(nil)
+	h.window("code", "Помидор и оверлей таймера - Projects - Visual Studio Code")
+	h.sampler.sample.Window.AIAgent = "claude"
+	h.run(62*time.Second, true)
+	if _, ok := h.control.find("start"); !ok {
+		t.Fatalf("expected the AI pomodoro, got %v", h.control.names())
+	}
+	changingScreen(h, 450, false)
+	if _, ok := h.control.find("pause"); ok || h.control.published.Kind != models.ActivityUseful {
+		t.Fatalf("watching the agent work for fifteen minutes is activity, got %v status %+v", h.control.names(), h.control.published)
+	}
+	lastChange := h.now
+	h.run(4*time.Minute, false)
+	if _, ok := h.control.find("pause"); ok {
+		t.Fatalf("reading the agent answer right after it stops is activity, got %v", h.control.names())
+	}
+	h.run(90*time.Second, false)
+	pause, ok := h.control.find("pause")
+	if !ok || pause.at.Sub(lastChange) > 6*time.Second || pause.at.Before(lastChange.Add(-6*time.Second)) {
+		t.Fatalf("pause is backdated to the last change on screen %v, got %+v (%v)", lastChange, pause, h.control.names())
+	}
+}
+
+func TestAgentWorkingAloneStartsNothing(t *testing.T) {
+	h := newHarness(nil)
+	h.window("code", "Помидор и оверлей таймера - Projects - Visual Studio Code")
+	h.sampler.sample.Window.AIAgent = "claude"
+	h.sampler.sample.LastInput = h.now.Add(-10 * time.Minute)
+	changingScreen(h, 60, false)
+	if len(h.control.calls) != 0 {
+		t.Fatalf("an agent working on its own while nobody touches the laptop must not start a pomodoro, got %v", h.control.names())
+	}
+	h.run(4*time.Second, true)
+	if _, ok := h.control.find("start"); !ok {
+		t.Fatalf("the first input in front of the working agent starts the pomodoro, got %v", h.control.names())
+	}
+}
+
+func TestFollowingTheAgentHasACap(t *testing.T) {
+	h := newHarness(nil)
+	h.window("code", "Помидор и оверлей таймера - Projects - Visual Studio Code")
+	h.sampler.sample.Window.AIAgent = "claude"
+	h.run(62*time.Second, true)
+	lastInput := h.now
+	changingScreen(h, 930, false)
+	pause, ok := h.control.find("pause")
+	if !ok {
+		t.Fatalf("thirty minutes without input pauses even while the screen changes, got %v", h.control.names())
+	}
+	want := lastInput.Add(DefaultThresholds().AgentCap - DefaultThresholds().Watching)
+	if !pause.at.Equal(want) {
+		t.Fatalf("pause at %v, want %v", pause.at, want)
 	}
 }
 
@@ -319,6 +381,7 @@ func TestTitleCountersAndSpinnersAreTheSameWindow(t *testing.T) {
 		{"(3) Telegram Web - Google Chrome", "(12) Telegram Web - Google Chrome"},
 		{"✳ Claude Code", "⠋ Claude Code"},
 		{"● app.go - pomodoro - Visual Studio Code", "app.go - pomodoro - Visual Studio Code"},
+		{"Входящие (3 172) - Gmail - Google Chrome", "Входящие (3 171) - Gmail - Google Chrome"},
 	}
 	for _, c := range cases {
 		a, b := cacheKey(Window{App: "x", Title: c[0]}), cacheKey(Window{App: "x", Title: c[1]})
@@ -328,6 +391,138 @@ func TestTitleCountersAndSpinnersAreTheSameWindow(t *testing.T) {
 	}
 	if cacheKey(Window{App: "x", Title: "2026 plan"}) != "x\x002026 plan" {
 		t.Error("leading digits of a real title must stay")
+	}
+}
+
+func TestMomentWithoutForegroundWindowIsNotIdle(t *testing.T) {
+	h := newHarness(nil)
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.run(62*time.Second, true)
+	if _, ok := h.control.find("start"); !ok {
+		t.Fatalf("expected auto start, got %v", h.control.names())
+	}
+	h.sampler.sample.Window = Window{}
+	h.run(2*time.Second, true)
+	if h.control.published.Kind != models.ActivityUseful {
+		t.Fatalf("a moment without a foreground window keeps the current work, got %+v", h.control.published)
+	}
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.run(10*time.Second, true)
+	if _, ok := h.control.find("pause"); ok {
+		t.Fatalf("switching windows must not pause the pomodoro, got %v", h.control.names())
+	}
+	if idle := h.store.byKind(models.ActivityIdle); len(idle) != 0 {
+		t.Fatalf("no idle segment, got %+v", idle)
+	}
+	for _, s := range h.store.rows {
+		if s.App != "code" {
+			t.Fatalf("the moment without a window belongs to the current segment, got %+v", s)
+		}
+	}
+}
+
+func TestLockedScreenIsIdleAfterGrace(t *testing.T) {
+	h := newHarness(nil)
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.run(62*time.Second, true)
+	lastInput := h.now
+	h.sampler.sample.Window = Window{}
+	h.sampler.sample.SecureDesktop = true
+	h.run(6*time.Second, false)
+	if _, ok := h.control.find("pause"); ok {
+		t.Fatalf("a short secure desktop moment must not pause, got %v", h.control.names())
+	}
+	h.run(6*time.Second, false)
+	pause, ok := h.control.find("pause")
+	if !ok || !pause.at.Equal(lastInput) {
+		t.Fatalf("a locked screen pauses from the last input %v, got %+v (%v)", lastInput, pause, h.control.names())
+	}
+	if h.control.published.Kind != models.ActivityIdle {
+		t.Fatalf("locked screen is idle, got %+v", h.control.published)
+	}
+}
+
+func TestFocusMovingWithoutInputKeepsTheIdleThreshold(t *testing.T) {
+	h := newHarness(nil)
+	remoteWindow(h)
+	h.run(62*time.Second, true)
+	if _, ok := h.control.find("start"); !ok {
+		t.Fatalf("expected the work pomodoro, got %v", h.control.names())
+	}
+	h.run(4*time.Minute, false)
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.run(2*time.Minute, false)
+	if _, ok := h.control.find("pause"); ok {
+		t.Fatalf("a window taking focus without input keeps the remote threshold, got %v", h.control.names())
+	}
+	h.run(4*time.Minute+10*time.Second, false)
+	if _, ok := h.control.find("pause"); !ok {
+		t.Fatalf("ten minutes without input must pause, got %v", h.control.names())
+	}
+}
+
+func TestEveryWindowIsAskedSeparately(t *testing.T) {
+	agent := &fakeAgent{verdict: Verdict{Kind: models.ActivityUseful, Category: CategoryAI, NodeID: "topic-ai", Summary: "андервольт ноутбука", Detector: DetectorAgent}}
+	h := newHarness(agent)
+	h.window("code", "Разгон и андервольт ноут… - game-development - Visual Studio Code")
+	h.run(10*time.Second, true)
+	agent.verdict.Summary = "чат о помидоре"
+	h.window("code", "Помидор и оверлей таймера - Projects - Visual Studio Code")
+	h.run(10*time.Second, true)
+	if agent.calls != 2 || h.control.published.Summary != "чат о помидоре" {
+		t.Fatalf("another window of the same app is judged on its own, calls=%d status %+v", agent.calls, h.control.published)
+	}
+	h.window("code", "Разгон и андервольт ноут… - game-development - Visual Studio Code")
+	h.run(10*time.Second, true)
+	if agent.calls != 2 || h.control.published.Summary != "андервольт ноутбука" {
+		t.Fatalf("a window seen a moment ago keeps its own verdict, calls=%d status %+v", agent.calls, h.control.published)
+	}
+}
+
+func TestChangedWindowContentIsRechecked(t *testing.T) {
+	agent := &fakeAgent{verdict: Verdict{Kind: models.ActivityUseful, Category: CategoryAI, NodeID: "topic-ai", Summary: "первый вопрос", Detector: DetectorAgent}}
+	h := newHarness(agent)
+	h.window("code", "Помидор и оверлей таймера - Projects - Visual Studio Code")
+	h.run(10*time.Second, true)
+	agent.verdict.Summary = "другая тема"
+	frame := 0
+	step := func(n int) {
+		for i := 0; i < n; i++ {
+			frame++
+			thumb := make([]byte, thumbWidth*thumbHeight)
+			for j := range thumb[:len(thumb)/10] {
+				thumb[j] = byte(frame * 40)
+			}
+			h.sampler.thumb = thumb
+			h.now = h.now.Add(2 * time.Second)
+			h.typing()
+			h.tracker.Tick(context.Background())
+		}
+	}
+	step(50)
+	if agent.calls != 1 {
+		t.Fatalf("content is rechecked no sooner than two minutes, calls=%d", agent.calls)
+	}
+	step(20)
+	if agent.calls != 2 || h.control.published.Summary != "другая тема" {
+		t.Fatalf("changed content must be shown to the agent again, calls=%d status %+v", agent.calls, h.control.published)
+	}
+}
+
+func TestUnknownWindowKeepsTheCurrentWorkUntilTheAgentAnswers(t *testing.T) {
+	agent := &fakeAgent{verdict: Verdict{Kind: models.ActivityUseful, Category: CategoryAI, NodeID: "topic-ai", Detector: DetectorAgent}}
+	h := newHarness(agent)
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.run(20*time.Second, true)
+	agent.verdict = Verdict{Kind: models.ActivityRest, Category: CategoryMessaging, Summary: "читает почту", Detector: DetectorAgent}
+	h.window("chrome", "Входящие (3 170) - Gmail - Google Chrome")
+	h.run(4*time.Second, true)
+	if h.control.published.Kind != models.ActivityUseful || h.control.published.Activity != "Работа с ИИ и другое" {
+		t.Fatalf("until the agent answers an unknown window keeps the current work, got %+v", h.control.published)
+	}
+	h.run(4*time.Second, true)
+	if h.control.published.Kind != models.ActivityRest || h.control.published.Summary != "читает почту" {
+		t.Fatalf("the agent verdict replaces the carried one, got %+v", h.control.published)
 	}
 }
 

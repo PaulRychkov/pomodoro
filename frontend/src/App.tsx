@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCheck, Coffee, Minus, Pause, PictureInPicture2, Play, RefreshCw, Settings as SettingsIcon, Square, Timer, X } from "lucide-react";
+import { CheckCheck, Coffee, Minus, Pause, PictureInPicture2, Play, RefreshCw, Settings as SettingsIcon, SkipForward, Square, Timer, X } from "lucide-react";
 import { api, isDesktop, onModeChange, onRestStart, onStatePush, playChime } from "./api";
 import type { WindowMode } from "./api";
 import { creditLabel, creditTwelfths, formatCreditSum } from "./credit";
@@ -393,6 +393,16 @@ export default function App() {
                       {state.paused ? <Play size={18} /> : <Pause size={18} />}
                       {state.paused ? "Продолжить" : "Пауза"}
                     </button>
+                    {isBreak && (
+                      <button
+                        data-testid="btn-skip-break"
+                        className="flex items-center gap-2 rounded-xl border border-primary/50 px-5 py-3 text-sm text-primary-dark hover:bg-primary hover:text-white"
+                        title="Отменить перерыв и сразу начать помидор той же темы"
+                        onClick={() => run(api.skipBreak())}
+                      >
+                        <SkipForward size={16} /> Новый помидор
+                      </button>
+                    )}
                     {focusing && (
                       <button
                         data-testid="btn-complete"

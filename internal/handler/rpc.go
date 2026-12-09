@@ -19,6 +19,12 @@ func (h *Handler) rpcRoutes(api *gin.RouterGroup) {
 	rpc.POST("/start-break", h.rpcStartBreak)
 	rpc.POST("/start-next", h.rpcStartNext)
 	rpc.POST("/start-slot", h.rpcStartSlot)
+	rpc.POST("/skip-break", h.rpcState(func(c *gin.Context) (engine.State, error) {
+		if err := h.plan.SkipBreak(c.Request.Context()); err != nil {
+			return engine.State{}, err
+		}
+		return h.engine.Snapshot(), nil
+	}))
 	rpc.POST("/pause", h.rpcState(func(c *gin.Context) (engine.State, error) { return h.engine.Pause(c.Request.Context()) }))
 	rpc.POST("/resume", h.rpcState(func(c *gin.Context) (engine.State, error) { return h.engine.Resume(c.Request.Context()) }))
 	rpc.POST("/stop", h.rpcStop)

@@ -118,6 +118,10 @@ export function SetPlanSlot(arg1, arg2) {
   return window['go']['main']['App']['SetPlanSlot'](arg1, arg2);
 }
 
+export function SkipBreak() {
+  return window['go']['main']['App']['SkipBreak']();
+}
+
 export function StartBreak() {
   return window['go']['main']['App']['StartBreak']();
 }

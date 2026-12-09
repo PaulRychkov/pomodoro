@@ -91,6 +91,11 @@ export default function ActivityToday({ tracking }: { tracking: boolean }) {
           <span className="min-w-0 truncate">{status?.activity || status?.summary || status?.app}</span>
         </p>
       )}
+      {kind && status?.summary && status.summary !== status.activity && (
+        <p data-testid="activity-summary" className="-mt-1 mb-2 truncate text-xs text-muted">
+          {status.summary}
+        </p>
+      )}
       {status?.tracking && (
         <p data-testid="activity-agent" className="mb-3 flex items-center gap-1 text-[11px] text-muted">
           <Bot size={12} className="shrink-0" /> <span className="min-w-0 truncate">{agentLine(status)}</span>

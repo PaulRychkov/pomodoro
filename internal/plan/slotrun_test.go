@@ -18,6 +18,11 @@ func (c fixtureClock) Now() time.Time { return c.f.now }
 
 func withEngine(t *testing.T, f *serviceFixture) *engine.Engine {
 	t.Helper()
+	s, _ := f.st.Settings().Get(context.Background())
+	s.AutoStartBreak = false
+	if err := f.st.Settings().Save(context.Background(), &s); err != nil {
+		t.Fatal(err)
+	}
 	eng := engine.New(f.st, fixtureClock{f})
 	if err := eng.Init(context.Background()); err != nil {
 		t.Fatal(err)
@@ -129,6 +134,61 @@ func TestStartSlotParksCurrentAndPullsChosenToNow(t *testing.T) {
 	}
 }
 
+func TestSkipBreakStartsTheTopicJustFinished(t *testing.T) {
+	f := newFixture(t, "08:00")
+	eng := withEngine(t, f)
+	ctx := context.Background()
+	if err := f.svc.SkipBreak(ctx); !errors.Is(err, ErrNoBreak) {
+		t.Fatalf("nothing to skip while idle, got %v", err)
+	}
+	before := f.day(t, false)
+	k := -1
+	for i := 1; i < len(before); i++ {
+		if slotTitle(before[i]) != slotTitle(before[0]) {
+			k = i
+			break
+		}
+	}
+	if k < 0 {
+		t.Fatal("the plan needs two different topics")
+	}
+	chosen := slotTitle(before[k])
+	startSlot(t, f, k)
+	if err := f.svc.SkipBreak(ctx); !errors.Is(err, ErrNoBreak) {
+		t.Fatalf("nothing to skip during a focus, got %v", err)
+	}
+	f.advance(15 * time.Minute)
+	if _, err := eng.Stop(ctx, models.OutcomeCompleted); err != nil {
+		t.Fatal(err)
+	}
+	if st := eng.Snapshot(); st.Phase == engine.PhaseIdle {
+		if _, err := eng.StartBreak(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st := eng.Snapshot(); st.Phase != engine.PhaseShortBreak {
+		t.Fatalf("a break must run after the partial finish: %+v", st)
+	}
+	views := f.day(t, false)
+	if slotTitle(views[1]) == chosen {
+		t.Fatalf("the next slot must hold another topic for this test: %s", chosen)
+	}
+	f.advance(time.Minute)
+	if err := f.svc.SkipBreak(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st := eng.Snapshot()
+	if st.Phase != engine.PhaseFocus || st.Task == nil || st.Task.ExternalID != chosen {
+		t.Fatalf("skipping the break must start the same topic %s, got %+v", chosen, st)
+	}
+	if st.CompletedToday != 1 {
+		t.Fatalf("the finished pomodoro stays counted: %+v", st)
+	}
+	views = f.day(t, false)
+	if slotTitle(views[1]) != chosen || views[1].SessionState != SessionRunning {
+		t.Fatalf("the slot of that topic is pulled to now and runs: %+v", views[1])
+	}
+}
 func TestRefreshKeepsParkedSlot(t *testing.T) {
 	f := newFixture(t, "08:00")
 	withEngine(t, f)

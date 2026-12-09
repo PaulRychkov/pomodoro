@@ -48,7 +48,8 @@ async function json<T>(res: APIResponse): Promise<T> {
 }
 
 export async function reset(request: APIRequestContext, opts: ResetOptions = {}): Promise<ClockInfo> {
-  return json(await request.post("/__test/reset", { data: { now: DEFAULT_NOW, ...opts } }));
+  const settings = { auto_start_break: false, ...(opts.settings ?? {}) };
+  return json(await request.post("/__test/reset", { data: { now: DEFAULT_NOW, ...opts, settings } }));
 }
 
 export async function setClock(request: APIRequestContext, now: string): Promise<ClockInfo> {

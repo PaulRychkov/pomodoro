@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +16,7 @@ import (
 var (
 	ErrSlotNotFound = errors.New("plan slot not found")
 	ErrSlotDone     = errors.New("plan slot is already done")
+	ErrNoBreak      = errors.New("no break is running")
 )
 
 type Focuser interface {
@@ -225,6 +227,70 @@ func (s *Service) StartSlot(ctx context.Context, idx int) error {
 	}
 	s.remember(date, rows, planBlocks(rows, durationsOf(settings)))
 	return nil
+}
+
+func (s *Service) SkipBreak(ctx context.Context) error {
+	if s.Focus == nil {
+		return errors.New("skip break: focus engine is not configured")
+	}
+	active := s.Focus.ActiveSession()
+	if active == nil || active.Kind == models.KindFocus {
+		return ErrNoBreak
+	}
+	task, label := s.lastFocusTopic(ctx)
+	if views, err := s.Day(ctx, false); err == nil {
+		if idx, ok := slotOfTopic(views, s.Completed(), task, label); ok {
+			return s.StartSlot(ctx, idx)
+		}
+	}
+	if _, err := s.Focus.SwitchFocus(ctx, nil, task, label, 0); err != nil {
+		return fmt.Errorf("skip break: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) lastFocusTopic(ctx context.Context) (*models.TaskRef, *string) {
+	now := s.now()
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	sessions, err := s.Store.Sessions().ListRange(ctx, dayStart, now.Add(time.Second))
+	if err != nil {
+		return nil, nil
+	}
+	var last *models.Session
+	for i := range sessions {
+		ses := &sessions[i]
+		if ses.Kind != models.KindFocus || ses.EndedAt == nil {
+			continue
+		}
+		if last == nil || ses.EndedAt.After(*last.EndedAt) {
+			last = ses
+		}
+	}
+	if last == nil {
+		return nil, nil
+	}
+	return last.TaskRef(), last.Label
+}
+
+func slotOfTopic(views []SlotView, completed int, task *models.TaskRef, label *string) (int, bool) {
+	for _, v := range views {
+		if v.Idx < completed || v.Done || v.Overflow || v.SessionState == SessionDone || v.SessionState == SessionStopped {
+			continue
+		}
+		switch {
+		case task != nil:
+			if v.Task != nil && v.Task.ExternalID == task.ExternalID {
+				return v.Idx, true
+			}
+		case label != nil:
+			if v.Task == nil && v.Label != nil && strings.EqualFold(*v.Label, *label) {
+				return v.Idx, true
+			}
+		default:
+			return v.Idx, true
+		}
+	}
+	return 0, false
 }
 
 func (s *Service) LinkActive(ctx context.Context) error {

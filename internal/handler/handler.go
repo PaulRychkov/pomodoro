@@ -379,6 +379,8 @@ func (h *Handler) writeEngineError(c *gin.Context, err error) {
 		writeError(c, http.StatusNotFound, "slot_not_found", err.Error())
 	case errors.Is(err, plan.ErrSlotDone):
 		writeError(c, http.StatusConflict, "slot_done", err.Error())
+	case errors.Is(err, plan.ErrNoBreak):
+		writeError(c, http.StatusConflict, "no_break", err.Error())
 	default:
 		h.log.Error("internal error", zap.Error(err))
 		writeError(c, http.StatusInternalServerError, "internal", "internal error")

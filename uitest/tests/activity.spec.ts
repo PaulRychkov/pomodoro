@@ -161,6 +161,15 @@ test.describe("активность на ноутбуке", () => {
     await expect(day.nth(2)).toContainText("Слепая печать2 мин");
     await expect(day.nth(3)).toContainText("Английский1 мин");
     await expect.poll(async () => (await panelCalls()).at(-1)?.[0]).toBe(240);
+    await expect(page.getByTestId("overlay-now")).toHaveCount(0);
+    const withoutNow = (await panelCalls()).at(-1)?.[1] ?? 0;
+    await page.evaluate(() => {
+      const events = (window as unknown as { __events: Record<string, ((data: unknown) => void)[]> }).__events["activity:status"] ?? [];
+      const status = { tracking: true, kind: "useful", activity: "Работа с ИИ и другое", category: "ai_projects", app: "code", title: "", summary: "Обсуждает с Claude логику помидора", detector: "agent", since: null, rest_since: null, idle_seconds: 0, idle_limit_seconds: 120, agent: { enabled: true, model: "z-ai/glm-5.3-flash", calls_today: 1, call_limit: 1000, last_error: "" } };
+      events.forEach((cb) => cb(status));
+    });
+    await expect(page.getByTestId("overlay-now"), "в карточке видно, что система видит сейчас").toHaveText("Сейчас: Обсуждает с Claude логику помидора");
+    await expect.poll(async () => (await panelCalls()).at(-1)?.[1] ?? 0, "окно растёт под строку «Сейчас»").toBeGreaterThan(withoutNow);
     const box = await panel.boundingBox();
     const opened = (await panelCalls()).at(-1) ?? [0, 0];
     expect(Math.abs(opened[1] - (box?.height ?? 0) - 6)).toBeLessThan(2);

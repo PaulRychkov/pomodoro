@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CheckCheck, Pause, Play, Square } from "lucide-react";
+import { CheckCheck, Pause, Play, SkipForward, Square } from "lucide-react";
 import { api, onActivityStatus, onOverlayHover } from "../api";
 import TimerPie from "./TimerPie";
 import { spent, usefulParts, withLive, type UsefulBreakdown } from "../useful";
@@ -119,6 +119,7 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
     feed.today ? withLive(feed.today.data.activities, feed.status, (now - feed.today.at) / 1000) : [],
     TODAY_PARTS,
   );
+  const nowLine = feed.status?.tracking && feed.status.kind !== "idle" ? feed.status.summary : "";
   const panelRef = useRef<HTMLDivElement>(null);
   const expanded = useRef(false);
 
@@ -130,7 +131,7 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
       requestPanel(0, 0);
       expanded.current = false;
     }
-  }, [open, isFocus, pomodoro.parts.length, today.parts.length]);
+  }, [open, isFocus, pomodoro.parts.length, today.parts.length, Boolean(nowLine)]);
 
   useEffect(() => onOverlayHover(setOpen), []);
 
@@ -199,6 +200,16 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
               >
                 {state.paused ? <Play size={14} /> : <Pause size={14} />}
               </button>
+              {isBreak && (
+                <button
+                  data-testid="overlay-btn-skip-break"
+                  className="rounded-full bg-slate-800/80 p-1.5 text-white hover:bg-primary"
+                  title="Отменить перерыв и начать помидор той же темы"
+                  onClick={() => void api.skipBreak()}
+                >
+                  <SkipForward size={14} />
+                </button>
+              )}
               {state.phase === "focus" && (
                 <button
                   data-testid="overlay-btn-complete"
@@ -252,6 +263,11 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
             </div>
             {today.parts.length > 0 && <PartList breakdown={today} dots={false} testid="today-item" />}
           </section>
+          {nowLine && (
+            <p data-testid="overlay-now" className="mt-1.5 truncate border-t border-slate-100 pt-1.5 text-ink">
+              Сейчас: {nowLine}
+            </p>
+          )}
           <p className="mt-1.5 truncate border-t border-slate-100 pt-1.5 text-[10px] text-muted">
             {isBreak ? "Перерыв" : taskTitle ?? "Фокус"} · двойной клик или F9 — развернуть
           </p>

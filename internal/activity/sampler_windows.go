@@ -21,6 +21,8 @@ const (
 	th32csSnapProcess       = 0x2
 	agentProbeTTL           = 15 * time.Second
 	agentProbeDepth         = 8
+	desktopReadObjects      = 0x0001
+	uoiName                 = 2
 )
 
 var (
@@ -32,6 +34,9 @@ var (
 	procInternalGetWindowText      = user32.NewProc("InternalGetWindowText")
 	procGetClassNameW              = user32.NewProc("GetClassNameW")
 	procGetLastInputInfo           = user32.NewProc("GetLastInputInfo")
+	procOpenInputDesktop           = user32.NewProc("OpenInputDesktop")
+	procCloseDesktop               = user32.NewProc("CloseDesktop")
+	procGetUserObjectInformationW  = user32.NewProc("GetUserObjectInformationW")
 	procGetWindowRect              = user32.NewProc("GetWindowRect")
 	procIsIconic                   = user32.NewProc("IsIconic")
 	procMonitorFromWindow          = user32.NewProc("MonitorFromWindow")
@@ -127,8 +132,26 @@ func (s *winSampler) Sample(now time.Time) (Sample, error) {
 		return Sample{}, err
 	}
 	out := Sample{At: now, Window: w, LastInput: now.Add(-idleDuration())}
+	if w.Handle == 0 {
+		out.SecureDesktop = secureDesktop()
+	}
 	classify(&out, s.ownPID)
 	return out, nil
+}
+
+func secureDesktop() bool {
+	desk, _, _ := procOpenInputDesktop.Call(0, 0, desktopReadObjects)
+	if desk == 0 {
+		return true
+	}
+	defer procCloseDesktop.Call(desk)
+	name := make([]uint16, 64)
+	var needed uint32
+	ok, _, _ := procGetUserObjectInformationW.Call(desk, uoiName, uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)*2), uintptr(unsafe.Pointer(&needed)))
+	if ok == 0 {
+		return false
+	}
+	return !strings.EqualFold(syscall.UTF16ToString(name), "Default")
 }
 
 func idleDuration() time.Duration {

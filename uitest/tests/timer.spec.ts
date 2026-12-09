@@ -215,6 +215,36 @@ test.describe("перерыв", () => {
 });
 
 test.describe("автостарт", () => {
+  test("«Завершить» с долей запускает перерыв, «Новый помидор» отменяет его и начинает ту же тему", async ({ page, request }) => {
+    const ui = await boot(request, page, { settings: { auto_start_break: true } });
+    const started = await request.post("/api/v1/rpc/start-focus", { data: { label: "Английский" } });
+    expect(started.ok(), await started.text()).toBe(true);
+    await expect(page.getByTestId("now-title")).toHaveText("Английский");
+    await advance(request, 750);
+    await expect(ui.creditHint).toContainText("½");
+
+    await ui.btnComplete.click();
+    await expect(ui.phaseTitle).toHaveText("Короткий перерыв");
+    let st = await getState(request);
+    expect(st.phase).toBe("short_break");
+    expect(st.completed_today).toBe(1);
+    expect(st.credit_today).toBe(0.5);
+
+    const skip = page.getByTestId("btn-skip-break");
+    await expect(skip).toBeVisible();
+    await skip.click();
+    await expect(ui.phaseTitle).toContainText("Фокус");
+    await expect(page.getByTestId("now-title")).toHaveText("Английский");
+    await expect(skip).toHaveCount(0);
+    st = await getState(request);
+    expect(st.phase).toBe("focus");
+    expect(st.label).toBe("Английский");
+    expect(st.completed_today).toBe(1);
+
+    const again = await request.post("/api/v1/rpc/skip-break", { data: {} });
+    expect(again.status()).toBe(409);
+  });
+
   test("auto_start_break: перерыв начинается сразу после фокуса, фокус — после перерыва", async ({
     page,
     request,

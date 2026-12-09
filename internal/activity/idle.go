@@ -13,6 +13,8 @@ type Thresholds struct {
 	Media       time.Duration
 	Remote      time.Duration
 	ScreenFresh time.Duration
+	AgentCap    time.Duration
+	MediaCap    time.Duration
 }
 
 func DefaultThresholds() Thresholds {
@@ -23,6 +25,19 @@ func DefaultThresholds() Thresholds {
 		Media:       10 * time.Minute,
 		Remote:      10 * time.Minute,
 		ScreenFresh: 30 * time.Second,
+		AgentCap:    20 * time.Minute,
+		MediaCap:    3 * time.Hour,
+	}
+}
+
+func (t Thresholds) WatchCap(v Verdict, w Window) time.Duration {
+	switch {
+	case v.Media:
+		return t.MediaCap
+	case v.Category == CategoryAI || w.AIAgent != "":
+		return t.AgentCap
+	default:
+		return 0
 	}
 }
 
@@ -123,21 +138,28 @@ type ScreenWatch struct {
 
 const (
 	pixelDelta    = 12
-	changedPixels = 0.015
+	changedPixels = 0.003
 )
 
-func (w *ScreenWatch) Observe(thumb []byte, now time.Time) {
+func (w *ScreenWatch) Observe(thumb []byte, now time.Time) bool {
 	if len(thumb) == 0 {
-		return
+		return false
 	}
-	if len(w.prev) == len(thumb) && thumbChanged(w.prev, thumb) {
+	changed := len(w.prev) == len(thumb) && thumbChanged(w.prev, thumb)
+	if changed {
 		w.lastChange = now
 	}
 	w.prev = thumb
+	return changed
 }
 
 func (w *ScreenWatch) Reset() {
 	w.prev = nil
+	w.lastChange = time.Time{}
+}
+
+func (w *ScreenWatch) LastChange() time.Time {
+	return w.lastChange
 }
 
 func (w *ScreenWatch) Changing(now time.Time, fresh time.Duration) bool {

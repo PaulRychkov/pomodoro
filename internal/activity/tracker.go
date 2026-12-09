@@ -44,8 +44,11 @@ type Options struct {
 	ThumbEvery int
 	Thresholds Thresholds
 	Settle     time.Duration
+	Recheck    time.Duration
 	CacheTTL   time.Duration
 	FailTTL    time.Duration
+	CarryFor   time.Duration
+	LockGrace  time.Duration
 	RestGrace  time.Duration
 	StartAfter time.Duration
 
@@ -65,8 +68,11 @@ func DefaultOptions() Options {
 		ThumbEvery: 3,
 		Thresholds: DefaultThresholds(),
 		Settle:     5 * time.Second,
+		Recheck:    2 * time.Minute,
 		CacheTTL:   10 * time.Minute,
 		FailTTL:    2 * time.Minute,
+		CarryFor:   30 * time.Second,
+		LockGrace:  10 * time.Second,
 		RestGrace:  10 * time.Second,
 		StartAfter: 10 * time.Second,
 
@@ -92,16 +98,13 @@ type Deps struct {
 	Log      *zap.Logger
 }
 
-type cached struct {
-	v     Verdict
-	until time.Time
-}
+const staleKeep = time.Hour
 
-type appVerdict struct {
-	kind     string
-	category string
-	v        Verdict
-	until    time.Time
+type cached struct {
+	v      Verdict
+	at     time.Time
+	until  time.Time
+	failed bool
 }
 
 type Tracker struct {
@@ -110,7 +113,6 @@ type Tracker struct {
 
 	mu       sync.Mutex
 	cache    map[string]cached
-	byApp    map[string]appVerdict
 	pending  map[string]bool
 	status   Status
 	current  *models.ActivitySegment
@@ -125,6 +127,11 @@ type Tracker struct {
 	remoteAt        time.Time
 	key             string
 	keySince        time.Time
+	contentChanged  bool
+	lockedSince     time.Time
+	limitInput      time.Time
+	lastLimit       time.Duration
+	carriedLimit    time.Duration
 	verdict         Verdict
 	kind            string
 	kindSince       time.Time
@@ -159,7 +166,6 @@ func NewTracker(opt Options, deps Deps) *Tracker {
 		opt:     opt,
 		deps:    deps,
 		cache:   map[string]cached{},
-		byApp:   map[string]appVerdict{},
 		pending: map[string]bool{},
 		created: map[string]time.Time{},
 	}
@@ -221,22 +227,25 @@ func (t *Tracker) Tick(ctx context.Context) {
 	}
 	t.ticks++
 	lastInput := t.input.Observe(s.LastInput)
-	if !s.Protected && !s.Own && !s.Locked && t.ticks%max(1, t.opt.ThumbEvery) == 0 {
-		if thumb, err := t.deps.Sampler.Thumb(s.Window); err == nil {
-			t.screen.Observe(thumb, now)
+	switched := t.noteWindow(s, now)
+	if !s.Protected && !s.Own && !s.Locked && !s.NoWindow && t.ticks%max(1, t.opt.ThumbEvery) == 0 {
+		if thumb, err := t.deps.Sampler.Thumb(s.Window); err == nil && t.screen.Observe(thumb, now) {
+			t.contentChanged = true
 		}
 	}
-	v := t.verdictFor(ctx, s, now)
-	limit := t.opt.Thresholds.For(v, t.screen.Changing(now, t.opt.Thresholds.ScreenFresh))
-	idleFor := now.Sub(lastInput)
+	v := t.verdictFor(ctx, s, now, lastInput)
+	limit := t.idleLimit(lastInput, t.opt.Thresholds.For(v, t.screen.Changing(now, t.opt.Thresholds.ScreenFresh)), switched)
+	lastActive, limit := t.engagement(v, s, lastInput, limit)
+	idleFor := now.Sub(lastActive)
 	kind := v.Kind
-	if s.Locked || idleFor >= limit {
+	if t.lockedFor(s.Locked, now) || idleFor >= limit {
 		kind = models.ActivityIdle
 	}
 	st := t.deps.Control.Snapshot()
+	present := now.Sub(lastInput) < t.opt.Thresholds.Interactive
 	t.observe(now, kind, v)
-	t.account(ctx, now, kind, v, s, lastInput, runningFocus(st))
-	t.act(ctx, now, kind, v, lastInput, cfg, st)
+	t.account(ctx, now, kind, v, s, lastActive, runningFocus(st))
+	t.act(ctx, now, kind, v, lastActive, present, cfg, st)
 	t.maybeCreate(ctx, now, kind, v)
 	t.publish(now, kind, v, s, idleFor, limit)
 	t.prune(ctx, now)
@@ -253,6 +262,9 @@ func (t *Tracker) stop(ctx context.Context, now time.Time) {
 	t.autoPaused = nil
 	t.kind, t.activityKey, t.key = "", "", ""
 	t.productiveSince = time.Time{}
+	t.contentChanged = false
+	t.lockedSince, t.limitInput = time.Time{}, time.Time{}
+	t.lastLimit, t.carriedLimit = 0, 0
 	t.mu.Lock()
 	t.status = Status{Tracking: false}
 	t.current = nil
@@ -277,77 +289,154 @@ func (t *Tracker) treeNodes(ctx context.Context, now time.Time) []Node {
 	return t.nodes
 }
 
-func appReusable(app string) bool {
-	return !browserApps[app] && !mediaApps[app] && !messagingApps[app]
-}
-
-var counterPrefix = regexp.MustCompile(`^\(\d+\+?\)\s*`)
+var (
+	titleCounter = regexp.MustCompile(`\(\d[\d\s\x{00a0}\x{202f}]*\+?\)`)
+	titleSpaces  = regexp.MustCompile(`\s+`)
+)
 
 func stableTitle(title string) string {
-	s := counterPrefix.ReplaceAllString(strings.TrimSpace(title), "")
-	s = strings.TrimLeftFunc(s, func(r rune) bool { return r != '(' && !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-	return counterPrefix.ReplaceAllString(s, "")
+	s := titleCounter.ReplaceAllString(title, " ")
+	s = strings.TrimLeftFunc(strings.TrimSpace(s), func(r rune) bool { return r != '(' && !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	return strings.TrimSpace(titleSpaces.ReplaceAllString(s, " "))
 }
 
 func cacheKey(w Window) string {
 	return w.App + "\x00" + stableTitle(w.Title)
 }
 
-func (t *Tracker) verdictFor(ctx context.Context, s Sample, now time.Time) Verdict {
+func (t *Tracker) noteWindow(s Sample, now time.Time) bool {
+	if s.Own || s.NoWindow || s.Locked {
+		return false
+	}
+	key := cacheKey(s.Window)
+	if key == t.key {
+		return false
+	}
+	t.key = key
+	t.keySince = now
+	t.screen.Reset()
+	t.contentChanged = false
+	return true
+}
+
+func (t *Tracker) lockedFor(locked bool, now time.Time) bool {
+	if !locked {
+		t.lockedSince = time.Time{}
+		return false
+	}
+	if t.lockedSince.IsZero() {
+		t.lockedSince = now
+	}
+	return now.Sub(t.lockedSince) >= t.opt.LockGrace
+}
+
+func (t *Tracker) idleLimit(lastInput time.Time, live time.Duration, switched bool) time.Duration {
+	switch {
+	case !lastInput.Equal(t.limitInput):
+		t.limitInput = lastInput
+		t.carriedLimit = 0
+	case switched:
+		t.carriedLimit = max(t.carriedLimit, t.lastLimit)
+	}
+	t.lastLimit = live
+	return max(live, t.carriedLimit)
+}
+
+func (t *Tracker) engagement(v Verdict, s Sample, lastInput time.Time, limit time.Duration) (time.Time, time.Duration) {
+	watchCap := t.opt.Thresholds.WatchCap(v, s.Window)
+	change := t.screen.LastChange()
+	if watchCap <= 0 || !change.After(lastInput) {
+		return lastInput, limit
+	}
+	limit = max(limit, t.opt.Thresholds.Watching)
+	latest := lastInput.Add(watchCap - limit)
+	if !latest.After(lastInput) {
+		return lastInput, limit
+	}
+	if change.After(latest) {
+		change = latest
+	}
+	return change, limit
+}
+
+func (t *Tracker) verdictFor(ctx context.Context, s Sample, now, lastInput time.Time) Verdict {
 	if s.Remote {
 		return t.remoteVerdict(ctx, now)
 	}
-	if (s.Own || IsUtility(s.Window.App)) && t.verdict.Kind != "" {
+	held := s.Own || s.NoWindow || s.Locked
+	if (held || IsUtility(s.Window.App)) && t.verdict.Kind != "" {
 		return t.verdict
 	}
-	if s.Locked {
+	if held {
 		return Verdict{Kind: models.ActivityUnknown, Category: CategoryOther, Detector: DetectorRules}
 	}
 	nodes := t.treeNodes(ctx, now)
-	key := cacheKey(s.Window)
-	if key != t.key {
-		t.key = key
-		t.keySince = now
-	}
+	key := t.key
 	rules := Rules{}.Classify(Input{Window: s.Window, Nodes: nodes})
-	if v, ok := t.cachedVerdict(key, s.Window.App, rules, now); ok {
+	c, ok := t.cachedEntry(key, now)
+	if !ok || t.needsRecheck(c, now, lastInput) {
+		t.askAgent(ctx, s, key, nodes, rules, now)
+		c, ok = t.cachedEntry(key, now)
+	}
+	if ok {
+		v := c.v
 		v.resolve(nodes)
 		t.verdict = v
 		return v
 	}
-	agent := t.deps.Agent
-	t.mu.Lock()
-	pending := t.pending[key]
-	t.mu.Unlock()
-	if agent != nil && !pending && now.Sub(t.keySince) >= t.opt.Settle && agent.Ready() {
-		in := Input{Window: s.Window, Nodes: nodes, Previous: t.lastUseful}
-		if agent.WantsScreenshot() && !s.Protected {
-			if shot, err := t.deps.Sampler.Shot(s.Window, shotWidth); err == nil {
-				in.Shot = shot
-			}
-		}
-		t.classifyAgent(ctx, key, in, rules)
-		if v, ok := t.cachedVerdict(key, s.Window.App, rules, now); ok {
-			v.resolve(nodes)
-			t.verdict = v
-			return v
-		}
+	if t.carries(rules, now) {
+		return t.verdict
 	}
 	rules.resolve(nodes)
 	t.verdict = rules
 	return rules
 }
 
-func (t *Tracker) cachedVerdict(key, app string, rules Verdict, now time.Time) (Verdict, bool) {
+func (t *Tracker) cachedEntry(key string, now time.Time) (cached, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if c, ok := t.cache[key]; ok && now.Before(c.until) {
-		return c.v, true
+	c, ok := t.cache[key]
+	if !ok || !now.Before(c.until) {
+		return cached{}, false
 	}
-	if a, ok := t.byApp[app]; ok && now.Before(a.until) && a.kind == rules.Kind && a.category == rules.Category {
-		return a.v, true
+	return c, true
+}
+
+func (t *Tracker) needsRecheck(c cached, now, lastInput time.Time) bool {
+	age := now.Sub(c.at)
+	if c.failed || age < t.opt.Recheck {
+		return false
 	}
-	return Verdict{}, false
+	engaged := now.Sub(lastInput) < t.opt.Thresholds.Interactive || t.screen.Changing(now, t.opt.Thresholds.ScreenFresh)
+	return engaged && (t.contentChanged || age >= t.opt.CacheTTL)
+}
+
+func (t *Tracker) carries(rules Verdict, now time.Time) bool {
+	if rules.Kind != models.ActivityUnknown || !t.verdict.Productive() || t.deps.Agent == nil || !t.deps.Agent.Status().Enabled {
+		return false
+	}
+	return now.Sub(t.keySince) < t.opt.Settle+t.opt.CarryFor
+}
+
+func (t *Tracker) askAgent(ctx context.Context, s Sample, key string, nodes []Node, rules Verdict, now time.Time) {
+	agent := t.deps.Agent
+	if agent == nil || now.Sub(t.keySince) < t.opt.Settle {
+		return
+	}
+	t.mu.Lock()
+	pending := t.pending[key]
+	t.mu.Unlock()
+	if pending || !agent.Ready() {
+		return
+	}
+	in := Input{Window: s.Window, Nodes: nodes, Previous: t.lastUseful}
+	if agent.WantsScreenshot() && !s.Protected {
+		if shot, err := t.deps.Sampler.Shot(s.Window, shotWidth); err == nil {
+			in.Shot = shot
+		}
+	}
+	t.contentChanged = false
+	t.classifyAgent(ctx, key, in, rules)
 }
 
 func (t *Tracker) classifyAgent(ctx context.Context, key string, in Input, fallback Verdict) {
@@ -373,13 +462,13 @@ func (t *Tracker) classifyAgent(ctx context.Context, key string, in Input, fallb
 			if err != ErrAgentUnavailable {
 				t.deps.Log.Warn("агент активности недоступен, работают правила", zap.Error(err))
 			}
-			t.cache[key] = cached{v: fallback, until: now.Add(t.opt.FailTTL)}
+			if c, ok := t.cache[key]; ok && !c.failed && now.Before(c.until) {
+				return
+			}
+			t.cache[key] = cached{v: fallback, at: now, until: now.Add(t.opt.FailTTL), failed: true}
 			return
 		}
-		t.cache[key] = cached{v: v, until: now.Add(t.opt.CacheTTL)}
-		if appReusable(in.Window.App) {
-			t.byApp[in.Window.App] = appVerdict{kind: fallback.Kind, category: fallback.Category, v: v, until: now.Add(t.opt.CacheTTL)}
-		}
+		t.cache[key] = cached{v: v, at: now, until: now.Add(staleKeep)}
 	}
 	if t.opt.Async {
 		go run()
@@ -451,7 +540,7 @@ func runningFocus(st engine.State) *uuid.UUID {
 
 func (t *Tracker) account(ctx context.Context, now time.Time, kind string, v Verdict, s Sample, lastInput time.Time, running *uuid.UUID) {
 	app, title := s.Window.App, s.Window.Title
-	if s.Own && t.seg != nil {
+	if (s.Own || s.NoWindow || s.Locked) && t.seg != nil {
 		app, title = t.seg.App, t.seg.Title
 	}
 	if kind == models.ActivityIdle {
@@ -536,7 +625,7 @@ func (t *Tracker) closeSegment(ctx context.Context, now time.Time) {
 	t.segKey = ""
 }
 
-func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict, lastInput time.Time, cfg models.ActivityConfig, st engine.State) {
+func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict, lastActive time.Time, present bool, cfg models.ActivityConfig, st engine.State) {
 	restLong := t.restSince != nil && now.Sub(*t.restSince) >= t.opt.RestGrace
 	switch {
 	case kind == models.ActivityRest && restLong && !t.restShown:
@@ -564,14 +653,14 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 		t.autoPaused = nil
 		switch {
 		case kind == models.ActivityIdle:
-			t.pause(ctx, now, id, lastInput)
+			t.pause(ctx, now, id, lastActive)
 		case kind == models.ActivityRest && restLong:
 			t.pause(ctx, now, id, *t.restSince)
 		}
 	case focus && st.Paused:
 		id := *st.SessionID
 		ours := t.autoPaused != nil && *t.autoPaused == id
-		if !ours || !productive || productiveFor < t.opt.ResumeAfter {
+		if !ours || !productive || !present || productiveFor < t.opt.ResumeAfter {
 			return
 		}
 		if err := t.deps.Control.Resume(ctx, id); err != nil {
@@ -582,9 +671,9 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 		t.autoPaused = nil
 	case st.SessionID == nil:
 		switch {
-		case productive && cfg.AutoFocus && b != nil && productiveFor >= t.opt.StartAfter && t.startAllowed(now):
+		case productive && present && cfg.AutoFocus && b != nil && productiveFor >= t.opt.StartAfter && t.startAllowed(now):
 			t.start(ctx, now, *b)
-		case kind == models.ActivityRest && restLong && cfg.AutoBreak &&
+		case kind == models.ActivityRest && restLong && present && cfg.AutoBreak &&
 			(st.NextPhase == engine.PhaseShortBreak || st.NextPhase == engine.PhaseLongBreak):
 			if err := t.deps.Control.StartBreak(ctx); err != nil {
 				t.deps.Log.Warn("автостарт перерыва", zap.Error(err))

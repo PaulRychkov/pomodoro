@@ -1,5 +1,7 @@
 import { spentSectors, type UsefulPart } from "../useful";
 
+const SPENT_OPACITY = 0.45;
+
 interface TimerPieProps {
   size: number;
   fraction: number;
@@ -34,9 +36,7 @@ export default function TimerPie({ size, fraction, color, spent = [], plannedSec
                 data-span={(to - from).toFixed(4)}
                 d={d}
                 fill={part.color}
-                stroke="#FFFFFF"
-                strokeWidth={1}
-                strokeLinejoin="round"
+                fillOpacity={SPENT_OPACITY}
               />
             );
           })}

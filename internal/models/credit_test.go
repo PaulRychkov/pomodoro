@@ -53,3 +53,10 @@ func TestLegacySessionCreditFallback(t *testing.T) {
 		t.Fatalf("брошенная сессия без поля зачёта должна давать 0, получено %d", dropped.Credit())
 	}
 }
+
+func TestDefaultSettingsStartBreaksAutomatically(t *testing.T) {
+	s := DefaultSettings()
+	if !s.AutoStartBreak || s.AutoStartFocus {
+		t.Fatalf("a break starts by itself, the next focus does not: %+v", s)
+	}
+}

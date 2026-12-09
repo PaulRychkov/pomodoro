@@ -65,6 +65,8 @@ export function SetOverlayPanel(arg1:number,arg2:number):Promise<void>;
 
 export function SetPlanSlot(arg1:number,arg2:main.SlotPatch):Promise<Array<plan.SlotView>>;
 
+export function SkipBreak():Promise<engine.State>;
+
 export function StartBreak():Promise<engine.State>;
 
 export function StartFocus(arg1:engine.Binding):Promise<engine.State>;

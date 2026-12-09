@@ -51,3 +51,19 @@ func TestMCPActivityReportTool(t *testing.T) {
 		t.Fatalf("mcp call: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestSkipBreakNeedsARunningBreak(t *testing.T) {
+	env := newEnv(t, nil)
+	w := env.do(t, http.MethodPost, "/api/v1/rpc/skip-break", map[string]any{})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"no_break"`) {
+		t.Fatalf("skip without a break: %d %s", w.Code, w.Body.String())
+	}
+	w = env.do(t, http.MethodPost, "/api/v1/rpc/start-break", map[string]any{})
+	if w.Code != http.StatusOK {
+		t.Fatalf("start break: %d %s", w.Code, w.Body.String())
+	}
+	w = env.do(t, http.MethodPost, "/api/v1/rpc/skip-break", map[string]any{})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"phase":"focus"`) {
+		t.Fatalf("skip break: %d %s", w.Code, w.Body.String())
+	}
+}

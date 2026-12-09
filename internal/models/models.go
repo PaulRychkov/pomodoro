@@ -294,7 +294,7 @@ func DefaultSettings() Settings {
 		DayStartMin:          DefaultDayStartMin,
 		DayEndMin:            DefaultDayEndMin,
 		WindowSharePercent:   67,
-		AutoStartBreak:       false,
+		AutoStartBreak:       true,
 		AutoStartFocus:       false,
 		SoundEnabled:         true,
 		Overlay:              DefaultOverlay(),

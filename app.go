@@ -331,6 +331,16 @@ func (a *App) StartSlot(idx int) (engine.State, error) {
 	return a.engine.Snapshot(), nil
 }
 
+func (a *App) SkipBreak() (engine.State, error) {
+	if err := a.backend(); err != nil {
+		return engine.State{}, err
+	}
+	if err := a.plan.SkipBreak(a.ctx); err != nil {
+		return a.engine.Snapshot(), err
+	}
+	return a.engine.Snapshot(), nil
+}
+
 func (a *App) Pause() (engine.State, error) {
 	if err := a.backend(); err != nil {
 		return engine.State{}, err

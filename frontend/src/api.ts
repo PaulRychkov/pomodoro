@@ -6,6 +6,7 @@ interface GoApp {
   StartBreak(): Promise<State>;
   StartNext(b: Binding): Promise<State>;
   StartSlot(idx: number): Promise<State>;
+  SkipBreak(): Promise<State>;
   Pause(): Promise<State>;
   Resume(): Promise<State>;
   Stop(outcome: string): Promise<State>;
@@ -77,6 +78,7 @@ const wailsApi = {
   startBreak: () => app().StartBreak(),
   startNext: (b: Binding) => app().StartNext(b),
   startSlot: (idx: number) => app().StartSlot(idx),
+  skipBreak: () => app().SkipBreak(),
   pause: () => app().Pause(),
   resume: () => app().Resume(),
   stop: (outcome: string) => app().Stop(outcome),
@@ -114,6 +116,7 @@ const restApi: typeof wailsApi = {
   startBreak: () => rpc<State>("POST", "/start-break", {}),
   startNext: (b: Binding) => rpc<State>("POST", "/start-next", b),
   startSlot: (idx: number) => rpc<State>("POST", "/start-slot", { idx }),
+  skipBreak: () => rpc<State>("POST", "/skip-break", {}),
   pause: () => rpc<State>("POST", "/pause", {}),
   resume: () => rpc<State>("POST", "/resume", {}),
   stop: (outcome: string) => rpc<State>("POST", "/stop", { outcome }),
