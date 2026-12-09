@@ -41,8 +41,8 @@ const (
 	modeMain          = "main"
 	modeOverlay       = "overlay"
 	modeRest          = "rest"
-	restWidth         = 116
-	restHeight        = 34
+	restWidth         = 140
+	restHeight        = 24
 )
 
 type App struct {
@@ -69,7 +69,6 @@ type App struct {
 	restPrev      string
 	restPlacement windowPlacement
 	restSince     time.Time
-	yielded       bool
 }
 
 type StatePush struct {
@@ -86,7 +85,6 @@ func (a *App) startup(ctx context.Context) {
 	initCtx, cancel := context.WithCancel(context.Background())
 	a.stopInit = cancel
 	go a.connectBackend(initCtx)
-	go a.guardRemote(initCtx)
 }
 
 func (a *App) connectBackend(ctx context.Context) {
@@ -426,9 +424,6 @@ func (a *App) EnterOverlay() error {
 		a.restPrev = modeOverlay
 		return nil
 	}
-	if a.yielded {
-		setOverlayTopmost(false)
-	}
 	showWithoutActivation()
 	a.mainW, a.mainH = runtime.WindowGetSize(a.ctx)
 	a.layoutOverlayLocked()
@@ -439,7 +434,7 @@ func (a *App) layoutOverlayLocked() {
 	s := a.engine.Settings()
 	setNoActivate(false)
 	runtime.WindowSetSize(a.ctx, s.Overlay.Size, s.Overlay.Size)
-	if !placeAtTopCenter(overlayHiddenTop, !a.yielded) && !a.yielded {
+	if !placeAtTopCenter(overlayHiddenTop) {
 		runtime.WindowSetAlwaysOnTop(a.ctx, true)
 	}
 	a.mode = modeOverlay

@@ -4,9 +4,9 @@ package main
 
 func showWithoutActivation() {}
 
-func placeAtTopCenter(float64, bool) bool { return false }
+func placeAtTopCenter(float64) bool { return false }
 
-func setOverlayTopmost(bool) {}
+func dropTopmost() {}
 
 type windowPlacement struct{}
 

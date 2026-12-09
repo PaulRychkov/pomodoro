@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 )
@@ -154,6 +156,116 @@ func TestRemoteDesktopIsWorkAndNeverCaptured(t *testing.T) {
 	h.run(62*time.Second, false)
 	if _, ok := h.control.find("pause"); !ok {
 		t.Fatalf("remote work must pause after ten minutes without input, got %v", h.control.names())
+	}
+}
+
+func remoteWindow(h *harness) {
+	h.sampler.sample.Window = Window{Handle: 7, PID: 300, App: "msrdc", Title: "Desktop (Personal)", Class: "TscShellContainerClass"}
+}
+
+func TestSwitchingToRemoteDesktopParksAIPomodoroAndStartsWork(t *testing.T) {
+	h := newHarness(nil)
+	h.window("code", "Разгон и андервольт ноут… - game-development - Visual Studio Code")
+	h.sampler.sample.Window.AIAgent = "claude"
+	h.run(62*time.Second, true)
+	first, ok := h.control.find("start")
+	if !ok || first.binding.Task == nil || first.binding.Task.ExternalID != "task-ai" {
+		t.Fatalf("expected the AI pomodoro, got %+v (%v)", first, h.control.names())
+	}
+	remoteWindow(h)
+	h.run(50*time.Second, true)
+	if len(h.control.calls) != 1 {
+		t.Fatalf("switched before a minute of remote work: %v", h.control.names())
+	}
+	h.run(12*time.Second, true)
+	last := h.control.calls[len(h.control.calls)-1]
+	if last.name != "start" || last.binding.Task == nil || last.binding.Task.ExternalID != "task-work" {
+		t.Fatalf("remote work must park the AI pomodoro and start the work one, got %v", h.control.names())
+	}
+}
+
+func TestManuallyStartedPomodoroFollowsTheActivity(t *testing.T) {
+	h := newHarness(nil)
+	id := uuid.New()
+	h.control.state = engine.State{SessionID: &id, Phase: engine.PhaseFocus, Task: &models.TaskRef{Source: "tasks", ExternalID: "task-ai"}}
+	remoteWindow(h)
+	h.run(62*time.Second, true)
+	start, ok := h.control.find("start")
+	if !ok || start.binding.Task == nil || start.binding.Task.ExternalID != "task-work" {
+		t.Fatalf("a pomodoro started by hand must also switch to what is really done, got %v", h.control.names())
+	}
+}
+
+func TestManualPauseIsKeptButOtherWorkStartsItsOwnPomodoro(t *testing.T) {
+	h := newHarness(nil)
+	id := uuid.New()
+	h.control.state = engine.State{SessionID: &id, Phase: engine.PhaseFocus, Paused: true, Task: &models.TaskRef{Source: "tasks", ExternalID: "task-ai"}}
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.sampler.sample.Window.AIAgent = "claude"
+	h.run(3*time.Minute, true)
+	if len(h.control.calls) != 0 {
+		t.Fatalf("a pomodoro paused by hand must not resume by itself, got %v", h.control.names())
+	}
+	remoteWindow(h)
+	h.run(62*time.Second, true)
+	start, ok := h.control.find("start")
+	if !ok || start.binding.Task == nil || start.binding.Task.ExternalID != "task-work" {
+		t.Fatalf("remote work must start the work pomodoro next to the paused one, got %v", h.control.names())
+	}
+}
+
+func TestShortGlanceElsewhereKeepsThePomodoro(t *testing.T) {
+	h := newHarness(nil)
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.sampler.sample.Window.AIAgent = "claude"
+	h.run(62*time.Second, true)
+	h.window("chrome", "Вакансии Go-разработчика — hh.ru - Google Chrome")
+	h.run(40*time.Second, true)
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.sampler.sample.Window.AIAgent = "claude"
+	h.run(2*time.Minute, true)
+	if len(h.control.calls) != 1 {
+		t.Fatalf("a short look at another activity must not switch, got %v", h.control.names())
+	}
+}
+
+func TestSystemUtilityContinuesTheCurrentActivity(t *testing.T) {
+	agent := &fakeAgent{verdict: Verdict{Kind: models.ActivityRest, Category: CategoryOther, Detector: DetectorAgent}}
+	h := newHarness(agent)
+	h.window("code", "Разгон и андервольт ноут… - game-development - Visual Studio Code")
+	h.sampler.sample.Window.AIAgent = "claude"
+	agent.verdict = Verdict{Kind: models.ActivityUseful, Category: CategoryAI, NodeID: "topic-ai", Detector: DetectorAgent}
+	h.run(62*time.Second, true)
+	if _, ok := h.control.find("start"); !ok {
+		t.Fatalf("expected the AI pomodoro, got %v", h.control.names())
+	}
+	calls := agent.calls
+	agent.verdict = Verdict{Kind: models.ActivityRest, Category: CategoryOther, Detector: DetectorAgent}
+	h.window("powermode", "PowerMode")
+	h.run(3*time.Minute, true)
+	if h.control.restShown {
+		t.Fatal("a system utility used during the work must not show the rest timer")
+	}
+	if _, ok := h.control.find("pause"); ok {
+		t.Fatalf("a system utility must not pause the pomodoro, got %v", h.control.names())
+	}
+	if agent.calls != calls {
+		t.Fatalf("system utilities keep the current verdict without asking the agent, calls %d -> %d", calls, agent.calls)
+	}
+	if h.control.published.Activity != "Работа с ИИ и другое" {
+		t.Fatalf("status must keep the current activity, got %+v", h.control.published)
+	}
+}
+
+func TestAgentHearsThePreviousActivity(t *testing.T) {
+	agent := &fakeAgent{verdict: Verdict{Kind: models.ActivityUseful, Category: CategoryAI, NodeID: "topic-ai", Detector: DetectorAgent}}
+	h := newHarness(agent)
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.run(20*time.Second, true)
+	h.window("someunknowntool", "Fan curve editor")
+	h.run(20*time.Second, true)
+	if agent.last.Window.App != "someunknowntool" || agent.last.Previous != "Работа с ИИ и другое" {
+		t.Fatalf("the agent must be told what the user did before this window, got %+v", agent.last)
 	}
 }
 

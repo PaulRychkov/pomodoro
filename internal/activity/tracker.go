@@ -67,7 +67,7 @@ func DefaultOptions() Options {
 		FailTTL:     2 * time.Minute,
 		RestGrace:   30 * time.Second,
 		StartAfter:  time.Minute,
-		SwitchAfter: 3 * time.Minute,
+		SwitchAfter: time.Minute,
 		ResumeAfter: 6 * time.Second,
 		CreateAfter: 2 * time.Minute,
 		TreeTTL:     5 * time.Minute,
@@ -134,8 +134,8 @@ type Tracker struct {
 	seg             *models.ActivitySegment
 	segKey          string
 	flushedAt       time.Time
-	autoSessions    map[uuid.UUID]bool
 	autoPaused      *uuid.UUID
+	lastUseful      string
 	holdUntil       time.Time
 	lastSession     *uuid.UUID
 	lastCompleted   int
@@ -154,13 +154,12 @@ func NewTracker(opt Options, deps Deps) *Tracker {
 		deps.Log = zap.NewNop()
 	}
 	return &Tracker{
-		opt:          opt,
-		deps:         deps,
-		cache:        map[string]cached{},
-		byApp:        map[string]appVerdict{},
-		pending:      map[string]bool{},
-		autoSessions: map[uuid.UUID]bool{},
-		created:      map[string]time.Time{},
+		opt:     opt,
+		deps:    deps,
+		cache:   map[string]cached{},
+		byApp:   map[string]appVerdict{},
+		pending: map[string]bool{},
+		created: map[string]time.Time{},
 	}
 }
 
@@ -287,7 +286,7 @@ func (t *Tracker) verdictFor(ctx context.Context, s Sample, now time.Time) Verdi
 	if s.Remote {
 		return t.remoteVerdict(ctx, now)
 	}
-	if s.Own && t.verdict.Kind != "" {
+	if (s.Own || IsUtility(s.Window.App)) && t.verdict.Kind != "" {
 		return t.verdict
 	}
 	if s.Locked {
@@ -310,7 +309,7 @@ func (t *Tracker) verdictFor(ctx context.Context, s Sample, now time.Time) Verdi
 	pending := t.pending[key]
 	t.mu.Unlock()
 	if agent != nil && !pending && now.Sub(t.keySince) >= t.opt.Settle && agent.Ready() {
-		in := Input{Window: s.Window, Nodes: nodes}
+		in := Input{Window: s.Window, Nodes: nodes, Previous: t.lastUseful}
 		if agent.WantsScreenshot() && !s.Protected {
 			if shot, err := t.deps.Sampler.Shot(s.Window, shotWidth); err == nil {
 				in.Shot = shot
@@ -411,8 +410,14 @@ func (t *Tracker) observe(now time.Time, kind string, v Verdict) {
 		if t.productiveSince.IsZero() {
 			t.productiveSince = now
 		}
+		if v.Activity != "" {
+			t.lastUseful = v.Activity
+		}
 	case models.ActivityRest, models.ActivityIdle:
 		t.productiveSince = time.Time{}
+		if kind == models.ActivityRest {
+			t.lastUseful = ""
+		}
 	}
 	switch kind {
 	case models.ActivityRest:
@@ -537,6 +542,8 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 	}
 	b := v.Binding()
 	focus := st.SessionID != nil && st.Phase == engine.PhaseFocus
+	elsewhere := focus && productive && cfg.AutoFocus && b != nil && !sameBinding(st, *b)
+	switchDue := elsewhere && now.Sub(t.activitySince) >= t.opt.SwitchAfter
 	switch {
 	case focus && !st.Paused:
 		id := *st.SessionID
@@ -546,17 +553,17 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 			t.pause(ctx, now, id, lastInput)
 		case kind == models.ActivityRest && restLong:
 			t.pause(ctx, now, id, *t.restSince)
-		case productive && cfg.AutoFocus && t.autoSessions[id] && b != nil && !sameBinding(st, *b) &&
-			now.Sub(t.activitySince) >= t.opt.SwitchAfter:
+		case switchDue:
 			t.start(ctx, now, *b)
 		}
-	case focus && st.Paused && t.autoPaused != nil && *t.autoPaused == *st.SessionID:
+	case focus && st.Paused:
 		id := *st.SessionID
-		if !productive || productiveFor < t.opt.ResumeAfter {
+		if switchDue {
+			t.start(ctx, now, *b)
 			return
 		}
-		if cfg.AutoFocus && t.autoSessions[id] && b != nil && !sameBinding(st, *b) {
-			t.start(ctx, now, *b)
+		ours := t.autoPaused != nil && *t.autoPaused == id
+		if !ours || elsewhere || !productive || productiveFor < t.opt.ResumeAfter {
 			return
 		}
 		if err := t.deps.Control.Resume(ctx, id); err != nil {
@@ -628,7 +635,6 @@ func (t *Tracker) start(ctx context.Context, now time.Time, b engine.Binding) {
 		return
 	}
 	if id != nil {
-		t.autoSessions[*id] = true
 		t.lastSession = id
 		t.lastFocus = true
 	}

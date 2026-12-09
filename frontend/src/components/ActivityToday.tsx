@@ -14,7 +14,7 @@ const KIND_LABEL: Record<ActivityKind, string> = {
 const KIND_COLOR: Record<ActivityKind, string> = {
   useful: "bg-success/15 text-success",
   remote: "bg-primary/15 text-primary-dark",
-  rest: "bg-amber-100 text-amber-700",
+  rest: "bg-danger/10 text-danger",
   idle: "bg-slate-100 text-muted",
   unknown: "bg-slate-100 text-muted",
 };
@@ -108,7 +108,7 @@ export default function ActivityToday({ tracking }: { tracking: boolean }) {
         <ul data-testid="activity-list" className="mb-3 space-y-1 text-xs">
           {report.activities.slice(0, 6).map((a) => (
             <li key={a.kind + a.activity} className="flex items-center gap-2">
-              <span className={"h-2 w-2 shrink-0 rounded-full " + (a.kind === "rest" ? "bg-amber-500" : a.kind === "unknown" ? "bg-slate-300" : "bg-success")} />
+              <span className={"h-2 w-2 shrink-0 rounded-full " + (a.kind === "rest" ? "bg-danger" : a.kind === "unknown" ? "bg-slate-300" : a.kind === "remote" ? "bg-primary" : "bg-success")} />
               <span className="min-w-0 flex-1 truncate">{a.activity}</span>
               <span className="tabular-nums text-muted">{humanMinutes(a.seconds)}</span>
             </li>
@@ -129,7 +129,7 @@ export default function ActivityToday({ tracking }: { tracking: boolean }) {
                 </span>
                 <span className="min-w-0 flex-1 truncate text-muted">{i.activity || i.app}</span>
                 <span className="tabular-nums text-muted">{humanMinutes(i.seconds)}</span>
-                {i.paused_session && <span className="text-amber-700">пауза помидора</span>}
+                {i.paused_session && <span className="text-primary-dark">пауза помидора</span>}
               </li>
             ))}
           </ul>

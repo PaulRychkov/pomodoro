@@ -98,9 +98,10 @@ func (v Verdict) Productive() bool {
 }
 
 type Input struct {
-	Window Window
-	Nodes  []Node
-	Shot   []byte
+	Window   Window
+	Nodes    []Node
+	Shot     []byte
+	Previous string
 }
 
 type AgentStatus struct {

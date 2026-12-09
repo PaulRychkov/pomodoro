@@ -32,6 +32,17 @@ func IsOwnApp(app string) bool {
 	return ownApps[app]
 }
 
+var utilityApps = map[string]bool{
+	"explorer": true, "systemsettings": true, "taskmgr": true, "control": true, "mmc": true, "regedit": true,
+	"msiexec": true, "powermode": true, "throttlestop": true, "hwinfo64": true, "hwinfo": true, "cpuz": true,
+	"cpuz_x64": true, "gpu-z": true, "msiafterburner": true, "nvcplui": true, "searchhost": true,
+	"startmenuexperiencehost": true, "shellexperiencehost": true, "searchapp": true, "lockapp": true,
+}
+
+func IsUtility(app string) bool {
+	return utilityApps[app]
+}
+
 var devApps = map[string]bool{
 	"code": true, "code - insiders": true, "cursor": true, "windsurf": true, "zed": true,
 	"idea64": true, "goland64": true, "pycharm64": true, "webstorm64": true, "rider64": true, "clion64": true,

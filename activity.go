@@ -16,8 +16,6 @@ import (
 	"github.com/PaulRychkov/pomodoro/internal/store"
 )
 
-const remoteGuardInterval = 400 * time.Millisecond
-
 func (a *App) startActivity(ctx context.Context, st store.Store) {
 	var segments activity.SegmentStore
 	if db := store.DBOf(st); db != nil {
@@ -44,34 +42,6 @@ func (a *App) startActivity(ctx context.Context, st store.Store) {
 	go a.tracker.Run(ctx)
 }
 
-func (a *App) guardRemote(ctx context.Context) {
-	ticker := time.NewTicker(remoteGuardInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		w, err := a.sampler.Foreground()
-		if err != nil {
-			if err == activity.ErrUnsupported {
-				return
-			}
-			continue
-		}
-		protected := activity.IsRemoteClient(w.App, w.Class) || activity.IsProtected(w.App)
-		a.mu.Lock()
-		if protected != a.yielded {
-			a.yielded = protected
-			if a.mode != modeMain {
-				setOverlayTopmost(!protected)
-			}
-		}
-		a.mu.Unlock()
-	}
-}
-
 func (a *App) showRest(since time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -85,13 +55,10 @@ func (a *App) showRest(since time.Time) {
 		a.restPlacement = savePlacement()
 		a.mainW, a.mainH = runtime.WindowGetSize(a.ctx)
 	}
-	if a.yielded {
-		setOverlayTopmost(false)
-	}
 	showWithoutActivation()
 	setNoActivate(true)
 	runtime.WindowSetSize(a.ctx, restWidth, restHeight)
-	placeAtTopCenter(0, !a.yielded)
+	placeAtTopCenter(0)
 	a.mode = modeRest
 	runtime.EventsEmit(a.ctx, "activity:rest", since)
 	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeRest)
@@ -113,7 +80,7 @@ func (a *App) hideRest() {
 		runtime.WindowSetSize(a.ctx, a.mainW, a.mainH)
 	}
 	if !restorePlacement(a.restPlacement) {
-		setOverlayTopmost(false)
+		dropTopmost()
 	}
 	a.mode = modeMain
 	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeMain)

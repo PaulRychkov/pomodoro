@@ -40,7 +40,6 @@ var (
 
 	hwndTopmost   = ^uintptr(0)
 	hwndNoTopmost = ^uintptr(1)
-	hwndBottom    = uintptr(1)
 
 	ownWindowOnce sync.Once
 	ownWindowHwnd uintptr
@@ -89,14 +88,7 @@ func showWithoutActivation() {
 	}
 }
 
-func zOrderFor(topmost bool) uintptr {
-	if topmost {
-		return hwndTopmost
-	}
-	return hwndBottom
-}
-
-func placeAtTopCenter(hiddenFraction float64, topmost bool) bool {
+func placeAtTopCenter(hiddenFraction float64) bool {
 	hwnd := ownWindow()
 	if hwnd == 0 {
 		return false
@@ -115,16 +107,16 @@ func placeAtTopCenter(hiddenFraction float64, topmost bool) bool {
 	screen := info.RcMonitor
 	x := int(screen.Left + (screen.Right-screen.Left-width)/2)
 	y := int(screen.Top) - int(math.Round(float64(height)*hiddenFraction))
-	ok, _, _ := procSetWindowPos.Call(hwnd, zOrderFor(topmost), uintptr(x), uintptr(y), 0, 0, swpNoSize|swpNoActivate|swpShowWindow)
+	ok, _, _ := procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), uintptr(y), 0, 0, swpNoSize|swpNoActivate|swpShowWindow)
 	return ok != 0
 }
 
-func setOverlayTopmost(topmost bool) {
+func dropTopmost() {
 	hwnd := ownWindow()
 	if hwnd == 0 {
 		return
 	}
-	_, _, _ = procSetWindowPos.Call(hwnd, zOrderFor(topmost), 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	_, _, _ = procSetWindowPos.Call(hwnd, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 }
 
 type windowPlacement struct {
