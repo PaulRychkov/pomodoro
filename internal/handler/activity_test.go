@@ -1,10 +1,18 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/PaulRychkov/pomodoro/internal/activity"
+	"github.com/PaulRychkov/pomodoro/internal/browserhistory"
+	"github.com/PaulRychkov/pomodoro/internal/models"
 )
 
 func TestActivityEndpointsWithoutTracker(t *testing.T) {
@@ -36,6 +44,58 @@ func TestActivityEndpointsWithoutTracker(t *testing.T) {
 	w = env.do(t, http.MethodGet, "/api/v1/activity/status", nil)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"tracking":false`) {
 		t.Fatalf("status: %d %s", w.Code, w.Body.String())
+	}
+}
+
+type dayVisits struct {
+	visits []models.BrowserVisit
+}
+
+func (d dayVisits) ListVisits(_ context.Context, from, to time.Time) ([]models.BrowserVisit, error) {
+	var out []models.BrowserVisit
+	for _, v := range d.visits {
+		if !v.VisitedAt.Before(from) && v.VisitedAt.Before(to) {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+func TestActivityReportBrowserSectionAndTimeZone(t *testing.T) {
+	env := newEnv(t, nil)
+	w := env.do(t, http.MethodGet, "/api/v1/activity/report?date=2026-12-09&tz=Asia/Qyzylorda", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"browser":{"visits":[],"youtube":[],"by_domain":[]}`) {
+		t.Fatalf("report with tz: %d %s", w.Code, w.Body.String())
+	}
+	w = env.do(t, http.MethodGet, "/api/v1/rpc/activity-report?date=2026-12-09&tz=Mars/Olympus", nil)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"invalid_tz"`) {
+		t.Fatalf("unknown tz: %d %s", w.Code, w.Body.String())
+	}
+
+	late, _ := browserhistory.Normalize(models.BrowserVisit{
+		VisitedAt: time.Date(2026, 12, 9, 20, 10, 0, 0, time.UTC), URL: "https://youtu.be/night", Title: "Night talk - YouTube",
+		OriginDevice: "guid-phone", Browser: "chrome", DeviceID: "LAPTOP",
+	})
+	svc := &activity.Service{Visits: dayVisits{visits: []models.BrowserVisit{late}}}
+	router := gin.New()
+	router.GET("/api/v1/activity/report", ActivityReport(svc))
+
+	get := func(query string) string {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/activity/report?"+query, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", query, rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	if body := get("date=2026-12-10&tz=Asia/Qyzylorda"); !strings.Contains(body, `"youtube":[{"time":"2026-12-10T01:10:00+05:00","title":"Night talk","url":"https://youtu.be/night","origin":"synced","origin_device":"guid-phone"}]`) {
+		t.Fatalf("a night visit belongs to the next local day: %s", body)
+	}
+	if body := get("date=2026-12-09&tz=UTC"); !strings.Contains(body, `"time":"2026-12-09T20:10:00Z"`) {
+		t.Fatalf("the same visit on the UTC day: %s", body)
+	}
+	if body := get("date=2026-12-09&tz=Asia/Qyzylorda"); !strings.Contains(body, `"visits":[]`) {
+		t.Fatalf("the visit is outside the previous local day: %s", body)
 	}
 }
 

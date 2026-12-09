@@ -9,7 +9,7 @@ async function seed(request: import("@playwright/test").APIRequestContext, segme
 const minutes = (base: Date, m: number) => new Date(base.getTime() + m * 60_000).toISOString();
 
 test.describe("активность на ноутбуке", () => {
-  test("три флажка сохраняются, выключение слежения снимает автостарты", async ({ page, request }) => {
+  test("флажки сохраняются, выключение слежения снимает автостарты, но не историю браузера", async ({ page, request }) => {
     await reset(request, { now: "10:00" });
     const ui = new PomodoroPage(page);
     await ui.open();
@@ -17,18 +17,24 @@ test.describe("активность на ноутбуке", () => {
     const section = page.getByTestId("activity-section");
     await expect(section).toBeVisible();
     await expect(page.getByTestId("set-activity-track")).toHaveAttribute("data-checked", "false");
+    await expect(page.getByTestId("set-activity-browser-history")).toHaveAttribute("data-checked", "true");
 
     await page.getByTestId("set-activity-autofocus").click();
     await expect(page.getByTestId("set-activity-track")).toHaveAttribute("data-checked", "true");
     await page.getByTestId("set-activity-autobreak").click();
     await page.getByTestId("settings-save").click();
-    await expect.poll(async () => (await getSettings(request)).activity).toEqual({ track: true, auto_focus: true, auto_break: true });
+    await expect.poll(async () => (await getSettings(request)).activity).toEqual({ track: true, auto_focus: true, auto_break: true, browser_history: true });
 
     await page.getByTestId("set-activity-track").click();
     await expect(page.getByTestId("set-activity-autofocus")).toHaveAttribute("data-checked", "false");
     await expect(page.getByTestId("set-activity-autobreak")).toHaveAttribute("data-checked", "false");
     await page.getByTestId("settings-save").click();
-    await expect.poll(async () => (await getSettings(request)).activity).toEqual({ track: false, auto_focus: false, auto_break: false });
+    await expect.poll(async () => (await getSettings(request)).activity).toEqual({ track: false, auto_focus: false, auto_break: false, browser_history: true });
+
+    await page.getByTestId("set-activity-browser-history").click();
+    await expect(page.getByTestId("set-activity-browser-history")).toHaveAttribute("data-checked", "false");
+    await page.getByTestId("settings-save").click();
+    await expect.poll(async () => (await getSettings(request)).activity).toEqual({ track: false, auto_focus: false, auto_break: false, browser_history: false });
   });
 
   test("отчёт дня: полезное, отдых и неактивный экран с паузой помидора", async ({ page, request }) => {

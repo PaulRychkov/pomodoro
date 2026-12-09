@@ -129,6 +129,7 @@ export namespace activity {
 	    pomodoros_paused_by_inactivity: number;
 	    pomodoros_paused_by_rest: number;
 	    segments: number;
+	    browser: browserhistory.Report;
 	
 	    static createFrom(source: any = {}) {
 	        return new Report(source);
@@ -144,6 +145,7 @@ export namespace activity {
 	        this.pomodoros_paused_by_inactivity = source["pomodoros_paused_by_inactivity"];
 	        this.pomodoros_paused_by_rest = source["pomodoros_paused_by_rest"];
 	        this.segments = source["segments"];
+	        this.browser = this.convertValues(source["browser"], browserhistory.Report);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -236,6 +238,109 @@ export namespace activity {
 	        this.agent = this.convertValues(source["agent"], AgentStatus);
 	    }
 	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
+export namespace browserhistory {
+	
+	export class DomainTotal {
+	    domain: string;
+	    visits: number;
+	    seconds: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DomainTotal(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.domain = source["domain"];
+	        this.visits = source["visits"];
+	        this.seconds = source["seconds"];
+	    }
+	}
+	export class VisitEntry {
+	    time: string;
+	    url: string;
+	    title: string;
+	    domain: string;
+	    origin: string;
+	    origin_device: string;
+	    duration_seconds: number;
+	    browser: string;
+	    device_id: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new VisitEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.time = source["time"];
+	        this.url = source["url"];
+	        this.title = source["title"];
+	        this.domain = source["domain"];
+	        this.origin = source["origin"];
+	        this.origin_device = source["origin_device"];
+	        this.duration_seconds = source["duration_seconds"];
+	        this.browser = source["browser"];
+	        this.device_id = source["device_id"];
+	    }
+	}
+	export class YouTubeEntry {
+	    time: string;
+	    title: string;
+	    url: string;
+	    origin: string;
+	    origin_device: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new YouTubeEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.time = source["time"];
+	        this.title = source["title"];
+	        this.url = source["url"];
+	        this.origin = source["origin"];
+	        this.origin_device = source["origin_device"];
+	    }
+	}
+	export class Report {
+	    visits: VisitEntry[];
+	    youtube: YouTubeEntry[];
+	    by_domain: DomainTotal[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Report(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.visits = this.convertValues(source["visits"], VisitEntry);
+	        this.youtube = this.convertValues(source["youtube"], YouTubeEntry);
+	        this.by_domain = this.convertValues(source["by_domain"], DomainTotal);
+	    }
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -419,6 +524,7 @@ export namespace models {
 	    track: boolean;
 	    auto_focus: boolean;
 	    auto_break: boolean;
+	    browser_history: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ActivityConfig(source);
@@ -429,6 +535,7 @@ export namespace models {
 	        this.track = source["track"];
 	        this.auto_focus = source["auto_focus"];
 	        this.auto_break = source["auto_break"];
+	        this.browser_history = source["browser_history"];
 	    }
 	}
 	export class OverlayConfig {

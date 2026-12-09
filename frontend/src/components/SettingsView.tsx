@@ -240,7 +240,7 @@ function TimeInput({
 }
 
 function activityOf(s: Settings): ActivityConfig {
-  return s.activity ?? { track: false, auto_focus: false, auto_break: false };
+  return s.activity ?? { track: false, auto_focus: false, auto_break: false, browser_history: true };
 }
 
 export default function SettingsView({ settings, onSaved }: SettingsViewProps) {
@@ -309,7 +309,9 @@ export default function SettingsView({ settings, onSaved }: SettingsViewProps) {
           testid="set-activity-track"
           label="Следить за активностью"
           checked={Boolean(form.activity?.track)}
-          onChange={(v) => patch({ activity: v ? { ...activityOf(form), track: true } : { track: false, auto_focus: false, auto_break: false } })}
+          onChange={(v) =>
+            patch({ activity: v ? { ...activityOf(form), track: true } : { ...activityOf(form), track: false, auto_focus: false, auto_break: false } })
+          }
         />
         <Toggle
           testid="set-activity-autofocus"
@@ -322,6 +324,12 @@ export default function SettingsView({ settings, onSaved }: SettingsViewProps) {
           label="Автостарт перерывов по активности"
           checked={Boolean(form.activity?.auto_break)}
           onChange={(v) => patch({ activity: { ...activityOf(form), auto_break: v, track: v || Boolean(form.activity?.track) } })}
+        />
+        <Toggle
+          testid="set-activity-browser-history"
+          label="Собирать историю браузера (Google-аккаунт, YouTube)"
+          checked={form.activity?.browser_history !== false}
+          onChange={(v) => patch({ activity: { ...activityOf(form), browser_history: v } })}
         />
       </section>
 

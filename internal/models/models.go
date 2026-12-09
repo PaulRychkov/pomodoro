@@ -298,13 +298,29 @@ func DefaultSettings() Settings {
 		AutoStartFocus:       false,
 		SoundEnabled:         true,
 		Overlay:              DefaultOverlay(),
+		Activity:             DefaultActivityConfig(),
 	}
 }
 
 type ActivityConfig struct {
-	Track     bool `json:"track"`
-	AutoFocus bool `json:"auto_focus"`
-	AutoBreak bool `json:"auto_break"`
+	Track          bool `json:"track"`
+	AutoFocus      bool `json:"auto_focus"`
+	AutoBreak      bool `json:"auto_break"`
+	BrowserHistory bool `json:"browser_history"`
+}
+
+func DefaultActivityConfig() ActivityConfig {
+	return ActivityConfig{BrowserHistory: true}
+}
+
+func (c *ActivityConfig) UnmarshalJSON(data []byte) error {
+	type plainActivityConfig ActivityConfig
+	decoded := plainActivityConfig(DefaultActivityConfig())
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*c = ActivityConfig(decoded)
+	return nil
 }
 
 func (c ActivityConfig) Value() (driver.Value, error) {
@@ -316,7 +332,7 @@ func (c ActivityConfig) Value() (driver.Value, error) {
 }
 
 func (c *ActivityConfig) Scan(src any) error {
-	*c = ActivityConfig{}
+	*c = DefaultActivityConfig()
 	switch v := src.(type) {
 	case []byte:
 		return json.Unmarshal(v, c)
@@ -365,6 +381,40 @@ func (s ActivitySegment) Seconds() int {
 	}
 	return d
 }
+
+const (
+	BrowserVisitLocal  = "local"
+	BrowserVisitSynced = "synced"
+)
+
+type BrowserVisit struct {
+	VisitedAt       time.Time `gorm:"primaryKey;autoIncrement:false" json:"visited_at"`
+	URLHash         string    `gorm:"column:url_hash;primaryKey;autoIncrement:false" json:"-"`
+	DeviceID        string    `gorm:"not null" json:"device_id"`
+	Browser         string    `gorm:"not null" json:"browser"`
+	Profile         string    `gorm:"not null" json:"profile"`
+	URL             string    `gorm:"column:url;not null" json:"url"`
+	Title           string    `gorm:"not null" json:"title"`
+	Domain          string    `gorm:"not null" json:"domain"`
+	DurationSeconds int       `gorm:"not null" json:"duration_seconds"`
+	Transition      string    `gorm:"not null" json:"transition"`
+	Origin          string    `gorm:"not null" json:"origin"`
+	OriginDevice    string    `gorm:"not null" json:"origin_device"`
+	CreatedAt       time.Time `json:"-"`
+}
+
+func (BrowserVisit) TableName() string { return "browser_visits" }
+
+type BrowserHistoryCursor struct {
+	DeviceID  string `gorm:"primaryKey;autoIncrement:false"`
+	Browser   string `gorm:"primaryKey;autoIncrement:false"`
+	Profile   string `gorm:"primaryKey;autoIncrement:false"`
+	VisitTime int64  `gorm:"not null"`
+	VisitID   int64  `gorm:"not null"`
+	UpdatedAt time.Time
+}
+
+func (BrowserHistoryCursor) TableName() string { return "browser_history_cursors" }
 
 type OutboxEvent struct {
 	ID            uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`

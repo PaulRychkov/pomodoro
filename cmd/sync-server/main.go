@@ -16,7 +16,10 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
+	"github.com/PaulRychkov/pomodoro/internal/activity"
+	"github.com/PaulRychkov/pomodoro/internal/browserhistory"
 	"github.com/PaulRychkov/pomodoro/internal/config"
+	"github.com/PaulRychkov/pomodoro/internal/handler"
 	"github.com/PaulRychkov/pomodoro/internal/syncer"
 )
 
@@ -46,11 +49,13 @@ func main() {
 	}
 
 	svc := &syncer.Service{DB: db, Log: log}
+	reports := &activity.Service{Store: activity.GormStore{DB: db}, Visits: browserhistory.GormStore{DB: db}}
 
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
+	r.GET("/api/v1/activity/report", auth(token), handler.ActivityReport(reports))
 
 	sg := r.Group("/api/v1/sync", auth(token))
 	sg.GET("/changes", func(c *gin.Context) {

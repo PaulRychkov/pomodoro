@@ -73,6 +73,7 @@ export interface ActivityConfig {
   track: boolean;
   auto_focus: boolean;
   auto_break: boolean;
+  browser_history?: boolean;
 }
 
 export type ActivityKind = "useful" | "rest" | "idle" | "remote" | "unknown";
@@ -148,6 +149,33 @@ export interface ActivityReport {
   pomodoros_paused_by_inactivity: number;
   pomodoros_paused_by_rest: number;
   segments: number;
+  browser?: BrowserReport;
+}
+
+export interface BrowserVisit {
+  time: string;
+  url: string;
+  title: string;
+  domain: string;
+  origin: "local" | "synced";
+  origin_device: string;
+  duration_seconds: number;
+  browser: string;
+  device_id: string;
+}
+
+export interface YouTubeView {
+  time: string;
+  title: string;
+  url: string;
+  origin: "local" | "synced";
+  origin_device: string;
+}
+
+export interface BrowserReport {
+  visits: BrowserVisit[];
+  youtube: YouTubeView[];
+  by_domain: { domain: string; visits: number; seconds: number }[];
 }
 
 export interface Session {

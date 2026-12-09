@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -58,7 +59,26 @@ func (h *Handler) activityService() *activity.Service {
 }
 
 func (h *Handler) activityReport(c *gin.Context) {
-	r, err := h.activityService().Report(c.Request.Context(), c.Query("date"))
+	serveActivityReport(c, h.activityService())
+}
+
+func ActivityReport(svc *activity.Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		serveActivityReport(c, svc)
+	}
+}
+
+func serveActivityReport(c *gin.Context, svc *activity.Service) {
+	loc := time.Local
+	if name := strings.TrimSpace(c.Query("tz")); name != "" {
+		parsed, err := time.LoadLocation(name)
+		if err != nil {
+			writeError(c, http.StatusBadRequest, "invalid_tz", "tz must be an IANA time zone such as Asia/Qyzylorda")
+			return
+		}
+		loc = parsed
+	}
+	r, err := svc.ReportIn(c.Request.Context(), c.Query("date"), loc)
 	if errors.Is(err, activity.ErrBadDate) {
 		writeError(c, http.StatusBadRequest, "invalid_date", err.Error())
 		return

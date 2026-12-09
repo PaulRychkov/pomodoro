@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/PaulRychkov/pomodoro/internal/activity"
+	"github.com/PaulRychkov/pomodoro/internal/browserhistory"
+	"github.com/PaulRychkov/pomodoro/internal/browserhistory/chromium"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/plan"
@@ -19,8 +22,12 @@ import (
 
 func (a *App) startActivity(ctx context.Context, st store.Store) {
 	var segments activity.SegmentStore
+	var visits activity.VisitSource
 	if db := store.DBOf(st); db != nil {
 		segments = activity.GormStore{DB: db}
+		visitStore := browserhistory.GormStore{DB: db}
+		visits = visitStore
+		a.startBrowserHistory(ctx, visitStore)
 	}
 	agent := activity.NewAgent(activity.AgentConfig{
 		URL:         a.cfg.Agent.URL,
@@ -39,8 +46,27 @@ func (a *App) startActivity(ctx context.Context, st store.Store) {
 		Settings: func() models.ActivityConfig { return eng.Settings().Activity },
 		Log:      a.log.Named("activity"),
 	})
-	a.activity = &activity.Service{Store: segments, Tracker: a.tracker}
+	a.activity = &activity.Service{Store: segments, Visits: visits, Tracker: a.tracker}
 	go a.tracker.Run(ctx)
+}
+
+func (a *App) startBrowserHistory(ctx context.Context, visits browserhistory.GormStore) {
+	eng := a.engine
+	collector := chromium.NewCollector(chromium.Options{
+		Browsers: chromium.DefaultBrowsers(os.Getenv("LOCALAPPDATA")),
+		DeviceID: collectingDeviceID(),
+		Interval: a.cfg.BrowserHistory.Interval,
+		Backfill: a.cfg.BrowserHistory.Backfill,
+	}, visits, func() bool { return eng.Settings().Activity.BrowserHistory }, a.log.Named("browser"))
+	go collector.Run(ctx)
+}
+
+func collectingDeviceID() string {
+	name, err := os.Hostname()
+	if err != nil || strings.TrimSpace(name) == "" {
+		return "unknown"
+	}
+	return strings.TrimSpace(name)
 }
 
 func (a *App) showRest(since time.Time) {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/PaulRychkov/pomodoro/internal/browserhistory"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 )
 
@@ -41,14 +42,15 @@ type InactiveInterval struct {
 }
 
 type Report struct {
-	Date           string             `json:"date"`
-	Totals         KindTotals         `json:"totals"`
-	Activities     []ActivityTotal    `json:"activities"`
-	Apps           []AppTotal         `json:"apps"`
-	InactiveScreen []InactiveInterval `json:"inactive_screen"`
-	PausedByIdle   int                `json:"pomodoros_paused_by_inactivity"`
-	PausedByRest   int                `json:"pomodoros_paused_by_rest"`
-	Segments       int                `json:"segments"`
+	Date           string                `json:"date"`
+	Totals         KindTotals            `json:"totals"`
+	Activities     []ActivityTotal       `json:"activities"`
+	Apps           []AppTotal            `json:"apps"`
+	InactiveScreen []InactiveInterval    `json:"inactive_screen"`
+	PausedByIdle   int                   `json:"pomodoros_paused_by_inactivity"`
+	PausedByRest   int                   `json:"pomodoros_paused_by_rest"`
+	Segments       int                   `json:"segments"`
+	Browser        browserhistory.Report `json:"browser"`
 }
 
 type SessionActivity struct {
@@ -111,7 +113,10 @@ func clip(s models.ActivitySegment, from, to time.Time) int {
 }
 
 func BuildReport(date string, from, to time.Time, segs []models.ActivitySegment) Report {
-	r := Report{Date: date, Activities: []ActivityTotal{}, Apps: []AppTotal{}, InactiveScreen: []InactiveInterval{}, Segments: len(segs)}
+	r := Report{
+		Date: date, Activities: []ActivityTotal{}, Apps: []AppTotal{}, InactiveScreen: []InactiveInterval{}, Segments: len(segs),
+		Browser: browserhistory.EmptyReport(),
+	}
 	acts := map[[2]string]*ActivityTotal{}
 	apps := map[[2]string]*AppTotal{}
 	for _, s := range segs {

@@ -7,13 +7,19 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/PaulRychkov/pomodoro/internal/browserhistory"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 )
 
 var ErrBadDate = errors.New("date must be YYYY-MM-DD")
 
+type VisitSource interface {
+	ListVisits(ctx context.Context, from, to time.Time) ([]models.BrowserVisit, error)
+}
+
 type Service struct {
 	Store   SegmentStore
+	Visits  VisitSource
 	Tracker *Tracker
 	Now     func() time.Time
 }
@@ -26,10 +32,17 @@ func (s *Service) now() time.Time {
 }
 
 func (s *Service) Report(ctx context.Context, date string) (Report, error) {
-	if date == "" {
-		date = s.now().Local().Format("2006-01-02")
+	return s.ReportIn(ctx, date, time.Local)
+}
+
+func (s *Service) ReportIn(ctx context.Context, date string, loc *time.Location) (Report, error) {
+	if loc == nil {
+		loc = time.Local
 	}
-	from, err := time.ParseInLocation("2006-01-02", date, time.Local)
+	if date == "" {
+		date = s.now().In(loc).Format("2006-01-02")
+	}
+	from, err := time.ParseInLocation("2006-01-02", date, loc)
 	if err != nil {
 		return Report{}, ErrBadDate
 	}
@@ -46,7 +59,15 @@ func (s *Service) Report(ctx context.Context, date string) (Report, error) {
 			segs = withCurrent(segs, cur)
 		}
 	}
-	return BuildReport(date, from, to, segs), nil
+	r := BuildReport(date, from, to, segs)
+	if s.Visits != nil {
+		visits, err := s.Visits.ListVisits(ctx, from, to)
+		if err != nil {
+			return Report{}, err
+		}
+		r.Browser = browserhistory.BuildReport(visits, loc)
+	}
+	return r, nil
 }
 
 func (s *Service) Session(ctx context.Context, sessionID uuid.UUID) (SessionActivity, error) {

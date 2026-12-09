@@ -12,18 +12,24 @@ import (
 )
 
 type Config struct {
-	HTTPPort     int
-	Database     Database
-	Kafka        Kafka
-	TasksBaseURL string
-	TasksSource  string
-	LogLevel     string
-	LogDir       string
-	SyncToken    string
-	SyncURL      string
-	SyncInterval time.Duration
-	Agent        Agent
-	RemoteWork   string
+	HTTPPort       int
+	Database       Database
+	Kafka          Kafka
+	TasksBaseURL   string
+	TasksSource    string
+	LogLevel       string
+	LogDir         string
+	SyncToken      string
+	SyncURL        string
+	SyncInterval   time.Duration
+	Agent          Agent
+	RemoteWork     string
+	BrowserHistory BrowserHistory
+}
+
+type BrowserHistory struct {
+	Interval time.Duration
+	Backfill time.Duration
 }
 
 type Agent struct {
@@ -107,6 +113,8 @@ func Load() (Config, error) {
 	v.SetDefault("agent_max_calls", 1000)
 	v.SetDefault("agent_screenshots", true)
 	v.SetDefault("activity_remote_work", "Работа")
+	v.SetDefault("browser_history_interval_seconds", 300)
+	v.SetDefault("browser_history_backfill_days", 14)
 
 	cfg := Config{
 		HTTPPort: v.GetInt("http_port"),
@@ -139,6 +147,10 @@ func Load() (Config, error) {
 			Screenshots: v.GetBool("agent_screenshots"),
 		},
 		RemoteWork: v.GetString("activity_remote_work"),
+		BrowserHistory: BrowserHistory{
+			Interval: time.Duration(v.GetInt("browser_history_interval_seconds")) * time.Second,
+			Backfill: time.Duration(v.GetInt("browser_history_backfill_days")) * 24 * time.Hour,
+		},
 	}
 	if cfg.HTTPPort < 1 || cfg.HTTPPort > 65535 {
 		return Config{}, fmt.Errorf("validate config: invalid http port %d", cfg.HTTPPort)
