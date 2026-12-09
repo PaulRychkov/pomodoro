@@ -40,15 +40,15 @@ type Classifier interface {
 }
 
 type Options struct {
-	Tick        time.Duration
-	ThumbEvery  int
-	Thresholds  Thresholds
-	Settle      time.Duration
-	CacheTTL    time.Duration
-	FailTTL     time.Duration
-	RestGrace   time.Duration
-	StartAfter  time.Duration
-	SwitchAfter time.Duration
+	Tick       time.Duration
+	ThumbEvery int
+	Thresholds Thresholds
+	Settle     time.Duration
+	CacheTTL   time.Duration
+	FailTTL    time.Duration
+	RestGrace  time.Duration
+	StartAfter time.Duration
+
 	ResumeAfter time.Duration
 	CreateAfter time.Duration
 	TreeTTL     time.Duration
@@ -61,15 +61,15 @@ type Options struct {
 
 func DefaultOptions() Options {
 	return Options{
-		Tick:        2 * time.Second,
-		ThumbEvery:  3,
-		Thresholds:  DefaultThresholds(),
-		Settle:      5 * time.Second,
-		CacheTTL:    10 * time.Minute,
-		FailTTL:     2 * time.Minute,
-		RestGrace:   10 * time.Second,
-		StartAfter:  10 * time.Second,
-		SwitchAfter: 10 * time.Second,
+		Tick:       2 * time.Second,
+		ThumbEvery: 3,
+		Thresholds: DefaultThresholds(),
+		Settle:     5 * time.Second,
+		CacheTTL:   10 * time.Minute,
+		FailTTL:    2 * time.Minute,
+		RestGrace:  10 * time.Second,
+		StartAfter: 10 * time.Second,
+
 		ResumeAfter: 6 * time.Second,
 		CreateAfter: 30 * time.Second,
 		TreeTTL:     5 * time.Minute,
@@ -536,16 +536,6 @@ func (t *Tracker) closeSegment(ctx context.Context, now time.Time) {
 	t.segKey = ""
 }
 
-func sameBinding(st engine.State, b engine.Binding) bool {
-	if b.Task != nil {
-		return st.Task != nil && st.Task.ExternalID == b.Task.ExternalID
-	}
-	if b.Label != nil {
-		return st.Task == nil && st.Label != nil && normalize(*st.Label) == normalize(*b.Label)
-	}
-	return false
-}
-
 func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict, lastInput time.Time, cfg models.ActivityConfig, st engine.State) {
 	restLong := t.restSince != nil && now.Sub(*t.restSince) >= t.opt.RestGrace
 	switch {
@@ -568,8 +558,6 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 	}
 	b := v.Binding()
 	focus := st.SessionID != nil && st.Phase == engine.PhaseFocus
-	elsewhere := focus && productive && cfg.AutoFocus && b != nil && !sameBinding(st, *b)
-	switchDue := elsewhere && now.Sub(t.activitySince) >= t.opt.SwitchAfter
 	switch {
 	case focus && !st.Paused:
 		id := *st.SessionID
@@ -579,17 +567,11 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 			t.pause(ctx, now, id, lastInput)
 		case kind == models.ActivityRest && restLong:
 			t.pause(ctx, now, id, *t.restSince)
-		case switchDue:
-			t.start(ctx, now, *b)
 		}
 	case focus && st.Paused:
 		id := *st.SessionID
-		if switchDue {
-			t.start(ctx, now, *b)
-			return
-		}
 		ours := t.autoPaused != nil && *t.autoPaused == id
-		if !ours || elsewhere || !productive || productiveFor < t.opt.ResumeAfter {
+		if !ours || !productive || productiveFor < t.opt.ResumeAfter {
 			return
 		}
 		if err := t.deps.Control.Resume(ctx, id); err != nil {

@@ -131,6 +131,13 @@ func (c activityControl) Snapshot() engine.State {
 
 func (c activityControl) StartActivity(ctx context.Context, b engine.Binding) (*uuid.UUID, error) {
 	a := c.app
+	if idx, ok := a.parkedSlot(ctx, b); ok {
+		err := a.plan.StartSlot(ctx, idx)
+		if err == nil {
+			return a.engine.Snapshot().SessionID, nil
+		}
+		a.log.Warn("продолжение отложенного помидора", zap.Int("idx", idx), zap.Error(err))
+	}
 	if idx, ok := a.slotFor(ctx, b); ok {
 		err := a.plan.StartSlot(ctx, idx)
 		if err == nil {
@@ -166,6 +173,30 @@ func (c activityControl) HideRest() {
 
 func (c activityControl) Publish(st activity.Status) {
 	runtime.EventsEmit(c.app.ctx, "activity:status", st)
+}
+
+func (a *App) parkedSlot(ctx context.Context, b engine.Binding) (int, bool) {
+	slots, err := a.plan.Day(ctx, false)
+	if err != nil {
+		return 0, false
+	}
+	return firstParked(slots, b)
+}
+
+func firstParked(slots []plan.SlotView, b engine.Binding) (int, bool) {
+	found, idx := false, 0
+	for _, s := range slots {
+		if s.SessionState != plan.SessionPaused || s.Overflow {
+			continue
+		}
+		if b.Task != nil && s.Task != nil && s.Task.ExternalID == b.Task.ExternalID {
+			return s.Idx, true
+		}
+		if !found {
+			found, idx = true, s.Idx
+		}
+	}
+	return idx, found
 }
 
 func (a *App) slotFor(ctx context.Context, b engine.Binding) (int, bool) {
