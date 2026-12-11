@@ -60,18 +60,20 @@ func main() {
 	app := NewApp(cfg, log, launch)
 
 	err = wails.Run(&options.App{
-		Title:     "Pomodoro",
-		Width:     mainDefaultW,
-		Height:    mainDefaultH,
-		MinWidth:  60,
-		MinHeight: 60,
-		Frameless: true,
+		Title:       "Pomodoro",
+		Width:       mainDefaultW,
+		Height:      mainDefaultH,
+		MinWidth:    60,
+		MinHeight:   restHeight,
+		Frameless:   true,
+		StartHidden: launch.afterPID > 0,
 		AssetServer: &assetserver.Options{
 			Assets:  assets,
 			Handler: &soundHandler{app: app},
 		},
 		BackgroundColour:   &options.RGBA{R: 0, G: 0, B: 0, A: 0},
 		OnStartup:          app.startup,
+		OnDomReady:         app.domReady,
 		OnShutdown:         app.onShutdown,
 		Logger:             wailsLog{log: log.Named("wails")},
 		LogLevel:           wailslogger.INFO,

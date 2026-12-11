@@ -160,9 +160,21 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (mode === "overlay" && state && state.phase === "idle") {
-      void api.exitOverlay();
+    if (mode !== "overlay" || !state || state.phase !== "idle") {
+      return;
     }
+    let current = true;
+    api
+      .getState()
+      .then((settled) => {
+        if (current && settled.phase === "idle") {
+          void api.exitOverlay();
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
   }, [mode, state]);
 
   const [plan, setPlan] = useState<PlanSlot[]>([]);

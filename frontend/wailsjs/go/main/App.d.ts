@@ -9,6 +9,8 @@ import {main} from '../models';
 
 export function AssignPreset(arg1:number,arg2:string):Promise<Array<plan.ScheduleEntry>>;
 
+export function BeginOverlayDrag(arg1:number,arg2:number):Promise<void>;
+
 export function ChooseSoundFile():Promise<string>;
 
 export function DeletePreset(arg1:string):Promise<Array<models.Preset>>;
@@ -49,11 +51,15 @@ export function Minimise():Promise<void>;
 
 export function Pause():Promise<engine.State>;
 
+export function Pong(arg1:number):Promise<void>;
+
 export function Quit():Promise<void>;
 
 export function RefreshDayPlan():Promise<Array<plan.SlotView>>;
 
 export function Relabel(arg1:string,arg2:engine.Binding):Promise<models.Session>;
+
+export function ReportFrontendError(arg1:string):Promise<void>;
 
 export function Resume():Promise<engine.State>;
 

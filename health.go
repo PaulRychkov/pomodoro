@@ -40,6 +40,14 @@ func (h *health) refresh(at time.Time) {
 	h.mu.Unlock()
 }
 
+func (h *health) arm(at time.Time) {
+	h.mu.Lock()
+	if h.lastPong.IsZero() {
+		h.lastPong = at
+	}
+	h.mu.Unlock()
+}
+
 func (h *health) last() time.Time {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -113,6 +121,7 @@ func (a *App) watchHealth(ctx context.Context) {
 		}
 		if now.Sub(lastPing) >= healthPingEvery {
 			lastPing = now
+			a.health.arm(now)
 			runtime.EventsEmit(a.ctx, healthPingEvent, a.health.nextSeq())
 		}
 		switch policy.page(now, a.health.last()) {

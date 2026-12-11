@@ -45,12 +45,12 @@ const (
 	modeRest          = "rest"
 	restWidth         = 140
 	restHeight        = 24
-	overlayPanelMaxW  = 420
-	overlayPanelMaxH  = 520
 	overlayHoverPoll  = 200 * time.Millisecond
+	topmostPoll       = 500 * time.Millisecond
 	overlayHoverDwell = 2
 	overlayHoverEvent = "overlay:hover"
 	apiListenRetry    = 5 * time.Second
+	firstShowWait     = 20 * time.Second
 )
 
 type App struct {
@@ -62,6 +62,8 @@ type App struct {
 	plan          *plan.Service
 	log           *zap.Logger
 	ready         chan struct{}
+	pageShown     chan struct{}
+	pageOnce      sync.Once
 	initMu        sync.Mutex
 	initErr       error
 	stopInit      context.CancelFunc
@@ -83,8 +85,13 @@ type App struct {
 	restPlacement windowPlacement
 	restSince     time.Time
 	panelOpen     bool
+	cardW         int
+	cardH         int
+	placedSize    int
 	hovered       bool
 	hoverWatch    bool
+	topWatch      bool
+	dragging      bool
 }
 
 type StatePush struct {
@@ -97,6 +104,7 @@ func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs) *App {
 		cfg:       cfg,
 		log:       log,
 		ready:     make(chan struct{}),
+		pageShown: make(chan struct{}),
 		mode:      modeMain,
 		sampler:   activity.NewSampler(uint32(os.Getpid())),
 		winq:      make(chan func(), windowQueueSize),
@@ -188,6 +196,12 @@ func (a *App) attachNotifier() {
 			}()
 		case "day_rolled", "stopped":
 			go a.refreshPlan(false)
+		case "settings":
+			go func() {
+				a.refreshPlan(true)
+				a.engine.PlanChanged()
+				a.applyOverlaySettings()
+			}()
 		}
 	})
 }
@@ -239,7 +253,11 @@ func (a *App) initBackend() error {
 	backendCtx, cancel := context.WithCancel(context.Background())
 
 	eng := engine.New(st, engine.SystemClock())
-	if err := eng.Init(backendCtx); err != nil {
+	initEngine := eng.Init
+	if a.restarted {
+		initEngine = eng.InitAfterRestart
+	}
+	if err := initEngine(backendCtx); err != nil {
 		cancel()
 		closeStore(st)
 		return err
@@ -284,6 +302,7 @@ func (a *App) initBackend() error {
 					if _, err := a.plan.Day(c, true); err != nil {
 						a.log.Warn("пересборка плана после синхронизации", zap.Error(err))
 					}
+					eng.PlanChanged()
 				}
 			}
 			go cl.Run(backendCtx)
@@ -444,13 +463,16 @@ func (a *App) SaveSettings(s models.Settings) (models.Settings, error) {
 	if _, err := a.plan.Day(a.ctx, true); err != nil {
 		a.log.Warn("пересборка плана после смены настроек", zap.Error(err))
 	}
-	a.mu.Lock()
-	if a.mode == modeOverlay {
-		a.panelOpen = false
-		a.resizeOverlayLocked(0, 0)
-	}
-	a.mu.Unlock()
+	a.engine.PlanChanged()
 	return saved, nil
+}
+
+func (a *App) applyOverlaySettings() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mode == modeOverlay && a.overlaySize() != a.placedSize {
+		a.relayoutOverlayLocked()
+	}
 }
 
 func (a *App) ChooseSoundFile() (string, error) {
@@ -484,31 +506,59 @@ func (a *App) EnterOverlay() error {
 	return nil
 }
 
+func (a *App) domReady(context.Context) {
+	a.pageOnce.Do(func() { close(a.pageShown) })
+}
+
 func (a *App) restoreOverlayAfterRestart() {
 	if !a.restarted {
 		return
+	}
+	select {
+	case <-a.pageShown:
+	case <-time.After(firstShowWait):
+		a.log.Warn("оверлей после перезапуска: страница не загрузилась", zap.Duration("waited", firstShowWait))
 	}
 	if st := a.engine.Snapshot(); st.SessionID != nil && st.Phase == engine.PhaseFocus {
 		if err := a.EnterOverlay(); err != nil {
 			a.log.Warn("оверлей после перезапуска", zap.Error(err))
 		}
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mode == modeMain {
+		a.showMainLocked(a.mainPlacement, false, true)
 	}
 }
 
+func (a *App) overlaySize() int {
+	return a.engine.Settings().Overlay.Size
+}
+
+func (a *App) overlayLayoutLocked() overlayLayout {
+	if a.panelOpen {
+		return layoutOverlay(a.overlaySize(), a.cardW, a.cardH)
+	}
+	return layoutOverlay(a.overlaySize(), 0, 0)
+}
+
 func (a *App) layoutOverlayLocked() {
-	size := a.engine.Settings().Overlay.Size
 	a.panelOpen = false
 	a.hovered = false
+	l := a.overlayLayoutLocked()
+	a.placedSize = a.overlaySize()
 	a.window(func() {
 		setNoActivate(false)
 		showWithoutActivation()
-		if !placeAtTopCenter(size, size, overlayHiddenTop) {
-			runtime.WindowSetSize(a.ctx, size, size)
+		if !placeOverlay(l, overlayHiddenTop) {
+			runtime.WindowSetSize(a.ctx, l.FrameW, l.FrameH)
 			runtime.WindowSetAlwaysOnTop(a.ctx, true)
 		}
 	})
 	a.log.Info("окно: оверлей", zap.String("from", a.mode))
 	a.mode = modeOverlay
+	a.watchTopmostLocked()
 	if !a.hoverWatch {
 		a.hoverWatch = true
 		go a.watchOverlayHover()
@@ -516,11 +566,19 @@ func (a *App) layoutOverlayLocked() {
 	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeOverlay)
 }
 
-func overlayFrame(size, panelW, panelH int) (int, int) {
-	if panelW <= 0 || panelH <= 0 {
-		return size, size
-	}
-	return max(size, min(panelW, overlayPanelMaxW)), size + min(panelH, overlayPanelMaxH)
+func (a *App) relayoutOverlayLocked() {
+	l := a.overlayLayoutLocked()
+	a.placedSize = a.overlaySize()
+	a.window(func() {
+		if !resizeOverlayKeepingCircle(l) {
+			runtime.WindowSetSize(a.ctx, l.FrameW, l.FrameH)
+		}
+	})
+}
+
+func (a *App) revealOverlayLocked() {
+	l := a.overlayLayoutLocked()
+	a.window(func() { setOverlayRegion(l) })
 }
 
 func (a *App) SetOverlayPanel(width, height int) error {
@@ -533,8 +591,10 @@ func (a *App) SetOverlayPanel(width, height int) error {
 		return nil
 	}
 	if width <= 0 || height <= 0 {
-		a.panelOpen = false
-		a.resizeOverlayLocked(0, 0)
+		if a.panelOpen {
+			a.panelOpen = false
+			a.revealOverlayLocked()
+		}
 		return nil
 	}
 	if !a.hovered {
@@ -542,26 +602,60 @@ func (a *App) SetOverlayPanel(width, height int) error {
 		return nil
 	}
 	a.panelOpen = true
-	a.resizeOverlayLocked(width, height)
+	a.cardW, a.cardH = width, height
+	a.revealOverlayLocked()
 	return nil
 }
 
-func (a *App) resizeOverlayLocked(width, height int) {
-	size := a.engine.Settings().Overlay.Size
-	w, h := overlayFrame(size, width, height)
-	a.window(func() {
-		if !resizeKeepingTopCenter(w, h) {
-			runtime.WindowSetSize(a.ctx, w, h)
+func (a *App) BeginOverlayDrag(clientX, clientY float64) {
+	a.mu.Lock()
+	if a.mode != modeOverlay || a.dragging {
+		a.mu.Unlock()
+		return
+	}
+	a.dragging = true
+	a.mu.Unlock()
+	go func() {
+		moved := followCursorDrag(clientX, clientY)
+		a.mu.Lock()
+		a.dragging = false
+		a.mu.Unlock()
+		if moved {
+			a.log.Info("окно: круг перенесён")
 		}
-	})
+	}()
+}
+
+func (a *App) watchTopmostLocked() {
+	if a.topWatch {
+		return
+	}
+	a.topWatch = true
+	go a.watchTopmost()
+}
+
+func (a *App) watchTopmost() {
+	ticker := time.NewTicker(topmostPoll)
+	defer ticker.Stop()
+	for range ticker.C {
+		a.mu.Lock()
+		if a.mode != modeOverlay && a.mode != modeRest {
+			a.topWatch = false
+			a.mu.Unlock()
+			return
+		}
+		a.mu.Unlock()
+		if coveredByTopmost() {
+			raiseAboveTopmost()
+		}
+	}
 }
 
 func (a *App) watchOverlayHover() {
 	ticker := time.NewTicker(overlayHoverPoll)
 	defer ticker.Stop()
-	streak := 0
+	inStreak, outStreak := 0, 0
 	for range ticker.C {
-		inside, known := cursorOverOwnWindow()
 		a.mu.Lock()
 		if a.mode != modeOverlay {
 			a.hoverWatch = false
@@ -569,24 +663,31 @@ func (a *App) watchOverlayHover() {
 			a.mu.Unlock()
 			return
 		}
+		l := a.overlayLayoutLocked()
+		a.mu.Unlock()
+		inside, known := cursorInOverlay(l)
 		if !known {
-			a.mu.Unlock()
 			continue
 		}
 		if inside {
-			streak++
+			inStreak, outStreak = inStreak+1, 0
 		} else {
-			streak = 0
+			inStreak, outStreak = 0, outStreak+1
+		}
+		a.mu.Lock()
+		if a.mode != modeOverlay {
+			a.mu.Unlock()
+			continue
 		}
 		switch {
-		case inside && !a.hovered && streak >= overlayHoverDwell:
+		case inside && !a.hovered && inStreak >= overlayHoverDwell:
 			a.hovered = true
 			runtime.EventsEmit(a.ctx, overlayHoverEvent, true)
-		case !inside && a.hovered:
+		case !inside && a.hovered && outStreak >= overlayLeaveDwell:
 			a.hovered = false
 			if a.panelOpen {
 				a.panelOpen = false
-				a.resizeOverlayLocked(0, 0)
+				a.revealOverlayLocked()
 			}
 			runtime.EventsEmit(a.ctx, overlayHoverEvent, false)
 		}
@@ -608,8 +709,11 @@ func (a *App) ExitOverlay() error {
 }
 
 func (a *App) showMainLocked(p windowPlacement, center, belowForeground bool) {
+	a.panelOpen = false
+	a.hovered = false
 	a.window(func() {
 		setNoActivate(false)
+		clearWindowRegion()
 		if !restoreMainWindow(p, center, belowForeground) {
 			runtime.WindowSetAlwaysOnTop(a.ctx, false)
 			runtime.WindowSetSize(a.ctx, mainDefaultW, mainDefaultH)

@@ -149,14 +149,19 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
   return (
     <div
       data-testid="overlay"
-      className="draggable group flex h-screen w-screen select-none flex-col items-center"
+      className="no-drag group flex h-screen w-screen select-none flex-col items-center"
     >
       <div
-        className="draggable relative shrink-0"
+        data-testid="overlay-circle"
+        className="no-drag relative shrink-0 cursor-move"
         style={{ width: o.size, height: o.size }}
+        onPointerDown={(e) => {
+          if (e.button !== 0 || e.detail > 1 || (e.target as HTMLElement).closest("button")) return;
+          void api.beginOverlayDrag(e.clientX, e.clientY);
+        }}
         onDoubleClick={() => void api.exitOverlay()}
       >
-        <div className="draggable" style={{ opacity: o.circle_opacity }}>
+        <div style={{ opacity: o.circle_opacity }}>
           <TimerPie
             size={o.size}
             fraction={fraction}
@@ -195,7 +200,10 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
           </div>
         )}
         {active && (
-          <div className="no-drag absolute inset-x-0 bottom-1 flex justify-center gap-2 opacity-0 transition group-hover:opacity-100">
+          <div
+            className="no-drag absolute inset-x-0 bottom-1 flex justify-center gap-2 opacity-0 transition group-hover:opacity-100"
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
             <div className="flex gap-2" style={{ opacity: o.buttons_opacity }}>
               <button
                 data-testid="overlay-btn-pause"

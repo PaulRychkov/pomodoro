@@ -82,15 +82,19 @@ func (a *App) showRest(since time.Time) {
 		a.restPlacement = savePlacement()
 		a.mainPlacement = a.restPlacement
 	}
+	a.panelOpen = false
+	a.hovered = false
 	a.window(func() {
 		setNoActivate(true)
 		showWithoutActivation()
+		clearWindowRegion()
 		if !placeAtTopCenter(restWidth, restHeight, 0) {
 			runtime.WindowSetSize(a.ctx, restWidth, restHeight)
 		}
 	})
 	a.log.Info("окно: отдых", zap.String("from", a.mode), zap.Time("since", since))
 	a.mode = modeRest
+	a.watchTopmostLocked()
 	runtime.EventsEmit(a.ctx, "activity:rest", since)
 	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeRest)
 }

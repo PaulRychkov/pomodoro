@@ -51,7 +51,7 @@ func startSelf(args []string, show uint16) error {
 }
 
 func relaunchSelf(restarts int) error {
-	return startSelf(relaunchArgs(os.Getpid(), restarts), swShowMinNoActive)
+	return startSelf(relaunchArgs(os.Getpid(), restarts), swShowNoActivate)
 }
 
 func waitProcessExit(pid int, timeout time.Duration) bool {

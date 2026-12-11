@@ -6,6 +6,10 @@ export function AssignPreset(arg1, arg2) {
   return window['go']['main']['App']['AssignPreset'](arg1, arg2);
 }
 
+export function BeginOverlayDrag(arg1, arg2) {
+  return window['go']['main']['App']['BeginOverlayDrag'](arg1, arg2);
+}
+
 export function ChooseSoundFile() {
   return window['go']['main']['App']['ChooseSoundFile']();
 }
@@ -86,6 +90,10 @@ export function Pause() {
   return window['go']['main']['App']['Pause']();
 }
 
+export function Pong(arg1) {
+  return window['go']['main']['App']['Pong'](arg1);
+}
+
 export function Quit() {
   return window['go']['main']['App']['Quit']();
 }
@@ -96,6 +104,10 @@ export function RefreshDayPlan() {
 
 export function Relabel(arg1, arg2) {
   return window['go']['main']['App']['Relabel'](arg1, arg2);
+}
+
+export function ReportFrontendError(arg1) {
+  return window['go']['main']['App']['ReportFrontendError'](arg1);
 }
 
 export function Resume() {

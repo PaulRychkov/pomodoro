@@ -135,3 +135,25 @@ func TestMainWindowNeverRestoresToAnIconOrOverlaySize(t *testing.T) {
 		})
 	}
 }
+
+func TestPageThatNeverAnswersIsReloaded(t *testing.T) {
+	var h health
+	p := newHangPolicy()
+	start := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	if got := p.page(start, h.last()); got != hangNone {
+		t.Fatalf("before the first ping: %v", got)
+	}
+	h.arm(start)
+	h.arm(start.Add(15 * time.Second))
+	if got := p.page(start.Add(74*time.Second), h.last()); got != hangNone {
+		t.Fatalf("too early: %v", got)
+	}
+	if got := p.page(start.Add(76*time.Second), h.last()); got != hangReload {
+		t.Fatalf("a page silent since the first ping must be reloaded, got %v", got)
+	}
+	h.pong(start.Add(80 * time.Second))
+	h.arm(start.Add(90 * time.Second))
+	if got := p.page(start.Add(100*time.Second), h.last()); got != hangNone {
+		t.Fatalf("an answering page is healthy: %v", got)
+	}
+}

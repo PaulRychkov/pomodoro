@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -21,11 +22,22 @@ const (
 	swpNoActivate           = 0x0010
 	swpShowWindow           = 0x0040
 	swpAsyncWindowPos       = 0x4000
+	swpNoSendChanging       = 0x0400
 	gwlExStyle              = -20
 	wsExNoActivate          = 0x08000000
 	wmNull                  = 0x0000
 	smtoAbortIfHung         = 0x0002
 	smtoErrorOnExit         = 0x0020
+	rgnOr                   = 2
+	gwHwndPrev              = 3
+	wsExTopmost             = 0x00000008
+	swpNoOwnerZOrder        = 0x0200
+	maxWindowsAbove         = 256
+	swpNoZOrder             = 0x0004
+	vkLButton               = 0x01
+	keyDownBit              = 0x8000
+	dragThreshold           = 3
+	dragPoll                = 8 * time.Millisecond
 )
 
 var (
@@ -46,6 +58,14 @@ var (
 	procGetDpiForWindow          = user32.NewProc("GetDpiForWindow")
 	procGetCursorPos             = user32.NewProc("GetCursorPos")
 	procSendMessageTimeoutW      = user32.NewProc("SendMessageTimeoutW")
+	procSetWindowRgn             = user32.NewProc("SetWindowRgn")
+	procGetWindow                = user32.NewProc("GetWindow")
+	procGetAsyncKeyState         = user32.NewProc("GetAsyncKeyState")
+	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
+	gdi32                        = syscall.NewLazyDLL("gdi32.dll")
+	procCreateRectRgn            = gdi32.NewProc("CreateRectRgn")
+	procCombineRgn               = gdi32.NewProc("CombineRgn")
+	procDeleteObject             = gdi32.NewProc("DeleteObject")
 
 	hwndTopmost   = ^uintptr(0)
 	hwndNoTopmost = ^uintptr(1)
@@ -165,10 +185,114 @@ func placeAtTopCenter(width, height int, hiddenFraction float64) bool {
 	screen := info.RcMonitor
 	x := screen.Left + (screen.Right-screen.Left-w)/2
 	y := screen.Top - int32(math.Round(float64(h)*hiddenFraction))
+	return setWindowPosAsync(hwnd, hwndTopmost, winRect{Left: x, Top: y, Right: x + w, Bottom: y + h}, swpShowWindow|swpNoSendChanging)
+}
+
+func pixelRect(r cssRect, scale float64) winRect {
+	return winRect{
+		Left:   int32(math.Floor(r.X * scale)),
+		Top:    int32(math.Floor(r.Y * scale)),
+		Right:  int32(math.Ceil((r.X + r.W) * scale)),
+		Bottom: int32(math.Ceil((r.Y + r.H) * scale)),
+	}
+}
+
+func rectRegion(r winRect) uintptr {
+	h, _, _ := procCreateRectRgn.Call(uintptr(int(r.Left)), uintptr(int(r.Top)), uintptr(int(r.Right)), uintptr(int(r.Bottom)))
+	return h
+}
+
+func setOverlayRegion(l overlayLayout) bool {
+	hwnd := ownWindow()
+	if hwnd == 0 {
+		return false
+	}
+	scale := windowScale(hwnd)
+	rgn := rectRegion(pixelRect(l.Circle, scale))
+	if rgn == 0 {
+		return false
+	}
+	if !l.Card.empty() {
+		if card := rectRegion(pixelRect(l.Card, scale)); card != 0 {
+			_, _, _ = procCombineRgn.Call(rgn, rgn, card, rgnOr)
+			_, _, _ = procDeleteObject.Call(card)
+		}
+	}
+	if ok, _, _ := procSetWindowRgn.Call(hwnd, rgn, 1); ok == 0 {
+		_, _, _ = procDeleteObject.Call(rgn)
+		return false
+	}
+	return true
+}
+
+func clearWindowRegion() {
+	if hwnd := ownWindow(); hwnd != 0 {
+		_, _, _ = procSetWindowRgn.Call(hwnd, 0, 1)
+	}
+}
+
+type overlayAnchor struct {
+	mu     sync.Mutex
+	set    bool
+	center int32
+	top    int32
+}
+
+var anchor overlayAnchor
+
+func (a *overlayAnchor) place(center, top int32) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.set, a.center, a.top = true, center, top
+}
+
+func (a *overlayAnchor) get() (center, top int32, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.center, a.top, a.set
+}
+
+func placeOverlay(l overlayLayout, hiddenFraction float64) bool {
+	hwnd := ownWindow()
+	if hwnd == 0 {
+		return false
+	}
+	info, ok := monitorOf(hwnd)
+	if !ok {
+		return false
+	}
+	scale := windowScale(hwnd)
+	w, h := scaled(l.FrameW, scale), scaled(l.FrameH, scale)
+	circle := scaled(int(l.Circle.H), scale)
+	screen := info.RcMonitor
+	x := screen.Left + (screen.Right-screen.Left-w)/2
+	y := screen.Top - int32(math.Round(float64(circle)*hiddenFraction))
+	anchor.place(x+w/2, y)
+	setOverlayRegion(l)
 	return setWindowPosAsync(hwnd, hwndTopmost, winRect{Left: x, Top: y, Right: x + w, Bottom: y + h}, swpShowWindow)
 }
 
-func cursorOverOwnWindow() (inside, known bool) {
+func resizeOverlayKeepingCircle(l overlayLayout) bool {
+	hwnd := ownWindow()
+	if hwnd == 0 {
+		return false
+	}
+	center, top, ok := anchor.get()
+	if !ok {
+		window, known := windowRect(hwnd)
+		if !known {
+			return false
+		}
+		center, top = (window.Left+window.Right)/2, window.Top
+	}
+	scale := windowScale(hwnd)
+	w, h := scaled(l.FrameW, scale), scaled(l.FrameH, scale)
+	x := center - w/2
+	setOverlayRegion(l)
+	return setWindowPosAsync(hwnd, hwndTopmost, winRect{Left: x, Top: top, Right: x + w, Bottom: top + h}, swpShowWindow)
+}
+
+func cursorInOverlay(l overlayLayout) (inside, known bool) {
 	hwnd := ownWindow()
 	if hwnd == 0 {
 		return false, false
@@ -181,22 +305,8 @@ func cursorOverOwnWindow() (inside, known bool) {
 	if ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&p))); ok == 0 {
 		return false, false
 	}
-	return p.X >= window.Left && p.X < window.Right && p.Y >= window.Top && p.Y < window.Bottom, true
-}
-
-func resizeKeepingTopCenter(width, height int) bool {
-	hwnd := ownWindow()
-	if hwnd == 0 {
-		return false
-	}
-	window, ok := windowRect(hwnd)
-	if !ok {
-		return false
-	}
 	scale := windowScale(hwnd)
-	w, h := scaled(width, scale), scaled(height, scale)
-	x := (window.Left+window.Right)/2 - w/2
-	return setWindowPosAsync(hwnd, hwndTopmost, winRect{Left: x, Top: window.Top, Right: x + w, Bottom: window.Top + h}, swpShowWindow)
+	return l.hovered(float64(p.X-window.Left)/scale, float64(p.Y-window.Top)/scale), true
 }
 
 type windowPlacement struct {
@@ -294,4 +404,89 @@ func uiResponds(timeoutMs uint32) (responsive, known bool) {
 	var result uintptr
 	ok, _, _ := procSendMessageTimeoutW.Call(hwnd, wmNull, 0, 0, smtoAbortIfHung|smtoErrorOnExit, uintptr(timeoutMs), uintptr(unsafe.Pointer(&result)))
 	return ok != 0, true
+}
+
+func coveredByTopmost() bool {
+	hwnd := ownWindow()
+	if hwnd == 0 {
+		return false
+	}
+	own, ok := windowRect(hwnd)
+	if !ok {
+		return false
+	}
+	probe := winPoint{X: (own.Left + own.Right) / 2, Y: own.Top + 2}
+	if info, ok := monitorOf(hwnd); ok && probe.Y < info.RcMonitor.Top+2 {
+		probe.Y = info.RcMonitor.Top + 2
+	}
+	cur := hwnd
+	for i := 0; i < maxWindowsAbove; i++ {
+		prev, _, _ := procGetWindow.Call(cur, gwHwndPrev)
+		if prev == 0 {
+			return false
+		}
+		cur = prev
+		if visible, _, _ := procIsWindowVisible.Call(prev); visible == 0 {
+			continue
+		}
+		exIndex := int32(gwlExStyle)
+		ex, _, _ := procGetWindowLongPtrW.Call(prev, uintptr(exIndex))
+		if ex&wsExTopmost == 0 {
+			return false
+		}
+		r, ok := windowRect(prev)
+		if ok && r.Right-r.Left >= own.Right-own.Left && probe.X >= r.Left && probe.X < r.Right && probe.Y >= r.Top && probe.Y < r.Bottom {
+			return true
+		}
+	}
+	return false
+}
+
+func raiseAboveTopmost() {
+	if hwnd := ownWindow(); hwnd != 0 {
+		_, _, _ = procSetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpNoOwnerZOrder|swpAsyncWindowPos)
+	}
+}
+
+func leftButtonDown() bool {
+	state, _, _ := procGetAsyncKeyState.Call(vkLButton)
+	return state&keyDownBit != 0
+}
+
+func followCursorDrag(clientX, clientY float64) bool {
+	hwnd := ownWindow()
+	if hwnd == 0 {
+		return false
+	}
+	start, ok := windowRect(hwnd)
+	if !ok {
+		return false
+	}
+	if center, top, placed := anchor.get(); placed {
+		width, height := start.Right-start.Left, start.Bottom-start.Top
+		start = winRect{Left: center - width/2, Top: top, Right: center - width/2 + width, Bottom: top + height}
+	}
+	scale := windowScale(hwnd)
+	press := winPoint{X: start.Left + int32(math.Round(clientX*scale)), Y: start.Top + int32(math.Round(clientY*scale))}
+	w, h := start.Right-start.Left, start.Bottom-start.Top
+	moved := false
+	ticker := time.NewTicker(dragPoll)
+	defer ticker.Stop()
+	for range ticker.C {
+		if !leftButtonDown() {
+			return moved
+		}
+		var p winPoint
+		if ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&p))); ok == 0 {
+			continue
+		}
+		dx, dy := p.X-press.X, p.Y-press.Y
+		if !moved && dx <= dragThreshold && dx >= -dragThreshold && dy <= dragThreshold && dy >= -dragThreshold {
+			continue
+		}
+		moved = true
+		anchor.place(start.Left+dx+w/2, start.Top+dy)
+		setWindowPosAsync(hwnd, 0, winRect{Left: start.Left + dx, Top: start.Top + dy, Right: start.Left + dx + w, Bottom: start.Top + dy + h}, swpNoSize|swpNoZOrder|swpNoOwnerZOrder)
+	}
+	return moved
 }
