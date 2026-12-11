@@ -81,7 +81,7 @@ func init() {
 		})
 	})
 
-	register("window.minimise-restore", "Minimise; an external focus start shows the overlay from the minimised state; stop returns the normal main window", func(t *T) {
+	register("window.minimise-restore", "Minimise; an external focus start shows the overlay from the minimised state; stop keeps the overlay, a double click returns the normal main window", func(t *T) {
 		app := t.Launch(AppOpts{})
 		app.Click("btn-minimise")
 		t.Eventually(5*time.Second, "minimised", func() (bool, string) {
@@ -94,10 +94,49 @@ func init() {
 		if _, err := app.REST.Stop(""); err != nil {
 			t.Fatalf("stop: %v", err)
 		}
-		app.WaitMode("main", 8*time.Second)
+		app.WaitState(6*time.Second, "idle", func(s State) bool { return s.Phase == "idle" })
+		t.StaysOverlay(app, 2*time.Second, "after the stop")
+		app.ToMain()
 		t.Eventually(5*time.Second, "main window restored", func() (bool, string) {
 			w, ok := app.Window()
 			return ok && w.Visible && !w.Iconic && !w.Topmost && w.W == t.b.px(980) && w.H == t.b.px(700), fmt.Sprintf("%+v", w)
+		})
+	})
+
+	register("window.main-position-kept", "The main window reopens where the user moved it: after the overlay and after a restart", func(t *T) {
+		app := t.Launch(AppOpts{})
+		w0 := app.MustWindow()
+		x, y, ok := app.ScreenPoint("header")
+		if !ok {
+			t.Fatalf("no header on screen")
+		}
+		dx, dy := -t.b.px(160), t.b.px(60)
+		if err := t.b.Agent.Drag(x, y, x+dx, y+dy, 400); err != nil {
+			t.Fatalf("drag: %v", err)
+		}
+		var moved Window
+		t.Eventually(5*time.Second, "main window moved", func() (bool, string) {
+			w, _ := app.Window()
+			moved = w
+			return w.X-w0.X <= dx/2 && w.Y-w0.Y >= dy/2 && w.W == w0.W && w.H == w0.H, fmt.Sprintf("%+v from %+v", w, w0)
+		})
+		t.Sleep(3 * time.Second)
+		app.Click("btn-focus")
+		app.WaitMode("overlay", 6*time.Second)
+		t.expectCircleAtTop(app, 180)
+		app.ToMain()
+		t.Eventually(5*time.Second, "main window back at the moved place", func() (bool, string) {
+			w, _ := app.Window()
+			return abs32(w.X-moved.X) <= 2 && abs32(w.Y-moved.Y) <= 2 && w.W == moved.W && w.H == moved.H, fmt.Sprintf("%+v, want %+v", w, moved)
+		})
+		if _, err := app.REST.Stop(""); err != nil {
+			t.Fatalf("stop: %v", err)
+		}
+		app.Kill()
+		app = t.Launch(AppOpts{Keep: true})
+		t.Eventually(5*time.Second, "main window after a restart at the moved place", func() (bool, string) {
+			w, _ := app.Window()
+			return w.Visible && abs32(w.X-moved.X) <= 2 && abs32(w.Y-moved.Y) <= 2 && w.W == moved.W && w.H == moved.H, fmt.Sprintf("%+v, want %+v", w, moved)
 		})
 	})
 
@@ -204,7 +243,8 @@ func init() {
 		if _, err := app.REST.Stop(""); err != nil {
 			t.Fatalf("stop: %v", err)
 		}
-		app.WaitMode("main", 8*time.Second)
+		app.WaitState(6*time.Second, "idle", func(s State) bool { return s.Phase == "idle" })
+		app.ToMain()
 		row := fmt.Sprintf(`[data-testid="session-row"][data-id="%s"]`, st.Session())
 		sel := `[data-testid="session-row"]`
 		if ok, _ := app.CDP.Exists(row); ok {

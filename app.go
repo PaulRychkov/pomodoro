@@ -92,6 +92,9 @@ type App struct {
 	hoverWatch    bool
 	topWatch      bool
 	dragging      bool
+	prefs         windowPrefs
+	prefsPath     string
+	userWindow    uintptr
 }
 
 type StatePush struct {
@@ -100,17 +103,31 @@ type StatePush struct {
 }
 
 func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs) *App {
+	path := windowPrefsPath()
+	prefs := loadWindowPrefs(path)
+	var main windowPlacement
+	if prefs.Main != nil {
+		main = placementFromRect(*prefs.Main)
+	}
+	var user uintptr
+	if launch.afterPID > 0 {
+		user = foregroundWindow()
+	}
 	return &App{
-		cfg:       cfg,
-		log:       log,
-		ready:     make(chan struct{}),
-		pageShown: make(chan struct{}),
-		mode:      modeMain,
-		sampler:   activity.NewSampler(uint32(os.Getpid())),
-		winq:      make(chan func(), windowQueueSize),
-		startedAt: time.Now(),
-		restarts:  launch.restarts,
-		restarted: launch.afterPID > 0,
+		prefs:         prefs,
+		prefsPath:     path,
+		mainPlacement: main,
+		userWindow:    user,
+		cfg:           cfg,
+		log:           log,
+		ready:         make(chan struct{}),
+		pageShown:     make(chan struct{}),
+		mode:          modeMain,
+		sampler:       activity.NewSampler(uint32(os.Getpid())),
+		winq:          make(chan func(), windowQueueSize),
+		startedAt:     time.Now(),
+		restarts:      launch.restarts,
+		restarted:     launch.afterPID > 0,
 	}
 }
 
@@ -118,6 +135,10 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	initCtx, cancel := context.WithCancel(context.Background())
 	a.stopInit = cancel
+	if !a.restarted && placeMainAtStart(a.mainPlacement) {
+		a.log.Info("окно: главное на сохранённом месте")
+	}
+	go a.watchMainPlacement()
 	go a.runWindowOps()
 	go a.watchHealth(initCtx)
 	go a.connectBackend(initCtx)
@@ -502,6 +523,7 @@ func (a *App) EnterOverlay() error {
 		return nil
 	}
 	a.mainPlacement = savePlacement()
+	a.rememberMainLocked(a.mainPlacement)
 	a.layoutOverlayLocked()
 	return nil
 }
@@ -519,6 +541,7 @@ func (a *App) restoreOverlayAfterRestart() {
 	case <-time.After(firstShowWait):
 		a.log.Warn("оверлей после перезапуска: страница не загрузилась", zap.Duration("waited", firstShowWait))
 	}
+	defer func() { go a.guardUserFocus() }()
 	if st := a.engine.Snapshot(); st.SessionID != nil && st.Phase == engine.PhaseFocus {
 		if err := a.EnterOverlay(); err != nil {
 			a.log.Warn("оверлей после перезапуска", zap.Error(err))
@@ -551,7 +574,7 @@ func (a *App) layoutOverlayLocked() {
 	a.window(func() {
 		setNoActivate(false)
 		showWithoutActivation()
-		if !placeOverlay(l, overlayHiddenTop) {
+		if !placeOverlay(l, overlayHiddenTop, a.prefs.Overlay) {
 			runtime.WindowSetSize(a.ctx, l.FrameW, l.FrameH)
 			runtime.WindowSetAlwaysOnTop(a.ctx, true)
 		}
@@ -619,6 +642,9 @@ func (a *App) BeginOverlayDrag(clientX, clientY float64) {
 		moved := followCursorDrag(clientX, clientY)
 		a.mu.Lock()
 		a.dragging = false
+		if center, top, ok := overlayAnchorNow(); moved && ok {
+			a.rememberOverlayLocked(center, top)
+		}
 		a.mu.Unlock()
 		if moved {
 			a.log.Info("окно: круг перенесён")
@@ -704,7 +730,7 @@ func (a *App) ExitOverlay() error {
 	a.panelOpen = false
 	p := a.mainPlacement
 	p.minimised = false
-	a.showMainLocked(p, true, false)
+	a.showMainLocked(p, !p.valid, false)
 	return nil
 }
 
@@ -732,9 +758,20 @@ func (a *App) GetMode() string {
 }
 
 func (a *App) Minimise() {
+	a.captureMain()
 	a.window(func() { runtime.WindowMinimise(a.ctx) })
 }
 
 func (a *App) Quit() {
+	a.captureMain()
 	runtime.Quit(a.ctx)
+}
+
+func (a *App) captureMain() {
+	p, ok := visibleMainPlacement()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ok && a.mode == modeMain {
+		a.rememberMainLocked(p)
+	}
 }

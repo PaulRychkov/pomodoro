@@ -10,6 +10,7 @@ interface OverlayProps {
   state: State;
   remaining: number;
   settings: Settings;
+  onStart: () => void;
 }
 
 const SESSION_EVERY_MS = 15000;
@@ -101,10 +102,18 @@ function PartList({ breakdown, dots, testid }: { breakdown: UsefulBreakdown; dot
   );
 }
 
-export default function Overlay({ state, remaining, settings }: OverlayProps) {
+export default function Overlay({ state, remaining, settings, onStart }: OverlayProps) {
   const o = settings.overlay;
   const active = state.phase !== "idle";
-  const fraction = active && state.planned_seconds > 0 ? remaining / state.planned_seconds : 0;
+  const fraction = active ? (state.planned_seconds > 0 ? remaining / state.planned_seconds : 0) : 1;
+  const idleSeconds =
+    state.next_planned_seconds > 0
+      ? state.next_planned_seconds
+      : state.next_phase === "focus"
+        ? settings.focus_duration_seconds
+        : state.next_phase === "long_break"
+          ? settings.long_break_seconds
+          : settings.short_break_seconds;
   const isBreak = state.phase === "short_break" || state.phase === "long_break";
   const isFocus = state.phase === "focus";
   const color = isBreak ? "#5DC9E2" : "#00ADD8";
@@ -180,7 +189,7 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
             </span>
           </div>
         )}
-        {o.show_time && active && (
+        {o.show_time && (
           <div
             className="pointer-events-none absolute inset-0 flex items-center justify-center"
             style={{ opacity: o.digits_opacity }}
@@ -194,9 +203,26 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
                 textShadow: "0 0 8px rgba(255,255,255,0.95), 0 1px 3px rgba(255,255,255,0.95)",
               }}
             >
-              {state.paused ? "⏸ " : ""}
-              {fmt(remaining)}
+              {active && state.paused ? "⏸ " : ""}
+              {fmt(active ? remaining : idleSeconds)}
             </span>
+          </div>
+        )}
+        {!active && (
+          <div
+            className="no-drag absolute inset-x-0 bottom-1 flex justify-center gap-2 opacity-0 transition group-hover:opacity-100"
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex gap-2" style={{ opacity: o.buttons_opacity }}>
+              <button
+                data-testid="overlay-btn-start"
+                className="rounded-full bg-slate-800/80 p-1.5 text-white hover:bg-primary"
+                title="Начать фокус"
+                onClick={onStart}
+              >
+                <Play size={14} />
+              </button>
+            </div>
           </div>
         )}
         {active && (
@@ -291,7 +317,7 @@ export default function Overlay({ state, remaining, settings }: OverlayProps) {
             </p>
           )}
           <p className="mt-1.5 truncate border-t border-slate-100 pt-1.5 text-[10px] text-muted">
-            {isBreak ? "Перерыв" : taskTitle ?? "Фокус"} · двойной клик или F9 — развернуть
+            {isBreak ? "Перерыв" : active ? taskTitle ?? "Фокус" : "Готов к фокусу"} · двойной клик или F9 — развернуть
           </p>
         </div>
       )}

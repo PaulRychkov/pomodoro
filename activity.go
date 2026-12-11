@@ -81,6 +81,7 @@ func (a *App) showRest(since time.Time) {
 	if a.mode == modeMain {
 		a.restPlacement = savePlacement()
 		a.mainPlacement = a.restPlacement
+		a.rememberMainLocked(a.mainPlacement)
 	}
 	a.panelOpen = false
 	a.hovered = false
@@ -88,7 +89,7 @@ func (a *App) showRest(since time.Time) {
 		setNoActivate(true)
 		showWithoutActivation()
 		clearWindowRegion()
-		if !placeAtTopCenter(restWidth, restHeight, 0) {
+		if !placeRestPill(restWidth, restHeight, a.overlaySize(), a.prefs.Overlay) {
 			runtime.WindowSetSize(a.ctx, restWidth, restHeight)
 		}
 	})
@@ -106,7 +107,7 @@ func (a *App) hideRest() {
 		return
 	}
 	st := a.engine.Snapshot()
-	if st.SessionID != nil && (a.restPrev == modeOverlay || st.Phase == engine.PhaseFocus) {
+	if a.restPrev == modeOverlay || (st.SessionID != nil && st.Phase == engine.PhaseFocus) {
 		a.layoutOverlayLocked()
 		return
 	}

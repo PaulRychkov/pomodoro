@@ -188,6 +188,14 @@ func (t *T) Foreground() Window {
 	return info.Foreground
 }
 
+func (t *T) StaysOverlay(app *App, d time.Duration, what string) bool {
+	return t.Holds(d, "only the overlay "+what, func() (bool, string) {
+		w, ok := app.Window()
+		mode := app.Mode()
+		return mode == "overlay" && ok && w.Visible && w.Topmost && w.W < t.b.px(600), fmt.Sprintf("mode %s window %+v", mode, w)
+	})
+}
+
 func (t *T) KeepsForeground(pid int, d time.Duration, what string) bool {
 	return t.Holds(d, what, func() (bool, string) {
 		fg := t.Foreground()

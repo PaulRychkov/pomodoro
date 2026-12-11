@@ -186,6 +186,22 @@ func (c *CDP) Rect(selector string) (DomRect, error) {
 	return out, err
 }
 
+type Target struct {
+	X, Y, VW, VH float64
+	Found, Hit   bool
+}
+
+func (c *CDP) Target(selector string) (Target, error) {
+	var out Target
+	err := c.Eval(`(() => { const e = document.querySelector(`+jsString(selector)+`); if (!e) return {Found:false};
+		const r = e.getBoundingClientRect(); const x = r.x + r.width/2, y = r.y + r.height/2;
+		const vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
+		const inView = x >= 0 && y >= 0 && x < vw && y < vh;
+		const at = inView ? document.elementFromPoint(x, y) : null;
+		return {Found:true, X:x, Y:y, VW:vw, VH:vh, Hit: !!at && (e === at || e.contains(at))}; })()`, &out)
+	return out, err
+}
+
 func (c *CDP) Text(selector string) (string, error) {
 	var out string
 	err := c.Eval(`(() => { const e = document.querySelector(`+jsString(selector)+`); return e ? e.textContent : null; })()`, &out)

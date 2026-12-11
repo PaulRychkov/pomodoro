@@ -17,6 +17,9 @@ const (
 	swShowNoActivate        = 4
 	swShowMinNoActive       = 7
 	monitorDefaultToNearest = 2
+	monitorDefaultToNull    = 0
+	mainGrabCSS             = 16
+	foregroundPoll          = 50 * time.Millisecond
 	swpNoSize               = 0x0001
 	swpNoMove               = 0x0002
 	swpNoActivate           = 0x0010
@@ -62,6 +65,9 @@ var (
 	procGetWindow                = user32.NewProc("GetWindow")
 	procGetAsyncKeyState         = user32.NewProc("GetAsyncKeyState")
 	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
+	procMonitorFromPoint         = user32.NewProc("MonitorFromPoint")
+	procSetForegroundWindow      = user32.NewProc("SetForegroundWindow")
+	procIsWindow                 = user32.NewProc("IsWindow")
 	gdi32                        = syscall.NewLazyDLL("gdi32.dll")
 	procCreateRectRgn            = gdi32.NewProc("CreateRectRgn")
 	procCombineRgn               = gdi32.NewProc("CombineRgn")
@@ -171,7 +177,7 @@ func showWithoutActivation() {
 	}
 }
 
-func placeAtTopCenter(width, height int, hiddenFraction float64) bool {
+func placeRestPill(width, height, circle int, pref *screenPoint) bool {
 	hwnd := ownWindow()
 	if hwnd == 0 {
 		return false
@@ -184,7 +190,13 @@ func placeAtTopCenter(width, height int, hiddenFraction float64) bool {
 	w, h := scaled(width, scale), scaled(height, scale)
 	screen := info.RcMonitor
 	x := screen.Left + (screen.Right-screen.Left-w)/2
-	y := screen.Top - int32(math.Round(float64(h)*hiddenFraction))
+	y := screen.Top
+	if pref != nil {
+		if m, found := monitorAt(pref.X, pref.Y+scaled(circle, scale)/2); found {
+			x = min(max(pref.X-w/2, m.RcMonitor.Left), m.RcMonitor.Right-w)
+			y = max(pref.Y, m.RcMonitor.Top)
+		}
+	}
 	return setWindowPosAsync(hwnd, hwndTopmost, winRect{Left: x, Top: y, Right: x + w, Bottom: y + h}, swpShowWindow|swpNoSendChanging)
 }
 
@@ -252,7 +264,7 @@ func (a *overlayAnchor) get() (center, top int32, ok bool) {
 	return a.center, a.top, a.set
 }
 
-func placeOverlay(l overlayLayout, hiddenFraction float64) bool {
+func placeOverlay(l overlayLayout, hiddenFraction float64, pref *screenPoint) bool {
 	hwnd := ownWindow()
 	if hwnd == 0 {
 		return false
@@ -267,6 +279,9 @@ func placeOverlay(l overlayLayout, hiddenFraction float64) bool {
 	screen := info.RcMonitor
 	x := screen.Left + (screen.Right-screen.Left-w)/2
 	y := screen.Top - int32(math.Round(float64(circle)*hiddenFraction))
+	if pref != nil && pointOnScreen(pref.X, pref.Y+circle/2) {
+		x, y = pref.X-w/2, pref.Y
+	}
 	anchor.place(x+w/2, y)
 	setOverlayRegion(l)
 	return setWindowPosAsync(hwnd, hwndTopmost, winRect{Left: x, Top: y, Right: x + w, Bottom: y + h}, swpShowWindow)
@@ -355,7 +370,7 @@ func restoreMainWindow(p windowPlacement, center, belowForeground bool) bool {
 	w, h = saneMainSize(w, h, scale)
 	work := info.RcWork
 	x, y := work.Left+(work.Right-work.Left-w)/2, work.Top+(work.Bottom-work.Top-h)/2
-	if !center && p.valid && sameSize(p.rect, w, h) {
+	if !center && p.valid && sameSize(p.rect, w, h) && pointOnScreen((p.rect.Left+p.rect.Right)/2, p.rect.Top+scaled(mainGrabCSS, scale)) {
 		x, y = p.rect.Left, p.rect.Top
 	}
 	if isIconic(hwnd) && !p.minimised {
@@ -489,4 +504,97 @@ func followCursorDrag(clientX, clientY float64) bool {
 		setWindowPosAsync(hwnd, 0, winRect{Left: start.Left + dx, Top: start.Top + dy, Right: start.Left + dx + w, Bottom: start.Top + dy + h}, swpNoSize|swpNoZOrder|swpNoOwnerZOrder)
 	}
 	return moved
+}
+
+func monitorAt(x, y int32) (monitorInfo, bool) {
+	m, _, _ := procMonitorFromPoint.Call(uintptr(uint32(x))|uintptr(uint32(y))<<32, monitorDefaultToNull)
+	if m == 0 {
+		return monitorInfo{}, false
+	}
+	info := monitorInfo{CbSize: uint32(unsafe.Sizeof(monitorInfo{}))}
+	ok, _, _ := procGetMonitorInfoW.Call(m, uintptr(unsafe.Pointer(&info)))
+	return info, ok != 0
+}
+
+func pointOnScreen(x, y int32) bool {
+	m, _, _ := procMonitorFromPoint.Call(uintptr(uint32(x))|uintptr(uint32(y))<<32, monitorDefaultToNull)
+	return m != 0
+}
+
+func overlayAnchorNow() (center, top int32, ok bool) {
+	return anchor.get()
+}
+
+func placementFromRect(r screenRect) windowPlacement {
+	return windowPlacement{rect: winRect{Left: r.Left, Top: r.Top, Right: r.Right, Bottom: r.Bottom}, valid: r.Right > r.Left && r.Bottom > r.Top}
+}
+
+func placementRect(p windowPlacement) (screenRect, bool) {
+	if !p.valid || p.rect.Right <= p.rect.Left || p.rect.Bottom <= p.rect.Top {
+		return screenRect{}, false
+	}
+	return screenRect{Left: p.rect.Left, Top: p.rect.Top, Right: p.rect.Right, Bottom: p.rect.Bottom}, true
+}
+
+func visibleMainPlacement() (windowPlacement, bool) {
+	hwnd := ownWindow()
+	if hwnd == 0 || isIconic(hwnd) {
+		return windowPlacement{}, false
+	}
+	if visible, _, _ := procIsWindowVisible.Call(hwnd); visible == 0 {
+		return windowPlacement{}, false
+	}
+	exIndex := int32(gwlExStyle)
+	if ex, _, _ := procGetWindowLongPtrW.Call(hwnd, uintptr(exIndex)); ex&wsExTopmost != 0 {
+		return windowPlacement{}, false
+	}
+	r, ok := windowRect(hwnd)
+	if !ok {
+		return windowPlacement{}, false
+	}
+	if w, h := saneMainSize(r.Right-r.Left, r.Bottom-r.Top, windowScale(hwnd)); !sameSize(r, w, h) {
+		return windowPlacement{}, false
+	}
+	return windowPlacement{rect: r, valid: true}, true
+}
+
+func placeMainAtStart(p windowPlacement) bool {
+	hwnd := ownWindow()
+	if hwnd == 0 || !p.valid {
+		return false
+	}
+	scale := windowScale(hwnd)
+	w, h := saneMainSize(p.rect.Right-p.rect.Left, p.rect.Bottom-p.rect.Top, scale)
+	if !sameSize(p.rect, w, h) || !pointOnScreen((p.rect.Left+p.rect.Right)/2, p.rect.Top+scaled(mainGrabCSS, scale)) {
+		return false
+	}
+	ok, _, _ := procSetWindowPos.Call(hwnd, 0, uintptr(int(p.rect.Left)), uintptr(int(p.rect.Top)), uintptr(int(w)), uintptr(int(h)),
+		swpNoZOrder|swpNoOwnerZOrder|swpNoActivate)
+	return ok != 0
+}
+
+func foregroundWindow() uintptr {
+	fg, _, _ := procGetForegroundWindow.Call()
+	return fg
+}
+
+func keepForeground(prev uintptr, d time.Duration) bool {
+	own := ownWindow()
+	if prev == 0 || own == 0 || prev == own {
+		return false
+	}
+	returned := false
+	for deadline := time.Now().Add(d); time.Now().Before(deadline); time.Sleep(foregroundPoll) {
+		if leftButtonDown() {
+			return returned
+		}
+		if alive, _, _ := procIsWindow.Call(prev); alive == 0 {
+			return returned
+		}
+		if foregroundWindow() == own {
+			_, _, _ = procSetForegroundWindow.Call(prev)
+			returned = true
+		}
+	}
+	return returned
 }

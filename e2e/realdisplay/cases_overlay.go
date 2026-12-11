@@ -116,7 +116,7 @@ func init() {
 		})
 	})
 
-	register("overlay.complete-skip-stop", "From the circle: Complete with a fraction, New pomodoro during a break, Stop returns the main window", func(t *T) {
+	register("overlay.complete-skip-stop", "From the circle: Complete with a fraction, New pomodoro during a break, Stop keeps the idle circle, Start from the idle circle", func(t *T) {
 		app := t.Launch(AppOpts{Settings: shortDay(60)})
 		bg := t.Spawn("notepad", "Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
 		bg.Focus()
@@ -137,14 +137,16 @@ func init() {
 		t.Check(b.EndedAt != nil, "break not closed")
 		app.Click("overlay-btn-stop")
 		app.WaitState(6*time.Second, "idle", func(s State) bool { return s.Phase == "idle" })
-		app.WaitMode("main", 8*time.Second)
-		t.Eventually(5*time.Second, "main window", func() (bool, string) {
-			w, ok := app.Window()
-			return ok && w.W == t.b.px(980) && !w.Topmost, fmt.Sprintf("%+v", w)
-		})
+		t.StaysOverlay(app, 2*time.Second, "after Stop on the circle")
+		t.expectCircleAtTop(app, 180)
+		_ = t.b.Agent.Move(x, y, 6, 200)
+		app.Click("overlay-btn-start")
+		again := app.WaitState(6*time.Second, "focus from the idle circle", func(s State) bool { return s.Phase == "focus" })
+		t.Check(again.Session() != next.Session(), "start from the idle circle reused the stopped session")
+		t.StaysOverlay(app, 2*time.Second, "after Start on the circle")
 	})
 
-	register("overlay.drag", "Dragging the circle: the window follows the cursor, the card opens at the new place, the next entry is top centre again", func(t *T) {
+	register("overlay.drag", "Dragging the circle: the window follows the cursor, the card opens at the new place, the circle reopens there, also after a restart", func(t *T) {
 		app, _ := t.overlayWithFocus(AppOpts{})
 		w0 := app.MustWindow()
 		x, y := t.b.circleCentre(180)
@@ -182,8 +184,22 @@ func init() {
 		app.WaitMode("main", 6*time.Second)
 		app.Click("btn-overlay")
 		app.WaitMode("overlay", 6*time.Second)
-		t.ExpectOverlayFrame(app, 180)
-		t.expectCircleAtTop(app, 180)
+		t.Eventually(5*time.Second, "overlay reopens where it was dragged", func() (bool, string) {
+			w, _ := app.Window()
+			return w.Topmost && abs32(w.X-w1.X) <= 2 && abs32(w.Y-w1.Y) <= 2, fmt.Sprintf("%+v, want at %d,%d", w, w1.X, w1.Y)
+		})
+		box3 := t.circleAt(app, cx, circleTop, 180)
+		t.Check(box3.N > 3000 && abs32(box3.Y0-circleTop) <= 3, "circle after reopening %+v, want top %d", box3, circleTop)
+		app.Kill()
+		app = t.Launch(AppOpts{Keep: true})
+		if _, err := app.REST.StartFocus("После перезапуска"); err != nil {
+			t.Fatalf("start focus after restart: %v", err)
+		}
+		app.WaitMode("overlay", 10*time.Second)
+		t.Eventually(5*time.Second, "overlay after a restart where it was dragged", func() (bool, string) {
+			w, _ := app.Window()
+			return w.Topmost && abs32(w.X-w1.X) <= 2 && abs32(w.Y-w1.Y) <= 2, fmt.Sprintf("%+v, want at %d,%d", w, w1.X, w1.Y)
+		})
 	})
 
 	register("overlay.settings-live", "Circle size, digits and opacity change live without moving the centre", func(t *T) {
@@ -218,16 +234,14 @@ func init() {
 		})
 	})
 
-	register("overlay.returns-main-on-stop", "Stopping the timer externally returns the main window without stealing focus", func(t *T) {
+	register("overlay.stays-on-stop", "Stopping the timer externally keeps only the overlay: no main window pops up, the user keeps the focus", func(t *T) {
 		app, bg := t.overlayWithFocus(AppOpts{})
 		if _, err := app.REST.Stop(""); err != nil {
 			t.Fatalf("stop: %v", err)
 		}
-		app.WaitMode("main", 8*time.Second)
-		t.Eventually(5*time.Second, "main window", func() (bool, string) {
-			w, ok := app.Window()
-			return ok && w.Visible && w.W == t.b.px(980) && w.H == t.b.px(700) && !w.Topmost, fmt.Sprintf("%+v", w)
-		})
+		app.WaitState(6*time.Second, "idle", func(s State) bool { return s.Phase == "idle" })
+		t.StaysOverlay(app, 3*time.Second, "after an external stop")
+		t.expectCircleAtTop(app, 180)
 		t.KeepsForeground(bg.Pid, 3*time.Second, "user window keeps the focus")
 	})
 

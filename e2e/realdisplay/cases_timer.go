@@ -151,7 +151,7 @@ func init() {
 		t.Eventually(3*time.Second, "focus button back", func() (bool, string) { return app.Has("btn-focus"), "" })
 	})
 
-	register("timer.focus-expires", "Focus expires by itself: credit 1, chime, break in the overlay, main window at the end of the break without stealing focus", func(t *T) {
+	register("timer.focus-expires", "Focus expires by itself: credit 1, chime, break in the overlay; after the break only the overlay stays and the user keeps the focus", func(t *T) {
 		app := t.Launch(AppOpts{Settings: shortDay(60)})
 		bg := t.Spawn("notepad", "Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
 		bg.Focus()
@@ -173,12 +173,9 @@ func init() {
 		}
 		t.Check(brk.PlannedSeconds == wantBreak, "break planned for %d s, the plan of the slot says %d s", brk.PlannedSeconds, wantBreak)
 		app.WaitState(time.Duration(brk.PlannedSeconds+40)*time.Second, "idle after the break", func(s State) bool { return s.Phase == "idle" })
-		app.WaitMode("main", 8*time.Second)
-		t.Eventually(5*time.Second, "main window back", func() (bool, string) {
-			w, ok := app.Window()
-			return ok && w.Visible && !w.Topmost && w.W == t.b.px(980), fmt.Sprintf("%+v", w)
-		})
-		t.KeepsForeground(bg.Pid, 3*time.Second, "user window keeps the focus when the main window returns")
+		t.StaysOverlay(app, 3*time.Second, "after the break")
+		t.expectCircleAtTop(app, 180)
+		t.KeepsForeground(bg.Pid, 3*time.Second, "user window keeps the focus after the break")
 	})
 
 	register("timer.auto-start-focus", "Focus auto-starts after a break: focus by itself, overlay without stealing focus", func(t *T) {

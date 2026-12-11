@@ -253,10 +253,24 @@ func (a *App) ClickSel(selector string) {
 	t := a.t
 	var x, y int32
 	a.Reveal(selector)
-	t.Eventually(10*time.Second, "element "+selector+" on screen", func() (bool, string) {
-		var ok bool
-		x, y, ok = a.ScreenPoint(selector)
-		return ok, ""
+	t.Eventually(10*time.Second, "element "+selector+" clickable on screen", func() (bool, string) {
+		g, err := a.CDP.Target(selector)
+		if err != nil || !g.Found {
+			return false, fmt.Sprint("not found ", err)
+		}
+		if !g.Hit {
+			a.Reveal(selector)
+			return false, fmt.Sprintf("not under its centre %+v", g)
+		}
+		w, ok := a.Window()
+		if !ok {
+			return false, "no window"
+		}
+		dpr := a.DPR()
+		x = w.X + int32(math.Round(g.X*dpr))
+		y = w.Y + int32(math.Round(g.Y*dpr))
+		inside := x >= w.X && y >= w.Y && x < w.X+w.W && y < w.Y+w.H
+		return inside, fmt.Sprintf("point %d,%d window %+v target %+v", x, y, w, g)
 	})
 	if err := t.b.Agent.Click(x, y, 1); err != nil {
 		t.Fatalf("click %s at %d,%d: %v", selector, x, y, err)

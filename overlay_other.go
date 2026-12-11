@@ -2,11 +2,13 @@
 
 package main
 
+import "time"
+
 func showWithoutActivation() {}
 
-func placeAtTopCenter(int, int, float64) bool { return false }
+func placeRestPill(int, int, int, *screenPoint) bool { return false }
 
-func placeOverlay(overlayLayout, float64) bool { return false }
+func placeOverlay(overlayLayout, float64, *screenPoint) bool { return false }
 
 func resizeOverlayKeepingCircle(overlayLayout) bool { return false }
 
@@ -34,3 +36,17 @@ func coveredByTopmost() bool { return false }
 func raiseAboveTopmost() {}
 
 func followCursorDrag(float64, float64) bool { return false }
+
+func overlayAnchorNow() (int32, int32, bool) { return 0, 0, false }
+
+func placementFromRect(screenRect) windowPlacement { return windowPlacement{} }
+
+func placementRect(windowPlacement) (screenRect, bool) { return screenRect{}, false }
+
+func visibleMainPlacement() (windowPlacement, bool) { return windowPlacement{}, false }
+
+func placeMainAtStart(windowPlacement) bool { return false }
+
+func foregroundWindow() uintptr { return 0 }
+
+func keepForeground(uintptr, time.Duration) bool { return false }

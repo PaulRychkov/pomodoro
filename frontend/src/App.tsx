@@ -159,24 +159,6 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (mode !== "overlay" || !state || state.phase !== "idle") {
-      return;
-    }
-    let current = true;
-    api
-      .getState()
-      .then((settled) => {
-        if (current && settled.phase === "idle") {
-          void api.exitOverlay();
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      current = false;
-    };
-  }, [mode, state]);
-
   const [plan, setPlan] = useState<PlanSlot[]>([]);
 
   const activeSlot = state ? plan.find((s) => s.idx === state.completed_today) : undefined;
@@ -227,8 +209,11 @@ export default function App() {
     return <RestTimer since={restSince} />;
   }
 
+  const startCurrent = () =>
+    activeSlot ? api.startSlot(activeSlot.idx) : api.startFocus(binding);
+
   if (mode === "overlay") {
-    return <Overlay state={state} remaining={remaining} settings={settings} />;
+    return <Overlay state={state} remaining={remaining} settings={settings} onStart={() => run(startCurrent())} />;
   }
 
   const active = state.phase !== "idle";
@@ -246,8 +231,6 @@ export default function App() {
           : settings.short_break_seconds;
   const nextStart = !active && activeSlot && activeSlot.start_minutes != null ? fmtClock(activeSlot.start_minutes) : null;
   const resumeParked = !active && activeSlot?.session_state === "paused";
-  const startCurrent = () =>
-    activeSlot ? api.startSlot(activeSlot.idx) : api.startFocus(binding);
 
   return (
     <div className="flex h-screen flex-col">
