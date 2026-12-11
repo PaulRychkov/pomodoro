@@ -79,6 +79,30 @@ func ActivityReport(svc *activity.Service) gin.HandlerFunc {
 	}
 }
 
+type OfflineStore interface {
+	ReplaceOffline(ctx context.Context, b activity.OfflineBatch) (int, error)
+}
+
+func ActivityOffline(st OfflineStore) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var in activity.OfflineBatch
+		if err := c.ShouldBindJSON(&in); err != nil {
+			writeError(c, http.StatusBadRequest, "invalid_input", err.Error())
+			return
+		}
+		if err := in.Validate(); err != nil {
+			writeError(c, http.StatusBadRequest, "invalid_input", err.Error())
+			return
+		}
+		saved, err := st.ReplaceOffline(c.Request.Context(), in)
+		if err != nil {
+			writeError(c, http.StatusInternalServerError, "activity_offline", err.Error())
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"saved": saved})
+	}
+}
+
 func serveActivityReport(c *gin.Context, svc *activity.Service) {
 	loc := time.Local
 	if name := strings.TrimSpace(c.Query("tz")); name != "" {

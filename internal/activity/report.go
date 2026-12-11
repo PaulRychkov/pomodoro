@@ -123,8 +123,10 @@ func clip(s models.ActivitySegment, from, to time.Time) int {
 }
 
 func BuildReport(date string, from, to time.Time, segs []models.ActivitySegment) Report {
+	count := len(segs)
+	segs = Overlay(segs)
 	r := Report{
-		Date: date, Activities: []ActivityTotal{}, Topics: []TopicTotal{}, Apps: []AppTotal{}, InactiveScreen: []InactiveInterval{}, Segments: len(segs),
+		Date: date, Activities: []ActivityTotal{}, Topics: []TopicTotal{}, Apps: []AppTotal{}, InactiveScreen: []InactiveInterval{}, Segments: count,
 		Timeline: BuildTimeline(from, to, segs), Browser: browserhistory.EmptyReport(),
 	}
 	acts := map[[2]string]*ActivityTotal{}
@@ -181,6 +183,9 @@ func BuildReport(date string, from, to time.Time, segs []models.ActivitySegment)
 				topics[tk] = &TopicTotal{Topic: s.Topic, Kind: s.Kind, Category: s.Category}
 			}
 			topics[tk].Seconds += sec
+		}
+		if !IsLaptopSegment(s) {
+			continue
 		}
 		pk := [2]string{s.Kind, s.App}
 		if apps[pk] == nil {

@@ -57,6 +57,7 @@ func main() {
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	r.GET("/api/v1/activity/report", auth(token), handler.ActivityReport(reports))
 	r.GET("/api/v1/activity/status", auth(token), handler.ActivityStatus(reports))
+	r.PUT("/api/v1/activity/offline", auth(token), handler.ActivityOffline(activity.GormStore{DB: db}))
 
 	sg := r.Group("/api/v1/sync", auth(token))
 	sg.GET("/changes", func(c *gin.Context) {

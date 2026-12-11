@@ -171,6 +171,8 @@ Errors: `{"error":{"code":"...","message":"..."}}` with codes `session_active`, 
 
 `cmd/sync-server` (port `POMO_SYNC_PORT`, 8086 by default) serves the same `GET /api/v1/activity/report?date&tz` and `GET /api/v1/activity/status` read-only from the shared PostgreSQL behind the sync token (`Authorization: Bearer <POMO_SYNC_TOKEN>`), so a day can be read while the laptop is off. Its status is derived from the stored segments: the latest one counts as live when it was written within the last 3 minutes, `rest_since` is the start of the run of rest segments ending at most 2 minutes apart, and a silent laptop gives `{"tracking":false}`. Its container has no zone of its own, so pass `tz`.
 
+`PUT /api/v1/activity/offline` on the sync-server takes time spent away from the laptop from another service, such as a workout from the band and the road to the gym sent by the bot: `{"source","from","to","segments":[{"started_at","ended_at","kind","category","activity","topic","detail","app","title"}]}`. It replaces every segment of that `source` starting inside `[from, to)` (at most 48 hours, at most 200 segments, kinds `useful`, `unplanned` or `rest`, `laptop` is not a valid source), so a provisional segment can be corrected by sending the window again. In every report such a segment takes the place of the inactive screen it overlaps, while real laptop activity keeps priority over it; the live status ignores it, and it is not counted as an app.
+
 The API is meant for one local user: no authentication and open CORS (`*`), so MCP clients and local tools work without setup. Any website in the browser can call `localhost:8082`, so do not expose the port.
 
 ## MCP (localhost:8082/mcp, streamable HTTP)

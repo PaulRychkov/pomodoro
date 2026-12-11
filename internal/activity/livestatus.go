@@ -28,7 +28,13 @@ func (s *Service) LiveStatus(ctx context.Context) (Status, error) {
 	return statusFromSegments(segs, now), nil
 }
 
-func statusFromSegments(segs []models.ActivitySegment, now time.Time) Status {
+func statusFromSegments(all []models.ActivitySegment, now time.Time) Status {
+	segs := make([]models.ActivitySegment, 0, len(all))
+	for _, sg := range all {
+		if IsLaptopSegment(sg) {
+			segs = append(segs, sg)
+		}
+	}
 	last := -1
 	for i, sg := range segs {
 		if last < 0 || sg.EndedAt.After(segs[last].EndedAt) {
