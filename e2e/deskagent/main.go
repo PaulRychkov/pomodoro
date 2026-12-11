@@ -27,12 +27,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const deskOpTimeout = 150 * time.Second
+
 type agent struct {
 	desktop  string
 	grants   map[string]*grant
 	token    string
 	root     string
-	ops      chan func(*inputDesk)
 	mu       sync.Mutex
 	children map[int]*exec.Cmd
 	last     atomic.Int64
@@ -121,7 +122,6 @@ func main() {
 	a := &agent{
 		token:    *token,
 		root:     strings.ToLower(filepath.Clean(rootAbs)) + string(filepath.Separator),
-		ops:      make(chan func(*inputDesk)),
 		children: map[int]*exec.Cmd{},
 		quit:     make(chan struct{}),
 		log:      lg,
@@ -129,7 +129,6 @@ func main() {
 	a.desktop = ownDesktopName()
 	a.grants = map[string]*grant{}
 	a.last.Store(time.Now().UnixNano())
-	go a.runOps()
 
 	srv := &http.Server{Addr: *listen, Handler: a.routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
@@ -166,21 +165,22 @@ func (a *agent) stop() {
 	a.quitOnce.Do(func() { close(a.quit) })
 }
 
-func (a *agent) runOps() {
-	runtime.LockOSThread()
-	desk := &inputDesk{}
-	for op := range a.ops {
+func (a *agent) onDesk(fn func(*inputDesk) error) error {
+	done := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		desk := &inputDesk{}
 		if err := attachInputDesktop(desk); err != nil {
 			a.log.Printf("attach input desktop: %v", err)
 		}
-		op(desk)
+		done <- fn(desk)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(deskOpTimeout):
+		return fmt.Errorf("desktop operation did not finish in %s", deskOpTimeout)
 	}
-}
-
-func (a *agent) onDesk(fn func(*inputDesk) error) error {
-	done := make(chan error, 1)
-	a.ops <- func(d *inputDesk) { done <- fn(d) }
-	return <-done
 }
 
 func (a *agent) routes() http.Handler {
@@ -196,6 +196,14 @@ func (a *agent) routes() http.Handler {
 	mux.HandleFunc("POST /record", a.handleRecord)
 	mux.HandleFunc("POST /spawn", a.handleSpawn)
 	mux.HandleFunc("POST /kill", a.handleKill)
+	mux.HandleFunc("POST /observe", a.handleObserve)
+	mux.HandleFunc("POST /thread", a.handleThread)
+	mux.HandleFunc("GET /processes", a.handleProcesses)
+	mux.HandleFunc("GET /stacks", func(w http.ResponseWriter, _ *http.Request) {
+		buf := make([]byte, 1<<20)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write(buf[:runtime.Stack(buf, true)])
+	})
 	mux.HandleFunc("POST /quit", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		go a.stop()
@@ -240,7 +248,7 @@ func (a *agent) ownsPoint(x, y int32) (Window, bool) {
 		return Window{}, false
 	}
 	w := describe(h)
-	return w, a.childPids()[w.Pid]
+	return w, a.isTest(w.Pid)
 }
 
 func (a *agent) handleInfo(w http.ResponseWriter, _ *http.Request) {
@@ -410,6 +418,7 @@ type dragReq struct {
 	Y2    int32 `json:"y2"`
 	Steps int   `json:"steps"`
 	Ms    int   `json:"ms"`
+	Hold  int   `json:"hold"`
 }
 
 func (a *agent) handleDrag(w http.ResponseWriter, r *http.Request) {
@@ -429,7 +438,7 @@ func (a *agent) handleDrag(w http.ResponseWriter, r *http.Request) {
 		if err := sendMouse(req.X1, req.Y1, mouseLeftDown, 0); err != nil {
 			return err
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(time.Duration(max(req.Hold, 50)) * time.Millisecond)
 		moveErr := a.glide(req.X2, req.Y2, max(req.Steps, 2), max(req.Ms, 100))
 		time.Sleep(50 * time.Millisecond)
 		upErr := sendMouse(req.X2, req.Y2, mouseLeftUp, 0)
@@ -484,7 +493,7 @@ func (a *agent) handleKey(w http.ResponseWriter, r *http.Request) {
 	}
 	err := a.onDesk(func(*inputDesk) error {
 		fg := describe(foreground())
-		if !a.childPids()[fg.Pid] {
+		if !a.isTest(fg.Pid) {
 			return fmt.Errorf("refusing to type: foreground window pid %d %q is not a test process", fg.Pid, fg.Class)
 		}
 		if req.Chord {
@@ -795,10 +804,7 @@ func (a *agent) handleKill(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	a.mu.Lock()
-	_, ok := a.children[req.Pid]
-	a.mu.Unlock()
-	if !ok && req.Pid != 0 {
+	if req.Pid != 0 && !a.isTest(uint32(req.Pid)) {
 		fail(w, http.StatusBadRequest, fmt.Errorf("pid %d was not spawned by the agent", req.Pid))
 		return
 	}
@@ -818,6 +824,9 @@ func (a *agent) killAll() {
 		pids = append(pids, pid)
 	}
 	a.mu.Unlock()
+	for _, pid := range a.testProcesses() {
+		pids = append(pids, int(pid))
+	}
 	for _, pid := range pids {
 		_ = killTree(pid)
 	}

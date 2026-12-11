@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -151,6 +152,7 @@ type Window struct {
 	Topmost  bool   `json:"topmost"`
 	Layered  bool   `json:"layered"`
 	NoActive bool   `json:"noactivate"`
+	Z        int    `json:"z"`
 	hwnd     uintptr
 }
 
@@ -232,12 +234,43 @@ func virtualScreen() rect {
 	return rect{Left: x, Top: y, Right: x + metric(smCXVirtual), Bottom: y + metric(smCYVirtual)}
 }
 
+var (
+	monitorMu   sync.Mutex
+	monitorList []uintptr
+	monitorCB   = syscall.NewCallback(func(h, _ uintptr, _ uintptr, _ uintptr) uintptr {
+		monitorList = append(monitorList, h)
+		return 1
+	})
+	windowMu   sync.Mutex
+	windowList []uintptr
+	windowCB   = syscall.NewCallback(func(h uintptr, _ uintptr) uintptr {
+		windowList = append(windowList, h)
+		return 1
+	})
+)
+
+func monitorHandles() []uintptr {
+	monitorMu.Lock()
+	defer monitorMu.Unlock()
+	monitorList = nil
+	_, _, _ = procEnumDisplayMonitors.Call(0, 0, monitorCB, 0)
+	return append([]uintptr(nil), monitorList...)
+}
+
+func windowHandles(desk uintptr) []uintptr {
+	windowMu.Lock()
+	defer windowMu.Unlock()
+	windowList = nil
+	_, _, _ = procEnumDesktopWindows.Call(desk, windowCB, 0)
+	return append([]uintptr(nil), windowList...)
+}
+
 func monitors() []Monitor {
 	var out []Monitor
-	cb := syscall.NewCallback(func(h, _ uintptr, _ uintptr, _ uintptr) uintptr {
+	for _, h := range monitorHandles() {
 		info := monitorInfo{CbSize: uint32(unsafe.Sizeof(monitorInfo{}))}
 		if ok, _, _ := procGetMonitorInfoW.Call(h, uintptr(unsafe.Pointer(&info))); ok == 0 {
-			return 1
+			continue
 		}
 		scale := 1.0
 		if procGetDpiForMonitor.Find() == nil {
@@ -251,9 +284,7 @@ func monitors() []Monitor {
 			WorkX: info.Work.Left, WorkY: info.Work.Top, WorkW: info.Work.Right - info.Work.Left, WorkH: info.Work.Bottom - info.Work.Top,
 			Primary: info.Flags&1 != 0, Scale: scale,
 		})
-		return 1
-	})
-	_, _, _ = procEnumDisplayMonitors.Call(0, 0, cb, 0)
+	}
 	return out
 }
 
@@ -359,14 +390,13 @@ func describe(h uintptr) Window {
 
 func desktopWindows(desk uintptr, pids map[uint32]bool) []Window {
 	var out []Window
-	cb := syscall.NewCallback(func(h uintptr, _ uintptr) uintptr {
-		pid := windowPid(h)
-		if pids == nil || pids[pid] {
-			out = append(out, describe(h))
+	for z, h := range windowHandles(desk) {
+		if pids == nil || pids[windowPid(h)] {
+			w := describe(h)
+			w.Z = z
+			out = append(out, w)
 		}
-		return 1
-	})
-	_, _, _ = procEnumDesktopWindows.Call(desk, cb, 0)
+	}
 	return out
 }
 
