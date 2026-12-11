@@ -1,6 +1,7 @@
 package activity
 
 import (
+	"sync"
 	"time"
 
 	"github.com/PaulRychkov/pomodoro/internal/models"
@@ -35,6 +36,46 @@ const (
 	minPeriod       = 20 * time.Second
 	periodSamples   = 4
 )
+
+const (
+	humanBurstWindow = 4 * time.Second
+	humanBurstInputs = 3
+)
+
+type HumanInput struct {
+	mu     sync.Mutex
+	raw    time.Time
+	recent []time.Time
+	human  time.Time
+}
+
+func (h *HumanInput) Observe(raw time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.raw.IsZero() {
+		h.raw, h.human = raw, raw
+		return
+	}
+	if !raw.After(h.raw) {
+		return
+	}
+	h.raw = raw
+	h.recent = append(h.recent, raw)
+	drop := 0
+	for drop < len(h.recent) && raw.Sub(h.recent[drop]) > humanBurstWindow {
+		drop++
+	}
+	h.recent = h.recent[drop:]
+	if len(h.recent) >= humanBurstInputs {
+		h.human = raw
+	}
+}
+
+func (h *HumanInput) Last() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.human
+}
 
 type InputFilter struct {
 	raw       time.Time

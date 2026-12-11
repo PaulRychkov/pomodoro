@@ -68,6 +68,27 @@ func TestAutoFocusStartsOnUsefulActivityAndPausesOnIdle(t *testing.T) {
 	}
 }
 
+func TestAutoFocusStartsUnderTheActivityNameWithoutATaskTree(t *testing.T) {
+	h := newHarness(nil)
+	h.catalog.tree = nil
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	h.run(12*time.Second, true)
+	start, ok := h.control.find("start")
+	if !ok || start.binding.Task != nil || start.binding.Label == nil || *start.binding.Label != "Программирование" {
+		t.Fatalf("expected a focus under the activity name, got %+v (%v)", start.binding, h.control.names())
+	}
+}
+
+func TestNoAutoFocusOnRestWithoutATaskTree(t *testing.T) {
+	h := newHarness(nil)
+	h.catalog.tree = nil
+	h.window("steam", "Steam")
+	h.run(20*time.Second, true)
+	if _, ok := h.control.find("start"); ok {
+		t.Fatalf("rest must not start a focus: %v", h.control.names())
+	}
+}
+
 func TestIdleWithoutAutoBreakOnlyPauses(t *testing.T) {
 	h := newHarness(nil)
 	h.cfg.AutoBreak = false

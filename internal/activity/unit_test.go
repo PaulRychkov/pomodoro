@@ -213,3 +213,41 @@ func TestUselessAnswerDropsNodes(t *testing.T) {
 		t.Fatalf("%+v", v)
 	}
 }
+
+func TestHumanInputIgnoresLoneTechnicalEvents(t *testing.T) {
+	var h HumanInput
+	base := time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC)
+	h.Observe(base)
+	for i := 1; i <= 5; i++ {
+		h.Observe(base.Add(time.Duration(i)*time.Minute + time.Duration(i%3)*7*time.Second))
+	}
+	if got := h.Last(); !got.Equal(base) {
+		t.Fatalf("lone events once a minute must not count as a person: last human input %s", got.Sub(base))
+	}
+	pair := base.Add(10 * time.Minute)
+	h.Observe(pair)
+	h.Observe(pair.Add(300 * time.Millisecond))
+	if got := h.Last(); !got.Equal(base) {
+		t.Fatalf("two events are a jiggle, not a person: last human input %s", got.Sub(base))
+	}
+}
+
+func TestHumanInputTakesBurstsAndSteadyTyping(t *testing.T) {
+	var h HumanInput
+	base := time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC)
+	h.Observe(base)
+	move := base.Add(time.Minute)
+	for i := 0; i < 5; i++ {
+		h.Observe(move.Add(time.Duration(i) * 100 * time.Millisecond))
+	}
+	if got := h.Last(); !got.Equal(move.Add(400 * time.Millisecond)) {
+		t.Fatalf("a mouse move is a person: last human input %s", got.Sub(move))
+	}
+	typing := base.Add(2 * time.Minute)
+	for i := 0; i < 6; i++ {
+		h.Observe(typing.Add(time.Duration(i) * 1100 * time.Millisecond))
+	}
+	if got := h.Last(); !got.Equal(typing.Add(5500 * time.Millisecond)) {
+		t.Fatalf("a key a second is a person: last human input %s", got.Sub(typing))
+	}
+}

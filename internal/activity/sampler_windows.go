@@ -23,6 +23,7 @@ const (
 	agentProbeDepth         = 8
 	desktopReadObjects      = 0x0001
 	uoiName                 = 2
+	inputPoll               = 100 * time.Millisecond
 )
 
 var (
@@ -116,10 +117,12 @@ type procInfo struct {
 }
 
 type winSampler struct {
-	ownPID uint32
-	mu     sync.Mutex
-	procs  map[uint32]procInfo
-	agents map[uint32]agentProbe
+	ownPID     uint32
+	mu         sync.Mutex
+	procs      map[uint32]procInfo
+	agents     map[uint32]agentProbe
+	human      HumanInput
+	inputWatch sync.Once
 }
 
 func NewSampler(ownPID uint32) Sampler {
@@ -127,11 +130,16 @@ func NewSampler(ownPID uint32) Sampler {
 }
 
 func (s *winSampler) Sample(now time.Time) (Sample, error) {
+	s.inputWatch.Do(func() { go s.watchInput() })
 	w, err := s.Foreground()
 	if err != nil {
 		return Sample{}, err
 	}
-	out := Sample{At: now, Window: w, LastInput: now.Add(-idleDuration())}
+	last := s.human.Last()
+	if last.IsZero() {
+		last = now.Add(-idleDuration())
+	}
+	out := Sample{At: now, Window: w, LastInput: last}
 	if w.Handle == 0 {
 		out.SecureDesktop = secureDesktop()
 	}
@@ -152,6 +160,29 @@ func secureDesktop() bool {
 		return false
 	}
 	return !strings.EqualFold(syscall.UTF16ToString(name), "Default")
+}
+
+func (s *winSampler) watchInput() {
+	ticker := time.NewTicker(inputPoll)
+	defer ticker.Stop()
+	var seen uint32
+	for range ticker.C {
+		at, ok := lastInputTick()
+		if !ok || at == seen {
+			continue
+		}
+		seen = at
+		tick, _, _ := procGetTickCount.Call()
+		s.human.Observe(time.Now().Add(-time.Duration(uint32(tick)-at) * time.Millisecond))
+	}
+}
+
+func lastInputTick() (uint32, bool) {
+	info := lastInputInfo{CbSize: uint32(unsafe.Sizeof(lastInputInfo{}))}
+	if ok, _, _ := procGetLastInputInfo.Call(uintptr(unsafe.Pointer(&info))); ok == 0 {
+		return 0, false
+	}
+	return info.DwTime, true
 }
 
 func idleDuration() time.Duration {

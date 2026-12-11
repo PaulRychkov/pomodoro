@@ -645,7 +645,7 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 	if productive && !t.productiveSince.IsZero() {
 		productiveFor = now.Sub(t.productiveSince)
 	}
-	b := v.Binding()
+	b := t.startBinding(v)
 	focus := st.SessionID != nil && st.Phase == engine.PhaseFocus
 	onBreak := st.SessionID != nil && (st.Phase == engine.PhaseShortBreak || st.Phase == engine.PhaseLongBreak)
 	switch {
@@ -746,6 +746,17 @@ func (t *Tracker) noteSessionEnd(now time.Time, st engine.State) {
 	t.lastSession = st.SessionID
 	t.lastCompleted = st.CompletedToday
 	t.lastFocus = st.SessionID != nil && st.Phase == engine.PhaseFocus
+}
+
+func (t *Tracker) startBinding(v Verdict) *engine.Binding {
+	if b := v.Binding(); b != nil {
+		return b
+	}
+	name := strings.TrimSpace(v.Activity)
+	if len(t.nodes) > 0 || v.Kind != models.ActivityUseful || name == "" {
+		return nil
+	}
+	return &engine.Binding{Label: &name}
 }
 
 func (t *Tracker) startAllowed(now time.Time) bool {
