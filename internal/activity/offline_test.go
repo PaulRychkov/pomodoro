@@ -29,7 +29,7 @@ func gymBatch() OfflineBatch {
 		Source: "bot-gym", From: at(0, 0), To: at(24, 0),
 		Segments: []OfflineSegment{
 			{StartedAt: at(15, 59), EndedAt: at(16, 29), Kind: models.ActivityUnplanned, Category: "logistics", Activity: "Дорога в зал"},
-			{StartedAt: at(16, 29), EndedAt: at(17, 16), Kind: models.ActivityUseful, Category: "sport", Activity: "Тренировка: силовая", App: "Mi Fitness"},
+			{StartedAt: at(16, 29), EndedAt: at(17, 16), Kind: models.ActivityUseful, Category: "sport", Activity: "Тренировка: силовая", App: "Mi Fitness", TaskID: "task-gym"},
 			{StartedAt: at(17, 16), EndedAt: at(17, 46), Kind: models.ActivityUnplanned, Category: "logistics", Activity: "Дорога из зала"},
 		},
 	}
@@ -144,6 +144,9 @@ func TestReplaceOfflineOnSQLite(t *testing.T) {
 		offline++
 		if s.Activity == "Сборы и тренировка" {
 			t.Fatal("the provisional segment must be replaced")
+		}
+		if s.Activity == "Тренировка: силовая" && (s.TaskExternalID == nil || *s.TaskExternalID != "task-gym") {
+			t.Fatalf("the workout keeps its task: %+v", s)
 		}
 	}
 	if offline != 3 || laptopCount != 1 {

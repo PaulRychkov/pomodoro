@@ -24,6 +24,7 @@ type Controller interface {
 	Retitle(ctx context.Context, id uuid.UUID, b engine.Binding) error
 	StartBreak(ctx context.Context) error
 	TakeBreak(ctx context.Context, at time.Time) error
+	UndoBreak(ctx context.Context) error
 	ShowRest(since time.Time)
 	HideRest()
 	Publish(st Status)
@@ -713,6 +714,11 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 		}
 	case onBreak && !st.Paused:
 		if productive && present && cfg.AutoFocus && b != nil && productiveFor >= t.opt.ResumeAfter {
+			if t.workedThrough(st) {
+				if err := t.deps.Control.UndoBreak(ctx); err != nil && !errors.Is(err, engine.ErrNoBreakToUndo) {
+					t.deps.Log.Warn("отмена перерыва, через который шла работа", zap.Error(err))
+				}
+			}
 			t.start(ctx, now, *b)
 		}
 	case st.SessionID == nil:
@@ -729,6 +735,10 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 			}
 		}
 	}
+}
+
+func (t *Tracker) workedThrough(st engine.State) bool {
+	return st.StartedAt != nil && !t.productiveSince.IsZero() && !t.productiveSince.After(st.StartedAt.Add(t.opt.Tick))
 }
 
 func (t *Tracker) away(ctx context.Context, now time.Time, cfg models.ActivityConfig, focusID *uuid.UUID, lastInput time.Time) {

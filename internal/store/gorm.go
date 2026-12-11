@@ -70,6 +70,18 @@ func (r *sessionRepo) Save(ctx context.Context, s *models.Session) error {
 	return nil
 }
 
+func (r *sessionRepo) Delete(ctx context.Context, id uuid.UUID) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&models.Session{}, "id = ?", id).Error; err != nil {
+			return fmt.Errorf("delete session: %w", err)
+		}
+		if err := tx.Create(&models.SyncTombstone{Table: "sessions", RowID: id.String(), DeletedAt: time.Now().UTC()}).Error; err != nil {
+			return fmt.Errorf("record session tombstone: %w", err)
+		}
+		return nil
+	})
+}
+
 func (r *sessionRepo) Get(ctx context.Context, id uuid.UUID) (*models.Session, error) {
 	var s models.Session
 	err := r.db.WithContext(ctx).First(&s, "id = ?", id).Error

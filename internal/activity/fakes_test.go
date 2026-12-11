@@ -95,6 +95,15 @@ func (f *fakeControl) StartActivity(_ context.Context, b engine.Binding) (*uuid.
 	return &id, nil
 }
 
+func (f *fakeControl) UndoBreak(context.Context) error {
+	if f.state.SessionID == nil || f.state.Phase == engine.PhaseFocus || f.state.Paused {
+		return engine.ErrNoBreakToUndo
+	}
+	f.calls = append(f.calls, call{name: "undo_break"})
+	f.state = engine.State{NextPhase: engine.PhaseFocus, CompletedToday: f.state.CompletedToday}
+	return nil
+}
+
 func (f *fakeControl) TakeBreak(_ context.Context, at time.Time) error {
 	focus := f.state.SessionID != nil && f.state.Phase == engine.PhaseFocus
 	due := f.state.NextPhase == engine.PhaseShortBreak || f.state.NextPhase == engine.PhaseLongBreak

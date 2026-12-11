@@ -18,6 +18,7 @@ type SessionRepo interface {
 	ListRange(ctx context.Context, from, to time.Time) ([]models.Session, error)
 	LastStarted(ctx context.Context) (*models.Session, error)
 	CountCompletedFocusBetween(ctx context.Context, from, to time.Time) (int, error)
+	Delete(ctx context.Context, id uuid.UUID) error
 }
 
 type SettingsRepo interface {

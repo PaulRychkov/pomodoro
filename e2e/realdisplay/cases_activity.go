@@ -238,6 +238,47 @@ func init() {
 		t.Check(breaks == 1, "%d break sessions, want 1", breaks)
 	})
 
+	register("activity.work-through-break", "Work going on when the break starts undoes the break: no break stays and the next pomodoro starts where the break did", func(t *T) {
+		app := t.Launch(AppOpts{Tasks: true, Settings: combine(withActivity(true, true, true), shortDay(60), func(s Settings) { s["auto_start_break"] = true })})
+		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code.Focus()
+		first := app.WaitAutoFocus(code, 40*time.Second)
+		var next State
+		sawBreak := false
+		ok := code.WorkUntil(150*time.Second, func() bool {
+			s, err := app.REST.State()
+			if err != nil {
+				return false
+			}
+			if s.Break() {
+				sawBreak = true
+			}
+			if s.Phase == "focus" && s.Session() != first.Session() {
+				next = s
+				return true
+			}
+			return false
+		})
+		if !t.Check(ok, "no next pomodoro while the work went on (break seen %v)", sawBreak) {
+			return
+		}
+		f, _ := app.SessionByID(first.Session())
+		n, _ := app.SessionByID(next.Session())
+		if t.Check(f.EndedAt != nil, "the first pomodoro did not end") {
+			end, err1 := time.Parse(time.RFC3339Nano, *f.EndedAt)
+			start, err2 := time.Parse(time.RFC3339Nano, n.StartedAt)
+			t.Check(err1 == nil && err2 == nil && absDur(start.Sub(end)) <= 3*time.Second,
+				"the next pomodoro starts at %s, the first ended at %s", n.StartedAt, *f.EndedAt)
+		}
+		breaks := 0
+		for _, s := range app.Sessions() {
+			if s.Kind == "break" {
+				breaks++
+			}
+		}
+		t.Check(breaks == 0, "%d break sessions stay after the work went through the break", breaks)
+	})
+
 	register("activity.technical-input-ignored", "Lone technical mouse signals without a human do not hold the pomodoro: the idle break starts and they do not end it", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, true, true)})
 		rdp := t.Spawn("mstsc", "pc - Подключение к удалённому рабочему столу", workArea, "-class", "TscShellContainerClass")

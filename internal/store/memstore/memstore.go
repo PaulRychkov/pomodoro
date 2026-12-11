@@ -214,6 +214,14 @@ func (m *memSessions) Save(ctx context.Context, s *models.Session) error {
 	return nil
 }
 
+func (m *memSessions) Delete(ctx context.Context, id uuid.UUID) error {
+	mm := (*Mem)(m)
+	mm.mu.Lock()
+	defer mm.mu.Unlock()
+	delete(mm.sessions, id)
+	return nil
+}
+
 func (m *memSessions) Get(ctx context.Context, id uuid.UUID) (*models.Session, error) {
 	mm := (*Mem)(m)
 	mm.mu.Lock()

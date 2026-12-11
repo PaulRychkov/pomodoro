@@ -38,6 +38,7 @@ type OfflineSegment struct {
 	Detail    string    `json:"detail"`
 	App       string    `json:"app"`
 	Title     string    `json:"title"`
+	TaskID    string    `json:"task_external_id"`
 }
 
 type OfflineBatch struct {
@@ -78,20 +79,26 @@ func (b OfflineBatch) segments() []models.ActivitySegment {
 	out := make([]models.ActivitySegment, 0, len(b.Segments))
 	for _, s := range b.Segments {
 		key := fmt.Sprintf("%s|%s|%s|%s", b.Source, s.StartedAt.UTC().Format(time.RFC3339Nano), s.EndedAt.UTC().Format(time.RFC3339Nano), s.Activity)
+		var task *string
+		if s.TaskID != "" {
+			id := s.TaskID
+			task = &id
+		}
 		out = append(out, models.ActivitySegment{
-			ID:        uuid.NewSHA1(offlineIDNamespace, []byte(key)),
-			StartedAt: s.StartedAt.UTC(),
-			EndedAt:   s.EndedAt.UTC(),
-			Kind:      s.Kind,
-			Category:  s.Category,
-			Activity:  s.Activity,
-			Topic:     s.Topic,
-			Detail:    s.Detail,
-			App:       s.App,
-			Title:     s.Title,
-			Summary:   s.Detail,
-			Detector:  b.Source,
-			Source:    b.Source,
+			TaskExternalID: task,
+			ID:             uuid.NewSHA1(offlineIDNamespace, []byte(key)),
+			StartedAt:      s.StartedAt.UTC(),
+			EndedAt:        s.EndedAt.UTC(),
+			Kind:           s.Kind,
+			Category:       s.Category,
+			Activity:       s.Activity,
+			Topic:          s.Topic,
+			Detail:         s.Detail,
+			App:            s.App,
+			Title:          s.Title,
+			Summary:        s.Detail,
+			Detector:       b.Source,
+			Source:         b.Source,
 		})
 	}
 	return out

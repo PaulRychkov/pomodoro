@@ -23,6 +23,7 @@ var (
 	ErrNotFocus        = errors.New("only focus sessions carry a binding")
 	ErrInvalidInput    = errors.New("invalid input")
 	ErrNothingToBreak  = errors.New("no focus to take a break from")
+	ErrNoBreakToUndo   = errors.New("no fresh running break to undo")
 )
 
 const tickInterval = 300 * time.Millisecond
@@ -114,7 +115,10 @@ type Engine struct {
 	freeSince      time.Time
 	cycleStart     time.Time
 	interrupted    uuid.UUID
+	workSince      time.Time
 }
+
+const maxBreakUndo = 2 * time.Minute
 
 func New(st store.Store, clock Clock) *Engine {
 	return &Engine{
@@ -433,10 +437,11 @@ func (e *Engine) startFocusForLocked(ctx context.Context, b Binding, plannedSeco
 		plannedSeconds = e.plannedFocusLocked()
 	}
 	now := e.clock.Now()
+	start := e.takeWorkCreditLocked(now)
 	s := &models.Session{
 		ID:                     uuid.New(),
 		Kind:                   models.KindFocus,
-		StartedAt:              now,
+		StartedAt:              start,
 		PlannedDurationSeconds: plannedSeconds,
 		Label:                  b.Label,
 	}
@@ -458,12 +463,41 @@ func (e *Engine) startFocusForLocked(ctx context.Context, b Binding, plannedSeco
 		return e.snapshotLocked(), fmt.Errorf("start focus: %w", err)
 	}
 	e.active = s
-	e.runningSince = now
+	e.runningSince = start
 	e.cycleStart = s.StartedAt
 	e.interrupted = uuid.Nil
 	e.nextPhase = PhaseFocus
 	e.lastBinding = b
 	e.notifyLocked("started")
+	return e.snapshotLocked(), nil
+}
+
+func (e *Engine) takeWorkCreditLocked(now time.Time) time.Time {
+	since := e.workSince
+	e.workSince = time.Time{}
+	if since.IsZero() || since.After(now) || now.Sub(since) > 2*maxBreakUndo {
+		return now
+	}
+	return since
+}
+
+func (e *Engine) UndoBreak(ctx context.Context) (State, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.active
+	now := e.clock.Now()
+	if s == nil || s.Kind != models.KindBreak || s.PausedAt != nil || s.PausedTotalSeconds > 0 ||
+		s.StartedAt.After(now) || now.Sub(s.StartedAt) > maxBreakUndo {
+		return e.snapshotLocked(), ErrNoBreakToUndo
+	}
+	if err := e.store.Sessions().Delete(ctx, s.ID); err != nil {
+		return e.snapshotLocked(), fmt.Errorf("undo break: %w", err)
+	}
+	e.active = nil
+	e.freeSince = s.StartedAt
+	e.workSince = s.StartedAt
+	e.nextPhase = PhaseFocus
+	e.notifyLocked("stopped")
 	return e.snapshotLocked(), nil
 }
 
@@ -479,6 +513,7 @@ func (e *Engine) startBreakLocked(ctx context.Context) (State, error) {
 }
 
 func (e *Engine) beginBreakLocked(ctx context.Context, at time.Time, anyParked bool) error {
+	e.workSince = time.Time{}
 	parked, err := e.parkedBreakLocked(ctx, at)
 	if err != nil {
 		return err
@@ -696,15 +731,19 @@ func (e *Engine) SwitchFocus(ctx context.Context, resume *uuid.UUID, task *model
 }
 
 func (e *Engine) resumeParkedLocked(ctx context.Context, parked *models.Session, now time.Time) error {
+	from := e.takeWorkCreditLocked(now)
 	if parked.PausedAt != nil {
-		parked.PausedTotalSeconds += int(now.Sub(*parked.PausedAt) / time.Second)
+		if from.Before(*parked.PausedAt) {
+			from = *parked.PausedAt
+		}
+		parked.PausedTotalSeconds += int(from.Sub(*parked.PausedAt) / time.Second)
 		parked.PausedAt = nil
 	}
 	if err := e.store.Sessions().Save(ctx, parked); err != nil {
 		return fmt.Errorf("resume parked session: %w", err)
 	}
 	e.active = parked
-	e.runningSince = now
+	e.runningSince = from
 	e.cycleStart = parked.StartedAt
 	e.interrupted = uuid.Nil
 	e.nextPhase = PhaseFocus

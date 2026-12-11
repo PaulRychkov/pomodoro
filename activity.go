@@ -205,6 +205,11 @@ func (c activityControl) TakeBreak(ctx context.Context, at time.Time) error {
 	return err
 }
 
+func (c activityControl) UndoBreak(ctx context.Context) error {
+	_, err := c.app.engine.UndoBreak(ctx)
+	return err
+}
+
 func (c activityControl) StartBreak(ctx context.Context) error {
 	_, err := c.app.engine.StartBreak(ctx)
 	return err
