@@ -851,7 +851,7 @@ func completeBreakNow(t *testing.T, e *Engine, clock *fakeClock) State {
 
 func TestIdleSnapshotNextPlannedSecondsFollowsPlan(t *testing.T) {
 	e, _, clock := newTestEngine(t, nil)
-	e.SetDurationProvider(func(idx int) (*int, *int) {
+	e.SetDurationProvider(func(idx, _ int) (*int, *int) {
 		switch idx {
 		case 0:
 			return intPtr(600), intPtr(120)
@@ -891,7 +891,7 @@ func TestSnapshotFallsBackToSettingsWithoutProviders(t *testing.T) {
 	provs := map[string]func(*Engine){
 		"nil providers": func(*Engine) {},
 		"empty providers": func(e *Engine) {
-			e.SetDurationProvider(func(int) (*int, *int) { return nil, nil })
+			e.SetDurationProvider(func(int, int) (*int, *int) { return nil, nil })
 			e.SetBlocksProvider(func() []int { return nil })
 		},
 	}
@@ -986,6 +986,23 @@ func TestPlanRebuildChangesPendingBreakKind(t *testing.T) {
 	}
 }
 
+func TestPlanChangedPublishesTheRebuiltDay(t *testing.T) {
+	e, _, _ := newTestEngine(t, nil)
+	blocks := []int{4, 4}
+	e.SetBlocksProvider(func() []int { return blocks })
+	var got []State
+	var reasons []string
+	e.SetNotifier(func(st State, reason string) {
+		got = append(got, st)
+		reasons = append(reasons, reason)
+	})
+	blocks = []int{3, 3, 2, 4}
+	e.PlanChanged()
+	if len(got) != 1 || reasons[0] != "plan" || got[0].DayTotal != 12 || len(got[0].DayBlocks) != 4 {
+		t.Fatalf("plan change must publish the rebuilt day, got %v %+v", reasons, got)
+	}
+}
+
 func TestManualBreakWithoutFinishedFocusIsLabelledBySlot(t *testing.T) {
 	e, _, clock := newTestEngine(t, func(s *models.Settings) {
 		s.FocusDurationSeconds = 60
@@ -1004,7 +1021,7 @@ func TestManualBreakWithoutFinishedFocusIsLabelledBySlot(t *testing.T) {
 		t.Fatalf("stop: %v", err)
 	}
 
-	e.SetDurationProvider(func(idx int) (*int, *int) {
+	e.SetDurationProvider(func(idx, _ int) (*int, *int) {
 		if idx == 0 {
 			return nil, intPtr(90)
 		}
@@ -1379,5 +1396,81 @@ func TestDayRollInterruptsParkedFocus(t *testing.T) {
 	parked, _ := mem.SessionByID(*first.SessionID)
 	if parked.Outcome == nil || *parked.Outcome != models.OutcomeInterrupted {
 		t.Fatalf("parked focus of the previous day must be interrupted, got %v", parked.Outcome)
+	}
+}
+
+func TestRestartAfterHangAdoptsRunningFocus(t *testing.T) {
+	e, mem, clock := newTestEngine(t, nil)
+	st, err := e.StartFocus(context.Background(), Binding{Label: strPtr("работа")})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	clock.Advance(5 * time.Minute)
+
+	restarted := New(mem, clock)
+	if err := restarted.InitAfterRestart(context.Background()); err != nil {
+		t.Fatalf("init after restart: %v", err)
+	}
+	got := restarted.Snapshot()
+	if got.SessionID == nil || *got.SessionID != *st.SessionID || got.Phase != PhaseFocus || got.Paused {
+		t.Fatalf("after a watchdog restart the running focus must go on: %+v", got)
+	}
+	if got.Label == nil || *got.Label != "работа" {
+		t.Fatalf("label lost: %+v", got.Label)
+	}
+	for _, s := range mem.AllSessions() {
+		if s.Outcome != nil {
+			t.Fatalf("session closed as %s", *s.Outcome)
+		}
+	}
+
+	crashed := New(mem, clock)
+	if err := crashed.Init(context.Background()); err != nil {
+		t.Fatalf("init after crash: %v", err)
+	}
+	if crashed.Snapshot().SessionID != nil {
+		t.Fatalf("an ordinary start must still close the running focus")
+	}
+}
+
+func TestRestartAfterHangAdoptsRunningBreak(t *testing.T) {
+	e, mem, clock := newTestEngine(t, nil)
+	if _, err := e.StartBreak(context.Background()); err != nil {
+		t.Fatalf("break: %v", err)
+	}
+	clock.Advance(time.Minute)
+	restarted := New(mem, clock)
+	if err := restarted.InitAfterRestart(context.Background()); err != nil {
+		t.Fatalf("init after restart: %v", err)
+	}
+	if got := restarted.Snapshot(); got.SessionID == nil || (got.Phase != PhaseShortBreak && got.Phase != PhaseLongBreak) {
+		t.Fatalf("break not continued: %+v", got)
+	}
+}
+
+func TestPlanDurationsGetTheCurrentFocusLimit(t *testing.T) {
+	e, _, _ := newTestEngine(t, nil)
+	limits := []int{}
+	e.SetDurationProvider(func(_, limit int) (*int, *int) {
+		limits = append(limits, limit)
+		if limit > 0 && limit < 1020 {
+			return intPtr(limit), nil
+		}
+		return intPtr(1020), nil
+	})
+	s := e.Settings()
+	s.FocusDurationSeconds = 60
+	if _, err := e.UpdateSettings(context.Background(), s); err != nil {
+		t.Fatalf("update settings: %v", err)
+	}
+	st, err := e.StartFocus(context.Background(), Binding{})
+	if err != nil {
+		t.Fatalf("start focus: %v", err)
+	}
+	if st.PlannedSeconds != 60 {
+		t.Fatalf("planned %d s right after the settings changed, want 60", st.PlannedSeconds)
+	}
+	if len(limits) == 0 || limits[len(limits)-1] != 60 {
+		t.Fatalf("provider saw limits %v, want the new 60 last", limits)
 	}
 }

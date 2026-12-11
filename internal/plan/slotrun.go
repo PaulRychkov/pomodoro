@@ -216,8 +216,8 @@ func (s *Service) StartSlot(ctx context.Context, idx int) error {
 	}
 	settings := s.Settings()
 	planned := settings.FocusDurationSeconds
-	if target.FocusSeconds != nil && *target.FocusSeconds > 0 {
-		planned = *target.FocusSeconds
+	if focus := cappedFocus(target, settings.FocusDurationSeconds); focus != nil && *focus > 0 {
+		planned = *focus
 	}
 	id, err := s.Focus.SwitchFocus(ctx, resume, target.Task(), target.Label, planned)
 	if err != nil {

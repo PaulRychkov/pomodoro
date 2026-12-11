@@ -21,11 +21,16 @@ type fakeTasks struct {
 	mu        sync.Mutex
 	due       []tasksclient.DueTask
 	completed []string
+	fail      bool
 }
 
 func (f *fakeTasks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.fail {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/occurrences":
 		var out []map[string]any
@@ -139,7 +144,7 @@ func TestServiceBuildsAnchoredDayAndCaches(t *testing.T) {
 	if blocks := f.svc.Blocks(); len(blocks) == 0 || sum(blocks) != 24 {
 		t.Fatalf("блоки плана в кеше обязаны покрывать 24 помидора: %v", blocks)
 	}
-	focus, brk := f.svc.SlotDurations(0)
+	focus, brk := f.svc.SlotDurations(0, f.settings.FocusDurationSeconds)
 	if focus == nil || *focus != 17*60 || brk == nil {
 		t.Fatalf("длительности первого слота из кеша: %v %v", focus, brk)
 	}
@@ -297,5 +302,38 @@ func TestServicePicksUpWindowsWhenTasksComeBack(t *testing.T) {
 	again := f.day(t, false)
 	if len(again) != len(views) || countViews(again, "w") != countViews(views, "w") {
 		t.Fatalf("без изменений план стабилен между вызовами")
+	}
+}
+
+func TestSlotFocusNeverExceedsShorterSettings(t *testing.T) {
+	f := newFixture(t, "05:30")
+	f.day(t, false)
+	focus, _ := f.svc.SlotDurations(0, f.settings.FocusDurationSeconds)
+	if focus == nil || *focus != 17*60 {
+		t.Fatalf("fitted focus %v", focus)
+	}
+	focus, _ = f.svc.SlotDurations(0, 60)
+	if focus == nil || *focus != 60 {
+		t.Fatalf("a shorter focus from the settings must win without a plan rebuild: %v", focus)
+	}
+	focus, _ = f.svc.SlotDurations(0, 0)
+	if focus == nil || *focus != 17*60 {
+		t.Fatalf("no limit keeps the fitted focus: %v", focus)
+	}
+}
+
+func TestSlotDurationsNeverAskForSettings(t *testing.T) {
+	f := newFixture(t, "05:30")
+	f.day(t, false)
+	asked := 0
+	f.svc.Settings = func() models.Settings {
+		asked++
+		return f.settings
+	}
+	for idx := 0; idx < 3; idx++ {
+		f.svc.SlotDurations(idx, 60)
+	}
+	if asked != 0 {
+		t.Fatalf("the engine asks for slot durations under its own lock, settings were read %d times", asked)
 	}
 }

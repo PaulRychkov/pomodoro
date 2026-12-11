@@ -92,7 +92,7 @@ type State struct {
 
 type Notifier func(state State, reason string)
 
-type DurationProvider func(pomodoroIdx int) (focusSeconds, breakSeconds *int)
+type DurationProvider func(pomodoroIdx, focusLimit int) (focusSeconds, breakSeconds *int)
 
 type BlocksProvider func() []int
 
@@ -147,10 +147,28 @@ func (e *Engine) SetBlocksProvider(p BlocksProvider) {
 }
 
 func (e *Engine) Init(ctx context.Context) error {
+	return e.init(ctx, false)
+}
+
+func (e *Engine) InitAfterRestart(ctx context.Context) error {
+	return e.init(ctx, true)
+}
+
+func (e *Engine) init(ctx context.Context, adoptRunning bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if err := e.interruptHangingLocked(ctx, isParkedToday(e.clock.Now())); err != nil {
+	var running *models.Session
+	if adoptRunning {
+		r, err := e.runningTodayLocked(ctx, e.clock.Now())
+		if err != nil {
+			return err
+		}
+		running = r
+	}
+	parked := isParkedToday(e.clock.Now())
+	keep := func(s models.Session) bool { return parked(s) || (running != nil && s.ID == running.ID) }
+	if err := e.interruptHangingLocked(ctx, keep); err != nil {
 		return err
 	}
 
@@ -175,12 +193,46 @@ func (e *Engine) Init(ctx context.Context) error {
 		sameLocalDay(last.StartedAt, now) && e.completedToday > 0 {
 		e.nextPhase = e.breakPhaseForLocked(e.completedToday)
 	}
+	if running != nil {
+		e.adoptRunningLocked(running, now)
+	}
 	return nil
+}
+
+func (e *Engine) runningTodayLocked(ctx context.Context, now time.Time) (*models.Session, error) {
+	hanging, err := e.store.Sessions().ListHanging(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var latest *models.Session
+	for i := range hanging {
+		s := hanging[i]
+		if s.PausedAt != nil || !sameLocalDay(s.StartedAt, now) || (s.Kind != models.KindFocus && s.Kind != models.KindBreak) {
+			continue
+		}
+		if latest == nil || s.StartedAt.After(latest.StartedAt) {
+			latest = &s
+		}
+	}
+	return latest, nil
+}
+
+func (e *Engine) adoptRunningLocked(s *models.Session, now time.Time) {
+	e.active = s
+	e.runningSince = now
+	e.interrupted = uuid.Nil
+	if s.Kind == models.KindBreak {
+		e.nextPhase = e.breakPhaseOfLocked(s)
+		return
+	}
+	e.cycleStart = s.StartedAt
+	e.nextPhase = PhaseFocus
+	e.lastBinding = Binding{Label: s.Label, Task: s.TaskRef()}
 }
 
 func (e *Engine) breakPhaseForLocked(completed int) Phase {
 	if e.durations != nil && completed > 0 {
-		if _, br := e.durations(completed - 1); br != nil && *br > 0 && e.settings.LongBreakSeconds > 0 {
+		if _, br := e.durations(completed-1, e.settings.FocusDurationSeconds); br != nil && *br > 0 && e.settings.LongBreakSeconds > 0 {
 			if *br >= e.settings.LongBreakSeconds {
 				return PhaseLongBreak
 			}
@@ -207,7 +259,7 @@ func (e *Engine) refreshNextBreakLocked() {
 
 func (e *Engine) plannedFocusLocked() int {
 	if e.durations != nil {
-		if f, _ := e.durations(e.completedToday); f != nil && *f > 0 {
+		if f, _ := e.durations(e.completedToday, e.settings.FocusDurationSeconds); f != nil && *f > 0 {
 			return *f
 		}
 	}
@@ -220,7 +272,7 @@ func (e *Engine) plannedBreakLocked(phase Phase) int {
 		planned = e.settings.LongBreakSeconds
 	}
 	if e.durations != nil && e.completedToday > 0 {
-		if _, br := e.durations(e.completedToday - 1); br != nil && *br > 0 {
+		if _, br := e.durations(e.completedToday-1, e.settings.FocusDurationSeconds); br != nil && *br > 0 {
 			planned = *br
 		}
 	}
@@ -994,6 +1046,13 @@ func (e *Engine) Relabel(ctx context.Context, id uuid.UUID, b Binding) (*models.
 	}
 	e.notifyLocked("relabeled")
 	return s, nil
+}
+
+func (e *Engine) PlanChanged() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.refreshNextBreakLocked()
+	e.notifyLocked("plan")
 }
 
 func (e *Engine) Settings() models.Settings {

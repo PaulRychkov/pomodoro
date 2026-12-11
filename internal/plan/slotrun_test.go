@@ -324,3 +324,14 @@ func TestMoveContentKeepsLayout(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+func TestStartSlotNeverRunsLongerThanTheSettingsFocus(t *testing.T) {
+	f := newFixture(t, "05:30")
+	eng := withEngine(t, f)
+	f.day(t, false)
+	f.settings.FocusDurationSeconds = 60
+	startSlot(t, f, 0)
+	if st := eng.Snapshot(); st.PlannedSeconds != 60 {
+		t.Fatalf("slot started for %d s, the settings allow 60", st.PlannedSeconds)
+	}
+}

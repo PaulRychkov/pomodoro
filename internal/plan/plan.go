@@ -311,7 +311,7 @@ func (s *Service) SetSlot(ctx context.Context, idx int, upd SlotUpdate) ([]SlotV
 	return s.day(ctx, true)
 }
 
-func (s *Service) SlotDurations(idx int) (focusSeconds, breakSeconds *int) {
+func (s *Service) SlotDurations(idx, focusLimit int) (focusSeconds, breakSeconds *int) {
 	rows, ok := s.cachedRows()
 	if !ok {
 		var err error
@@ -322,10 +322,20 @@ func (s *Service) SlotDurations(idx int) (focusSeconds, breakSeconds *int) {
 	}
 	for _, sl := range rows {
 		if sl.Idx == idx {
-			return sl.FocusSeconds, sl.BreakSeconds
+			return cappedFocus(sl, focusLimit), sl.BreakSeconds
 		}
 	}
 	return nil, nil
+}
+
+func cappedFocus(sl models.PlanSlot, limit int) *int {
+	if sl.FocusSeconds == nil || sl.PinnedFocus {
+		return sl.FocusSeconds
+	}
+	if limit > 0 && *sl.FocusSeconds > limit {
+		return &limit
+	}
+	return sl.FocusSeconds
 }
 
 func (s *Service) HandleFocusCompleted(ctx context.Context) (string, bool, error) {
