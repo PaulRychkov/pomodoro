@@ -92,4 +92,16 @@ func TestGormStoreOnSQLite(t *testing.T) {
 	if err != nil || sa.Useful != 420 || len(sa.Activities) != 1 || sa.Activities[0].Activity != "Работа" {
 		t.Fatalf("session activity must hold only useful time: %+v %v", sa, err)
 	}
+	science := &models.ActivitySegment{
+		ID: uuid.New(), StartedAt: t0.Add(20 * time.Minute), EndedAt: t0.Add(30 * time.Minute), Kind: models.ActivityUnplanned,
+		Category: CategoryScience, Activity: "Научпоп", Topic: "Спортивная медицина / Реабилитация плеча",
+		Detail: "Просмотр на YouTube полезного видео: Плечо", App: "chrome", Source: "laptop",
+	}
+	if err := st.SaveSegment(ctx, science); err != nil {
+		t.Fatal(err)
+	}
+	back, err := st.ListSegments(ctx, t0.Add(20*time.Minute), t0.Add(30*time.Minute))
+	if err != nil || len(back) != 1 || back[0].Kind != models.ActivityUnplanned || back[0].Topic != science.Topic || back[0].Detail != science.Detail {
+		t.Fatalf("unplanned segment with topic and detail round trip: %+v %v", back, err)
+	}
 }

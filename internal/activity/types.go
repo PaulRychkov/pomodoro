@@ -25,6 +25,9 @@ const (
 	CategorySocial      = "social"
 	CategoryShopping    = "shopping"
 	CategoryMessaging   = "messaging"
+	CategoryMail        = "mail"
+	CategoryCall        = "call"
+	CategoryScience     = "popular_science"
 	CategoryOther       = "other"
 
 	DetectorAgent  = "agent"
@@ -52,6 +55,8 @@ type Sample struct {
 	Own           bool
 	Locked        bool
 	NoWindow      bool
+	Call          string
+	CallSeen      time.Time
 }
 
 type Node struct {
@@ -82,10 +87,11 @@ type Verdict struct {
 	NodeID      string `json:"node_id"`
 	Activity    string `json:"activity"`
 	NewActivity string `json:"new_activity"`
-	NewParentID string `json:"new_parent_id"`
 	Reading     bool   `json:"reading"`
 	Media       bool   `json:"media"`
 	Summary     string `json:"summary"`
+	Topic       string `json:"topic"`
+	Detail      string `json:"detail"`
 	Detector    string `json:"detector"`
 
 	binding *engine.Binding
@@ -97,6 +103,10 @@ func (v Verdict) Binding() *engine.Binding {
 
 func (v Verdict) Productive() bool {
 	return v.Kind == models.ActivityUseful || v.Kind == models.ActivityRemote
+}
+
+func (v Verdict) NotRest() bool {
+	return v.Productive() || v.Kind == models.ActivityUnplanned
 }
 
 type Input struct {
@@ -123,6 +133,9 @@ type Status struct {
 	App         string      `json:"app"`
 	Title       string      `json:"title"`
 	Summary     string      `json:"summary"`
+	Topic       string      `json:"topic"`
+	Detail      string      `json:"detail"`
+	Call        string      `json:"call"`
 	Detector    string      `json:"detector"`
 	Since       *time.Time  `json:"since"`
 	RestSince   *time.Time  `json:"rest_since"`
@@ -198,31 +211,42 @@ func findByName(nodes []Node, name string) (Node, bool) {
 }
 
 func (v *Verdict) resolve(nodes []Node) {
+	v.bind(nodes)
+	if v.Kind == models.ActivityUseful && v.binding == nil && len(nodes) > 0 {
+		v.Kind = models.ActivityUnplanned
+	}
+}
+
+func (v *Verdict) bind(nodes []Node) {
 	v.binding = nil
 	if v.Detector == DetectorAgent {
 		v.alignWithCategory(nodes)
 	}
 	if v.NodeID != "" {
 		if n, ok := findNode(nodes, v.NodeID); ok {
-			v.Activity = n.Name
-			v.NewActivity = ""
-			b := n.Binding()
-			v.binding = &b
+			v.attach(n)
 			return
 		}
 		v.NodeID = ""
 	}
 	if v.NewActivity != "" {
 		if n, ok := findByName(nodes, v.NewActivity); ok {
-			v.NodeID = n.ID
-			v.Activity = n.Name
-			v.NewActivity = ""
-			b := n.Binding()
-			v.binding = &b
+			v.attach(n)
 			return
 		}
 		v.Activity = v.NewActivity
 	}
+}
+
+func (v *Verdict) attach(n Node) {
+	v.NodeID = n.ID
+	v.Activity = n.Name
+	v.NewActivity = ""
+	if v.Topic == "" {
+		v.Topic = n.Path
+	}
+	b := n.Binding()
+	v.binding = &b
 }
 
 func truncate(s string, n int) string {

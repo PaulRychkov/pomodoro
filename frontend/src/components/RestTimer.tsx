@@ -28,15 +28,19 @@ export function formatElapsed(seconds: number): string {
 
 export default function RestTimer({ since }: { since: string | null }) {
   const [now, setNow] = useState(Date.now());
+  const [kind, setKind] = useState("rest");
   const [category, setCategory] = useState<string | undefined>();
+  const [activity, setActivity] = useState("");
   const [summary, setSummary] = useState("");
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 500);
-    const take = (st: { kind: string; category: string; summary: string }) => {
-      if (st.kind === "rest") {
+    const take = (st: { kind: string; category: string; activity: string; summary: string; detail?: string }) => {
+      if (st.kind === "rest" || st.kind === "unplanned") {
+        setKind(st.kind);
         setCategory(st.category);
-        setSummary(st.summary);
+        setActivity(st.activity);
+        setSummary(st.detail || st.summary);
       }
     };
     api
@@ -54,15 +58,17 @@ export default function RestTimer({ since }: { since: string | null }) {
   const planLine = adviceLine(advice, "idle");
   const start = since ? Date.parse(since) : NaN;
   const elapsed = Number.isNaN(start) ? 0 : (now - start) / 1000;
+  const unplanned = kind === "unplanned";
   return (
     <div data-testid="rest-timer" className="flex h-screen w-screen select-none items-center justify-center">
       <span
         data-testid="rest-pill"
+        data-kind={kind}
         className="flex items-center gap-1.5 rounded-full bg-surface/85 px-2.5 py-0.5 text-[11px] leading-4 shadow-sm"
-        title={[summary || "Неполезная активность", planLine].filter(Boolean).join("\n")}
+        title={[summary || (unplanned ? "Полезное вне плана" : "Неполезная активность"), planLine].filter(Boolean).join("\n")}
       >
-        <span data-testid="rest-name" className="font-medium text-muted">
-          {restName(category)}
+        <span data-testid="rest-name" className={"max-w-[76px] truncate font-medium " + (unplanned ? "text-primary-dark" : "text-muted")}>
+          {unplanned ? activity || "Вне плана" : restName(category)}
         </span>
         <span data-testid="rest-digits" className="font-semibold tabular-nums text-ink">
           {formatElapsed(elapsed)}

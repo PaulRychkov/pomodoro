@@ -76,7 +76,7 @@ export interface ActivityConfig {
   browser_history?: boolean;
 }
 
-export type ActivityKind = "useful" | "rest" | "idle" | "remote" | "unknown";
+export type ActivityKind = "useful" | "unplanned" | "rest" | "idle" | "remote" | "unknown";
 
 export interface AgentStatus {
   enabled: boolean;
@@ -95,6 +95,9 @@ export interface ActivityStatus {
   app: string;
   title: string;
   summary: string;
+  topic?: string;
+  detail?: string;
+  call?: string;
   detector: string;
   since: string | null;
   rest_since: string | null;
@@ -138,12 +141,14 @@ export interface ActivityReport {
   date: string;
   totals: {
     useful_seconds: number;
+    unplanned_seconds?: number;
     remote_seconds: number;
     rest_seconds: number;
     inactive_screen_seconds: number;
     unknown_seconds: number;
   };
   activities: ActivityTotal[];
+  topics?: { topic: string; kind: ActivityKind; category: string; seconds: number }[];
   apps: { app: string; kind: ActivityKind; seconds: number }[];
   inactive_screen: InactiveInterval[];
   pomodoros_paused_by_inactivity: number;
@@ -156,8 +161,11 @@ export interface ActivityReport {
 export interface TimelineEntry {
   start: string;
   end: string;
-  kind: "useful" | "remote" | "rest" | "inactive_screen" | "unknown";
+  kind: "useful" | "unplanned" | "remote" | "rest" | "inactive_screen" | "unknown";
+  category?: string;
   activity: string;
+  topics?: string[];
+  details?: string[];
   app: string;
   title: string;
   session_id: string;

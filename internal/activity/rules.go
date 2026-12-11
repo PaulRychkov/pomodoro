@@ -74,7 +74,11 @@ var mediaApps = map[string]bool{
 
 var messagingApps = map[string]bool{
 	"telegram": true, "whatsapp": true, "discord": true, "viber": true, "slack": true, "ms-teams": true,
-	"teams": true, "zoom": true, "outlook": true, "olk": true,
+	"teams": true, "zoom": true,
+}
+
+var mailApps = map[string]bool{
+	"outlook": true, "olk": true, "thunderbird": true, "hxoutlook": true, "mailspring": true, "mailclient": true, "betterbird": true,
 }
 
 var aiAgentApps = map[string]bool{
@@ -91,6 +95,10 @@ var devMarkers = []string{
 var studyMarkers = []string{"coursera", "stepik", "udemy", "skillbox", "яндекс практикум", "practicum", "wikipedia", "википедия"}
 
 var jobMarkers = []string{"hh.ru", "headhunter", "хедхантер", "linkedin", "ваканси", "резюме", "getmatch", "habr career", "хабр карьера"}
+
+var mailMarkers = []string{"gmail", "входящие", "inbox", "почта", "mail.ru", "outlook", "proton mail", "protonmail"}
+
+var chatMarkers = []string{"telegram", "whatsapp", "discord", "slack", "mattermost"}
 
 var englishMarkers = []string{"duolingo", "puzzle-english", "puzzle english", "lingualeo", "cambridge dictionary", "английск", "english"}
 
@@ -141,8 +149,10 @@ func (Rules) Classify(in Input) Verdict {
 		if hasAny(title, educationMarkers) {
 			v.Kind, v.Category = models.ActivityUseful, CategoryEducation
 		}
+	case mailApps[app]:
+		v.Kind, v.Category, v.Reading = models.ActivityUseful, CategoryMail, true
 	case messagingApps[app]:
-		v.Category = CategoryMessaging
+		v.Kind, v.Category = models.ActivityUseful, CategoryMessaging
 	case browserApps[app]:
 		classifyPage(&v, title)
 	}
@@ -150,6 +160,7 @@ func (Rules) Classify(in Input) Verdict {
 		matchCategory(&v, in.Nodes, title)
 	}
 	v.Summary = summaryFor(v.Category)
+	v.Detail = ruleDetail(w, v)
 	return v
 }
 
@@ -162,6 +173,10 @@ func classifyPage(v *Verdict, title string) {
 		} else {
 			v.Kind, v.Category = models.ActivityRest, CategoryVideo
 		}
+	case hasAny(title, mailMarkers):
+		v.Kind, v.Category, v.Reading = models.ActivityUseful, CategoryMail, true
+	case hasAny(title, chatMarkers):
+		v.Kind, v.Category = models.ActivityUseful, CategoryMessaging
 	case hasAny(title, typingMarkers):
 		v.Kind, v.Category = models.ActivityUseful, CategoryTyping
 	case hasAny(title, englishMarkers):
@@ -203,6 +218,10 @@ var categoryNewActivity = map[string]string{
 	CategoryJobSearch:   "Поиск работы",
 	CategoryEnglish:     "Английский",
 	CategoryTyping:      "Слепая печать",
+	CategoryMail:        "Почта",
+	CategoryMessaging:   "Переписка",
+	CategoryCall:        "Созвон",
+	CategoryScience:     "Научпоп",
 }
 
 var wordMatchedCategories = map[string]bool{CategoryEducation: true, CategoryReading: true, CategoryStudy: true}
@@ -268,7 +287,7 @@ func (v *Verdict) alignWithCategory(nodes []Node) {
 		return
 	}
 	if n, ok := hintedNode(nodes, v.Category); ok {
-		v.NodeID, v.NewActivity, v.NewParentID = n.ID, "", ""
+		v.NodeID, v.NewActivity = n.ID, ""
 		return
 	}
 	v.NodeID = ""
@@ -343,6 +362,9 @@ var categorySummary = map[string]string{
 	CategorySocial:      "соцсети",
 	CategoryShopping:    "покупки",
 	CategoryMessaging:   "переписка",
+	CategoryMail:        "почта",
+	CategoryCall:        "созвон",
+	CategoryScience:     "научно-популярный контент",
 	CategoryOther:       "не определено",
 }
 

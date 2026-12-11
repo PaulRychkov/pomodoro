@@ -31,7 +31,6 @@ type Controller interface {
 
 type Catalog interface {
 	Tree(ctx context.Context) ([]Tree, error)
-	CreateActivity(ctx context.Context, name, parentID string) error
 	RemoteBinding(ctx context.Context) (engine.Binding, string)
 }
 
@@ -57,7 +56,6 @@ type Options struct {
 
 	ResumeAfter   time.Duration
 	RetitleMargin time.Duration
-	CreateAfter   time.Duration
 	TreeTTL       time.Duration
 	FlushEvery    time.Duration
 	Retention     time.Duration
@@ -82,7 +80,6 @@ func DefaultOptions() Options {
 
 		ResumeAfter:   6 * time.Second,
 		RetitleMargin: 20 * time.Second,
-		CreateAfter:   30 * time.Second,
 		TreeTTL:       5 * time.Minute,
 		FlushEvery:    time.Minute,
 		Retention:     180 * 24 * time.Hour,
@@ -144,7 +141,8 @@ type Tracker struct {
 	activitySince   time.Time
 	productiveSince time.Time
 	restSince       *time.Time
-	restShown       bool
+	restKind        string
+	restShown       time.Time
 	seg             *models.ActivitySegment
 	segKey          string
 	segBinding      *engine.Binding
@@ -160,9 +158,9 @@ type Tracker struct {
 	lastSession     *uuid.UUID
 	lastCompleted   int
 	lastFocus       bool
+	call            string
 	startBlocked    time.Time
 	stoppedAt       time.Time
-	created         map[string]time.Time
 	prunedAt        time.Time
 }
 
@@ -178,7 +176,6 @@ func NewTracker(opt Options, deps Deps) *Tracker {
 		deps:    deps,
 		cache:   map[string]cached{},
 		pending: map[string]bool{},
-		created: map[string]time.Time{},
 	}
 }
 
@@ -237,14 +234,15 @@ func (t *Tracker) Tick(ctx context.Context) {
 		t.screen = ScreenWatch{}
 	}
 	t.ticks++
-	lastInput := t.input.Observe(s.LastInput)
+	lastInput := withCall(t.input.Observe(s.LastInput), s, now)
+	t.noteCall(s)
 	switched := t.noteWindow(s, now)
 	if !s.Protected && !s.Own && !s.Locked && !s.NoWindow && t.ticks%max(1, t.opt.ThumbEvery) == 0 {
 		if thumb, err := t.deps.Sampler.Thumb(s.Window); err == nil && t.screen.Observe(thumb, now) {
 			t.contentChanged = true
 		}
 	}
-	v := t.verdictFor(ctx, s, now, lastInput)
+	v := callVerdict(t.verdictFor(ctx, s, now, lastInput), s)
 	limit := t.idleLimit(lastInput, t.opt.Thresholds.For(v, t.screen.Changing(now, t.opt.Thresholds.ScreenFresh)), switched)
 	idleFor := now.Sub(lastInput)
 	kind := v.Kind
@@ -256,7 +254,6 @@ func (t *Tracker) Tick(ctx context.Context) {
 	t.observe(now, kind, v)
 	t.account(ctx, now, kind, v, s, lastInput, runningFocus(st))
 	t.act(ctx, now, kind, v, lastInput, present, cfg, st)
-	t.maybeCreate(ctx, now, kind, v)
 	t.publish(now, kind, v, s, idleFor, limit)
 	t.prune(ctx, now)
 }
@@ -264,11 +261,11 @@ func (t *Tracker) Tick(ctx context.Context) {
 func (t *Tracker) stop(ctx context.Context, now time.Time) {
 	t.tracking = false
 	t.closeSegment(ctx, now)
-	if t.restShown {
+	if !t.restShown.IsZero() {
 		t.deps.Control.HideRest()
-		t.restShown = false
+		t.restShown = time.Time{}
 	}
-	t.restSince = nil
+	t.restSince, t.restKind = nil, ""
 	t.autoPaused = nil
 	t.kind, t.activityKey, t.key = "", "", ""
 	t.productiveSince = time.Time{}
@@ -329,6 +326,18 @@ func (t *Tracker) noteWindow(s Sample, now time.Time) bool {
 	return true
 }
 
+func (t *Tracker) noteCall(s Sample) {
+	if s.Call == t.call {
+		return
+	}
+	if s.Call != "" {
+		t.deps.Log.Info("созвон", zap.String("приложение", s.Call))
+	} else {
+		t.deps.Log.Info("созвон закончился", zap.String("приложение", t.call), zap.Time("последний_звук", s.CallSeen))
+	}
+	t.call = s.Call
+}
+
 func (t *Tracker) lockedFor(locked bool, now time.Time) bool {
 	if !locked {
 		t.lockedSince = time.Time{}
@@ -374,6 +383,9 @@ func (t *Tracker) verdictFor(ctx context.Context, s Sample, now, lastInput time.
 	if ok {
 		v := c.v
 		v.resolve(nodes)
+		if v.Detail == "" {
+			v.Detail = rules.Detail
+		}
 		t.verdict = v
 		return v
 	}
@@ -478,6 +490,8 @@ func (t *Tracker) remoteVerdict(ctx context.Context, now time.Time) Verdict {
 			Category: CategoryWork,
 			Activity: name,
 			Summary:  summaryFor(CategoryWork),
+			Topic:    name,
+			Detail:   remoteDetail,
 			Detector: DetectorRemote,
 			binding:  &b,
 		}
@@ -513,13 +527,13 @@ func (t *Tracker) observe(now time.Time, kind string, v Verdict) {
 		}
 	}
 	switch kind {
-	case models.ActivityRest:
-		if t.restSince == nil {
+	case models.ActivityRest, models.ActivityUnplanned:
+		if t.restSince == nil || t.restKind != kind {
 			at := now
-			t.restSince = &at
+			t.restSince, t.restKind = &at, kind
 		}
 	case models.ActivityUseful, models.ActivityRemote, models.ActivityIdle:
-		t.restSince = nil
+		t.restSince, t.restKind = nil, ""
 	}
 }
 
@@ -545,7 +559,7 @@ func (t *Tracker) account(ctx context.Context, now time.Time, kind string, v Ver
 	}
 	key := kind
 	if kind != models.ActivityIdle {
-		key = strings.Join([]string{kind, v.Activity, v.Category, app, session}, "\x00")
+		key = strings.Join([]string{kind, v.Activity, v.Category, v.Topic, v.Detail, app, session}, "\x00")
 	}
 	if t.seg != nil && key == t.segKey {
 		t.seg.EndedAt = now.UTC()
@@ -577,6 +591,8 @@ func (t *Tracker) account(ctx context.Context, now time.Time, kind string, v Ver
 		Kind:      kind,
 		Category:  v.Category,
 		Activity:  v.Activity,
+		Topic:     truncate(v.Topic, 200),
+		Detail:    truncate(v.Detail, detailLimit),
 		App:       app,
 		Title:     truncate(title, 200),
 		Summary:   v.Summary,
@@ -588,7 +604,7 @@ func (t *Tracker) account(ctx context.Context, now time.Time, kind string, v Ver
 		seg.Detector = "input"
 		seg.Summary = "неактивный экран"
 		if prev != nil {
-			seg.Activity, seg.Category, seg.App, seg.Title = prev.Activity, prev.Category, prev.App, prev.Title
+			seg.Activity, seg.Category, seg.App, seg.Title, seg.Topic = prev.Activity, prev.Category, prev.App, prev.Title, prev.Topic
 		}
 	} else if b := v.Binding(); b != nil && b.Task != nil {
 		id := b.Task.ExternalID
@@ -601,6 +617,10 @@ func (t *Tracker) account(ctx context.Context, now time.Time, kind string, v Ver
 	t.seg = seg
 	t.segKey = key
 	t.save(ctx, now)
+	t.deps.Log.Info("активность",
+		zap.String("тип", seg.Kind), zap.String("подтип", seg.Category), zap.String("тема", seg.Topic),
+		zap.String("активность", seg.Activity), zap.String("уточнение", seg.Detail), zap.String("приложение", seg.App),
+		zap.String("определил", seg.Detector), zap.Time("с", start))
 }
 
 func (t *Tracker) save(ctx context.Context, now time.Time) {
@@ -627,13 +647,14 @@ func (t *Tracker) closeSegment(ctx context.Context, now time.Time) {
 
 func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict, lastInput time.Time, present bool, cfg models.ActivityConfig, st engine.State) {
 	restLong := t.restSince != nil && now.Sub(*t.restSince) >= t.opt.RestGrace
+	offPlan := kind == models.ActivityRest || kind == models.ActivityUnplanned
 	switch {
-	case kind == models.ActivityRest && restLong && !t.restShown:
+	case offPlan && t.restSince != nil && (restLong || !t.restShown.IsZero()) && !t.restShown.Equal(*t.restSince):
 		t.deps.Control.ShowRest(*t.restSince)
-		t.restShown = true
-	case t.restShown && t.restSince == nil:
+		t.restShown = *t.restSince
+	case !t.restShown.IsZero() && t.restSince == nil:
 		t.deps.Control.HideRest()
-		t.restShown = false
+		t.restShown = time.Time{}
 	}
 
 	if now.Before(t.holdUntil) {
@@ -655,7 +676,7 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 		switch {
 		case kind == models.ActivityIdle:
 			t.away(ctx, now, cfg, &id, lastInput)
-		case kind == models.ActivityRest && restLong:
+		case offPlan && restLong:
 			t.pause(ctx, now, id, *t.restSince)
 		case productive && cfg.AutoFocus:
 			t.retitle(ctx, now, id, st)
@@ -795,30 +816,6 @@ func (t *Tracker) start(ctx context.Context, now time.Time, b engine.Binding) {
 	t.autoPaused = nil
 }
 
-func (t *Tracker) maybeCreate(ctx context.Context, now time.Time, kind string, v Verdict) {
-	if kind != models.ActivityUseful || v.NewActivity == "" || v.Binding() != nil {
-		return
-	}
-	if now.Sub(t.activitySince) < t.opt.CreateAfter {
-		return
-	}
-	norm := normalize(v.NewActivity)
-	if at, ok := t.created[norm]; ok && now.Sub(at) < 30*time.Minute {
-		return
-	}
-	t.created[norm] = now
-	parent := ""
-	if n, ok := findNode(t.nodes, v.NewParentID); ok && n.Kind == "topic" {
-		parent = n.ID
-	}
-	if err := t.deps.Catalog.CreateActivity(ctx, v.NewActivity, parent); err != nil {
-		t.deps.Log.Warn("новая активность в дереве", zap.String("name", v.NewActivity), zap.Error(err))
-		return
-	}
-	t.deps.Log.Info("в дерево добавлена новая активность", zap.String("name", v.NewActivity), zap.String("parent", parent))
-	t.nodes = nil
-}
-
 func (t *Tracker) publish(now time.Time, kind string, v Verdict, s Sample, idleFor, limit time.Duration) {
 	st := Status{
 		Tracking:    true,
@@ -828,6 +825,9 @@ func (t *Tracker) publish(now time.Time, kind string, v Verdict, s Sample, idleF
 		App:         s.Window.App,
 		Title:       truncate(s.Window.Title, 160),
 		Summary:     v.Summary,
+		Topic:       v.Topic,
+		Detail:      v.Detail,
+		Call:        s.Call,
 		Detector:    v.Detector,
 		IdleSeconds: int(idleFor / time.Second),
 		IdleLimit:   int(limit / time.Second),

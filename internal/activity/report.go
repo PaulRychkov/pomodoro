@@ -11,15 +11,23 @@ import (
 )
 
 type KindTotals struct {
-	Useful  int `json:"useful_seconds"`
-	Remote  int `json:"remote_seconds"`
-	Rest    int `json:"rest_seconds"`
-	Idle    int `json:"inactive_screen_seconds"`
-	Unknown int `json:"unknown_seconds"`
+	Useful    int `json:"useful_seconds"`
+	Unplanned int `json:"unplanned_seconds"`
+	Remote    int `json:"remote_seconds"`
+	Rest      int `json:"rest_seconds"`
+	Idle      int `json:"inactive_screen_seconds"`
+	Unknown   int `json:"unknown_seconds"`
 }
 
 type ActivityTotal struct {
 	Activity string `json:"activity"`
+	Kind     string `json:"kind"`
+	Category string `json:"category"`
+	Seconds  int    `json:"seconds"`
+}
+
+type TopicTotal struct {
+	Topic    string `json:"topic"`
 	Kind     string `json:"kind"`
 	Category string `json:"category"`
 	Seconds  int    `json:"seconds"`
@@ -45,6 +53,7 @@ type Report struct {
 	Date           string                `json:"date"`
 	Totals         KindTotals            `json:"totals"`
 	Activities     []ActivityTotal       `json:"activities"`
+	Topics         []TopicTotal          `json:"topics"`
 	Apps           []AppTotal            `json:"apps"`
 	InactiveScreen []InactiveInterval    `json:"inactive_screen"`
 	PausedByIdle   int                   `json:"pomodoros_paused_by_inactivity"`
@@ -115,10 +124,11 @@ func clip(s models.ActivitySegment, from, to time.Time) int {
 
 func BuildReport(date string, from, to time.Time, segs []models.ActivitySegment) Report {
 	r := Report{
-		Date: date, Activities: []ActivityTotal{}, Apps: []AppTotal{}, InactiveScreen: []InactiveInterval{}, Segments: len(segs),
+		Date: date, Activities: []ActivityTotal{}, Topics: []TopicTotal{}, Apps: []AppTotal{}, InactiveScreen: []InactiveInterval{}, Segments: len(segs),
 		Timeline: BuildTimeline(from, to, segs), Browser: browserhistory.EmptyReport(),
 	}
 	acts := map[[2]string]*ActivityTotal{}
+	topics := map[[3]string]*TopicTotal{}
 	apps := map[[2]string]*AppTotal{}
 	for _, s := range segs {
 		sec := clip(s, from, to)
@@ -128,6 +138,8 @@ func BuildReport(date string, from, to time.Time, segs []models.ActivitySegment)
 		switch s.Kind {
 		case models.ActivityUseful:
 			r.Totals.Useful += sec
+		case models.ActivityUnplanned:
+			r.Totals.Unplanned += sec
 		case models.ActivityRemote:
 			r.Totals.Remote += sec
 		case models.ActivityRest:
@@ -159,6 +171,13 @@ func BuildReport(date string, from, to time.Time, segs []models.ActivitySegment)
 			acts[ak] = &ActivityTotal{Activity: name, Kind: s.Kind, Category: s.Category}
 		}
 		acts[ak].Seconds += sec
+		if s.Topic != "" {
+			tk := [3]string{s.Kind, s.Category, s.Topic}
+			if topics[tk] == nil {
+				topics[tk] = &TopicTotal{Topic: s.Topic, Kind: s.Kind, Category: s.Category}
+			}
+			topics[tk].Seconds += sec
+		}
 		pk := [2]string{s.Kind, s.App}
 		if apps[pk] == nil {
 			apps[pk] = &AppTotal{App: s.App, Kind: s.Kind}
@@ -168,9 +187,18 @@ func BuildReport(date string, from, to time.Time, segs []models.ActivitySegment)
 	for _, a := range acts {
 		r.Activities = append(r.Activities, *a)
 	}
+	for _, t := range topics {
+		r.Topics = append(r.Topics, *t)
+	}
 	for _, a := range apps {
 		r.Apps = append(r.Apps, *a)
 	}
+	sort.Slice(r.Topics, func(i, j int) bool {
+		if r.Topics[i].Seconds != r.Topics[j].Seconds {
+			return r.Topics[i].Seconds > r.Topics[j].Seconds
+		}
+		return r.Topics[i].Topic < r.Topics[j].Topic
+	})
 	sort.Slice(r.Activities, func(i, j int) bool { return r.Activities[i].Seconds > r.Activities[j].Seconds })
 	sort.Slice(r.Apps, func(i, j int) bool { return r.Apps[i].Seconds > r.Apps[j].Seconds })
 	return r

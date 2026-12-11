@@ -100,7 +100,10 @@ func TestRules(t *testing.T) {
 		{"chrome", "Вакансии Go-разработчика — hh.ru - Google Chrome", models.ActivityUseful, "topic-job", ""},
 		{"chrome", "Monkeytype - Google Chrome", models.ActivityUseful, "topic-typing", ""},
 		{"steam", "Steam", models.ActivityRest, "", ""},
-		{"telegram", "Telegram", models.ActivityUnknown, "", ""},
+		{"telegram", "Telegram", models.ActivityUseful, "", "Переписка"},
+		{"outlook", "Входящие - pavel@example.com - Outlook", models.ActivityUseful, "", "Почта"},
+		{"chrome", "Входящие (3) - Gmail - Google Chrome", models.ActivityUseful, "", "Почта"},
+		{"chrome", "Telegram Web - Google Chrome", models.ActivityUseful, "", "Переписка"},
 		{"msrdc", "Desktop (Personal)", models.ActivityRemote, "", ""},
 	}
 	for _, c := range cases {
@@ -173,7 +176,7 @@ func TestAgentRequestAndAnswer(t *testing.T) {
 	if !strings.Contains(string(raw), "data:image/jpeg;base64,AQID") || !strings.Contains(string(raw), "topic-ai | Работа с ИИ и другое") {
 		t.Fatalf("request must carry the screenshot and the tree: %s", raw)
 	}
-	if got["model"] != "alibaba/qwen3.8-flash" {
+	if got["model"] != "meta/muse-ember" {
 		t.Fatalf("model %v", got["model"])
 	}
 }

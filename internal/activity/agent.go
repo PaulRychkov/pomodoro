@@ -47,7 +47,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	}
 	cfg.URL = strings.TrimRight(cfg.URL, "/")
 	if cfg.Model == "" {
-		cfg.Model = "alibaba/qwen3.8-flash"
+		cfg.Model = "meta/muse-ember"
 	}
 	if cfg.CallLimit <= 0 {
 		cfg.CallLimit = 1000
@@ -142,21 +142,21 @@ func backoffFor(status int) time.Duration {
 
 const agentPrompt = `Ты — наблюдатель активности за ноутбуком. По снимку активного окна, имени процесса и заголовку окна определи, чем пользователь занят прямо сейчас, и верни строго один JSON-объект без пояснений.
 
-Полезные активности (useful=true): работа, программирование, чат с ИИ-агентом над проектом (Claude Code, Cursor, Copilot), учёба, чтение профессиональных и образовательных статей (Medium, Хабр, документация, arXiv), образовательные видео (лекции, туториалы, курсы, доклады, разборы), английский, тренировка слепой печати, поиск работы.
-Неполезные (useful=false): новости, игры, развлекательные видео и стримы, музыкальные клипы, соцсети и мемы, покупки, переписка не по делу.
-YouTube и подобные — смотри на содержание видео: обучающее — полезно, развлекательное — нет.
+Полезное (useful=true) — всё, что не отдых: работа, программирование, чат с ИИ-агентом над проектом (Claude Code, Cursor, Copilot), учёба, чтение профессиональных, образовательных и научно-популярных материалов (Medium, Хабр, документация, arXiv), образовательные и научно-популярные видео (лекции, туториалы, курсы, доклады, разборы), английский, тренировка слепой печати, поиск работы, почта, созвоны и встречи, переписка в мессенджерах и чтение каналов в Telegram.
+Отдых (useful=false) — только очевидный отдых: развлекательные видео и стримы, шортсы, рилсы и TikTok, мемы, игры, соцсети ради развлечения, музыкальные клипы, покупки, новостные сайты.
+YouTube и подобные — смотри на содержание видео: обучающее и научно-популярное — полезно, развлекательное — отдых.
 Системные и служебные программы (настройки Windows и питания, драйверы, мониторинг железа, диспетчер задач, проводник, установщики) — вспомогательные действия, а не отдых: useful=true; если указано, чем пользователь занимался до этого окна, выбери тот же узел.
 
-Дерево активностей пользователя (id | путь):
+Дерево запланированных активностей и задач пользователя (id | путь):
 %s
 
 Правила выбора узла:
-- Сначала ищи подходящий узел в дереве по смыслу. Например, работа с ИИ-агентом над пет-проектами относится к узлу про ИИ, если он есть.
-- new_activity заполняй только для полезной активности, если ни один узел не подходит; дай короткое русское название вида занятия (не названия сайта или файла), а в new_parent_id — id самого близкого по смыслу узла-темы или пустую строку.
-- Для неполезной активности node_id и new_activity оставь пустыми.
+- Ищи в дереве узел, к которому занятие относится по смыслу (есть что-то близкое в задачах). Например, работа с ИИ-агентом над пет-проектами относится к узлу про ИИ, если он есть.
+- Если близкого узла нет, node_id оставь пустым, а в new_activity дай короткое русское название вида занятия (не сайта и не файла), например «Почта», «Переписка», «Научпоп», «Созвон». Такое занятие полезно, но вне плана.
+- Для отдыха node_id и new_activity оставь пустыми.
 
 Поля ответа:
-{"useful": bool, "category": одно из [programming, ai_projects, study, education_video, reading, job_search, english, typing, work, news, games, entertainment_video, social, shopping, messaging, other], "node_id": "id узла или пустая строка", "new_activity": "", "new_parent_id": "", "reading": bool — на экране длинный текст, который читают, "media": bool — основное содержимое окна сейчас видео, "summary": "до 8 слов по-русски, что происходит"}`
+{"useful": bool, "category": одно из [programming, ai_projects, study, education_video, popular_science, reading, job_search, english, typing, work, mail, call, messaging, news, games, entertainment_video, social, shopping, other], "node_id": "id узла или пустая строка", "new_activity": "", "reading": bool — на экране длинный текст, который читают, "media": bool — основное содержимое окна сейчас видео, "summary": "до 8 слов по-русски, что происходит", "topic": "тема и подтема по смыслу через « / », например «Спортивная медицина / Реабилитация плеча» или «Go / Конкурентность»", "detail": "что конкретно происходит: действие, площадка и точное название материала, задачи или собеседника, например «Просмотр на YouTube полезного видео: Реабилитация после травмы плеча»"}`
 
 type chatContent struct {
 	Type     string    `json:"type"`
@@ -197,10 +197,11 @@ type agentAnswer struct {
 	Category    string `json:"category"`
 	NodeID      string `json:"node_id"`
 	NewActivity string `json:"new_activity"`
-	NewParentID string `json:"new_parent_id"`
 	Reading     bool   `json:"reading"`
 	Media       bool   `json:"media"`
 	Summary     string `json:"summary"`
+	Topic       string `json:"topic"`
+	Detail      string `json:"detail"`
 }
 
 func treeListing(nodes []Node) string {
@@ -289,16 +290,17 @@ func parseAnswer(content string) (Verdict, error) {
 		Category:    strings.TrimSpace(ans.Category),
 		NodeID:      strings.TrimSpace(ans.NodeID),
 		NewActivity: strings.TrimSpace(ans.NewActivity),
-		NewParentID: strings.TrimSpace(ans.NewParentID),
 		Reading:     ans.Reading,
 		Media:       ans.Media,
 		Summary:     truncate(strings.TrimSpace(ans.Summary), 120),
+		Topic:       truncate(strings.TrimSpace(ans.Topic), 120),
+		Detail:      truncate(strings.TrimSpace(ans.Detail), 200),
 		Detector:    DetectorAgent,
 	}
 	if ans.Useful {
 		v.Kind = models.ActivityUseful
 	} else {
-		v.NodeID, v.NewActivity, v.NewParentID = "", "", ""
+		v.NodeID, v.NewActivity = "", ""
 	}
 	if v.Category == "" {
 		v.Category = CategoryOther

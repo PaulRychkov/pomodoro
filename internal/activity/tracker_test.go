@@ -262,23 +262,135 @@ func TestRestActivityPausesFocusAndShowsRestTimer(t *testing.T) {
 	}
 }
 
-func TestEducationalVideoIsUseful(t *testing.T) {
+func TestUnplannedUsefulVideoShowsAPillWithoutAPomodoro(t *testing.T) {
 	h := newHarness(nil)
 	h.window("chrome", "Golang concurrency lecture: channels explained - YouTube - Google Chrome")
 	h.run(2*time.Minute+4*time.Second, true)
-	if h.control.restShown {
-		t.Fatal("educational video must not show the rest timer")
+	if _, ok := h.control.find("start"); ok {
+		t.Fatalf("useful work outside the plan must not start a pomodoro, got %v", h.control.names())
 	}
-	if len(h.catalog.created) != 1 || h.catalog.created[0] != "Обучение" {
-		t.Fatalf("an unmatched useful activity is added to the tree, got %v", h.catalog.created)
+	if _, ok := h.control.find("break"); ok {
+		t.Fatalf("useful work outside the plan is not a break, got %v", h.control.names())
 	}
-	h.run(4*time.Second, true)
-	start, ok := h.control.find("start")
-	if !ok || start.binding.Label == nil || *start.binding.Label != "Обучение" {
-		t.Fatalf("educational video must auto start focus on the new activity, got %+v (%v)", start, h.control.names())
+	st := h.control.published
+	if st.Kind != models.ActivityUnplanned || st.Activity != "Обучение" || st.Category != CategoryEducation {
+		t.Fatalf("status %+v", st)
 	}
-	if h.control.published.Kind != models.ActivityUseful {
-		t.Fatalf("kind %q", h.control.published.Kind)
+	if st.Detail != "Просмотр на YouTube полезного видео: Golang concurrency lecture: channels explained" {
+		t.Fatalf("detail %q", st.Detail)
+	}
+	if !h.control.restShown || !h.control.restSince.Equal(t0.Add(2*time.Second)) {
+		t.Fatalf("the pill must count the unplanned stretch from its start: %+v", h.control)
+	}
+	segs := h.store.byKind(models.ActivityUnplanned)
+	if len(segs) != 1 || segs[0].Detail != st.Detail {
+		t.Fatalf("unplanned segment: %+v", segs)
+	}
+}
+
+func TestUnplannedWorkPausesThePlannedPomodoroWithoutRest(t *testing.T) {
+	h := newHarness(nil)
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.sampler.sample.Window.AIAgent = "claude"
+	h.run(62*time.Second, true)
+	if h.control.count("start") != 1 {
+		t.Fatalf("planned work starts the pomodoro, got %v", h.control.names())
+	}
+	h.window("outlook", "Входящие - pavel@example.com - Outlook")
+	mailStart := h.now.Add(2 * time.Second)
+	h.run(14*time.Second, true)
+	pause, ok := h.control.find("pause")
+	if !ok || !pause.at.Equal(mailStart) {
+		t.Fatalf("unplanned mail pauses the planned pomodoro from its start, got %+v (%v)", pause, h.control.names())
+	}
+	st := h.control.published
+	if st.Kind != models.ActivityUnplanned || st.Category != CategoryMail || st.Activity != "Почта" {
+		t.Fatalf("status %+v", st)
+	}
+	if !h.control.restShown || !h.control.restSince.Equal(mailStart) {
+		t.Fatalf("the pill shows the mail time: %+v", h.control)
+	}
+	h.run(3*time.Minute, true)
+	if _, ok := h.control.find("take_break"); ok {
+		t.Fatalf("unplanned work never turns into a break, got %v", h.control.names())
+	}
+	if len(h.store.byKind(models.ActivityRest)) != 0 {
+		t.Fatal("unplanned work is not rest")
+	}
+	h.window("code", "a.go - pomodoro - Visual Studio Code")
+	h.sampler.sample.Window.AIAgent = "claude"
+	h.run(10*time.Second, true)
+	if _, ok := h.control.find("resume"); !ok || h.control.restShown {
+		t.Fatalf("planned work resumes the pomodoro and hides the pill, got %v shown=%v", h.control.names(), h.control.restShown)
+	}
+}
+
+func TestMessengerIsUnplannedNotRest(t *testing.T) {
+	h := newHarness(nil)
+	h.window("telegram", "Telegram")
+	h.run(3*time.Minute, true)
+	st := h.control.published
+	if st.Kind != models.ActivityUnplanned || st.Category != CategoryMessaging || st.Activity != "Переписка" {
+		t.Fatalf("status %+v", st)
+	}
+	if len(h.control.calls) != 1 || h.control.calls[0].name != "show_rest" {
+		t.Fatalf("a messenger only shows the pill, got %v", h.control.names())
+	}
+}
+
+func TestCallOnRemoteDesktopIsNeverIdle(t *testing.T) {
+	h := newHarness(&fakeAgent{})
+	h.sampler.sample.Window = Window{Handle: 7, PID: 300, App: "msrdc", Title: "Desktop (Personal)", Class: "TscShellContainerClass"}
+	h.run(62*time.Second, true)
+	if h.control.count("start") != 1 {
+		t.Fatalf("remote work starts the pomodoro, got %v", h.control.names())
+	}
+	h.sampler.sample.Call = "msrdc"
+	h.run(10*time.Minute, false)
+	if _, ok := h.control.find("take_break"); ok {
+		t.Fatalf("a call without input is not idle, got %v", h.control.names())
+	}
+	st := h.control.published
+	if st.Kind != models.ActivityRemote || st.Category != CategoryCall || st.Call != "msrdc" || st.Detail != "Созвон на удалённом рабочем столе" {
+		t.Fatalf("status %+v", st)
+	}
+	if len(h.store.byKind(models.ActivityIdle)) != 0 {
+		t.Fatal("no inactive screen during a call")
+	}
+	callEnd := h.now
+	h.sampler.sample.Call, h.sampler.sample.CallSeen = "", callEnd
+	h.run(40*time.Second, false)
+	brk, ok := h.control.find("take_break")
+	if !ok || !brk.at.Equal(callEnd) {
+		t.Fatalf("after the call the break starts at its end, got %+v (%v)", brk, h.control.names())
+	}
+}
+
+func TestLocalCallIsUnplannedPresence(t *testing.T) {
+	h := newHarness(nil)
+	h.window("telegram", "Telegram")
+	h.sampler.sample.Call = "telegram"
+	h.run(5*time.Minute, false)
+	st := h.control.published
+	if st.Kind != models.ActivityUnplanned || st.Category != CategoryCall || st.Activity != "Созвон" || st.Detail != "Созвон в Telegram" {
+		t.Fatalf("status %+v", st)
+	}
+	if len(h.store.byKind(models.ActivityIdle)) != 0 || h.control.count("take_break") != 0 {
+		t.Fatalf("a call is presence, got %v", h.control.names())
+	}
+}
+
+func TestCallInBackgroundKeepsTheWindowVerdict(t *testing.T) {
+	h := newHarness(nil)
+	h.window("chrome", "Смешные видео - YouTube - Google Chrome")
+	h.sampler.sample.Call = "chrome"
+	h.run(time.Minute, false)
+	st := h.control.published
+	if st.Kind != models.ActivityRest || st.Category != CategoryVideo {
+		t.Fatalf("entertainment stays rest during a call in another tab, got %+v", st)
+	}
+	if len(h.store.byKind(models.ActivityIdle)) != 0 {
+		t.Fatal("a call still counts as presence")
 	}
 }
 
@@ -383,8 +495,8 @@ func TestAgentNodeMustFitItsCategory(t *testing.T) {
 	agent.verdict = Verdict{Kind: models.ActivityUseful, Category: CategoryAI, NewActivity: "Отладка таймера", Detector: DetectorAgent}
 	h.window("code", "b.go - other - Visual Studio Code")
 	h.run(60*time.Second, true)
-	if h.control.published.Activity != "Работа с ИИ и другое" || len(h.catalog.created) != 0 {
-		t.Fatalf("an AI verdict uses the AI node instead of inventing a new activity, got %+v created %v", h.control.published, h.catalog.created)
+	if h.control.published.Activity != "Работа с ИИ и другое" {
+		t.Fatalf("an AI verdict uses the AI node instead of inventing a new activity, got %+v", h.control.published)
 	}
 }
 
@@ -665,14 +777,14 @@ func TestUnknownWindowKeepsTheCurrentWorkUntilTheAgentAnswers(t *testing.T) {
 	h := newHarness(agent)
 	h.window("code", "a.go - pomodoro - Visual Studio Code")
 	h.run(20*time.Second, true)
-	agent.verdict = Verdict{Kind: models.ActivityRest, Category: CategoryMessaging, Summary: "читает почту", Detector: DetectorAgent}
-	h.window("chrome", "Входящие (3 170) - Gmail - Google Chrome")
+	agent.verdict = Verdict{Kind: models.ActivityRest, Category: CategorySocial, Summary: "листает ленту", Detector: DetectorAgent}
+	h.window("chrome", "Подборка (3 170) - Google Chrome")
 	h.run(4*time.Second, true)
 	if h.control.published.Kind != models.ActivityUseful || h.control.published.Activity != "Работа с ИИ и другое" {
 		t.Fatalf("until the agent answers an unknown window keeps the current work, got %+v", h.control.published)
 	}
 	h.run(4*time.Second, true)
-	if h.control.published.Kind != models.ActivityRest || h.control.published.Summary != "читает почту" {
+	if h.control.published.Kind != models.ActivityRest || h.control.published.Summary != "листает ленту" {
 		t.Fatalf("the agent verdict replaces the carried one, got %+v", h.control.published)
 	}
 }
@@ -741,25 +853,30 @@ func TestBreakDueDelaysNextFocus(t *testing.T) {
 	}
 }
 
-func TestAgentVerdictAndNewActivity(t *testing.T) {
+func TestAgentVerdictOutsideThePlan(t *testing.T) {
 	agent := &fakeAgent{verdict: Verdict{
-		Kind: models.ActivityUseful, Category: CategoryStudy, NewActivity: "Изучение Rust", NewParentID: "topic-job",
-		Summary: "читает Rust book", Detector: DetectorAgent,
+		Kind: models.ActivityUseful, Category: CategoryScience, NewActivity: "Научпоп",
+		Summary: "смотрит лекцию", Topic: "Спортивная медицина / Реабилитация плеча",
+		Detail: "Просмотр на YouTube полезного видео: Реабилитация после травмы плеча", Detector: DetectorAgent,
 	}}
 	h := newHarness(agent)
-	h.window("chrome", "The Rust Programming Language - Google Chrome")
+	h.window("chrome", "Реабилитация после травмы плеча - YouTube - Google Chrome")
 	h.run(10*time.Second, true)
 	if agent.calls != 1 || len(agent.last.Shot) == 0 || len(agent.last.Nodes) == 0 {
 		t.Fatalf("agent must be called once with a screenshot and the tree: calls=%d", agent.calls)
 	}
 	h.run(2*time.Minute, true)
-	if len(h.catalog.created) != 1 || h.catalog.created[0] != "Изучение Rust" || h.catalog.parents[0] != "topic-job" {
-		t.Fatalf("expected the new activity under the suggested topic, got %v %v", h.catalog.created, h.catalog.parents)
+	if _, ok := h.control.find("start"); ok {
+		t.Fatalf("an activity outside the plan starts no pomodoro, got %v", h.control.names())
 	}
-	h.run(10*time.Second, true)
-	start, ok := h.control.find("start")
-	if !ok || start.binding.Label == nil || *start.binding.Label != "Изучение Rust" {
-		t.Fatalf("focus must bind to the new activity, got %+v (%v)", start, h.control.names())
+	st := h.control.published
+	if st.Kind != models.ActivityUnplanned || st.Activity != "Научпоп" || st.Topic != "Спортивная медицина / Реабилитация плеча" ||
+		st.Detail != "Просмотр на YouTube полезного видео: Реабилитация после травмы плеча" {
+		t.Fatalf("status %+v", st)
+	}
+	segs := h.store.byKind(models.ActivityUnplanned)
+	if len(segs) != 1 || segs[0].Topic != st.Topic || segs[0].Detail != st.Detail || segs[0].Category != CategoryScience {
+		t.Fatalf("segment %+v", segs)
 	}
 	if agent.calls != 1 {
 		t.Fatalf("verdict must be cached, agent calls=%d", agent.calls)
@@ -775,8 +892,8 @@ func TestAgentMatchesExistingNode(t *testing.T) {
 	if !ok || start.binding.Task == nil || start.binding.Task.ExternalID != "task-ai" {
 		t.Fatalf("expected the AI topic, got %+v", start)
 	}
-	if len(h.catalog.created) != 0 {
-		t.Fatal("no new activity when a node matches")
+	if st := h.control.published; st.Kind != models.ActivityUseful || st.Topic != "Работа с ИИ и другое" {
+		t.Fatalf("a matched node is planned work with its tree path as the topic, got %+v", st)
 	}
 }
 

@@ -3,6 +3,7 @@ package activity
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -82,9 +83,40 @@ func TestTimelineMergesNeighboursOfTheSameActivity(t *testing.T) {
 		t.Fatalf("timeline: %+v", got)
 	}
 	for i := range want {
-		if got[i] != want[i] {
+		if !reflect.DeepEqual(got[i], want[i]) {
 			t.Fatalf("entry %d:\n got %+v\nwant %+v", i, got[i], want[i])
 		}
+	}
+}
+
+func TestTimelineKeepsSubtypesTopicsAndDetails(t *testing.T) {
+	from, to := timelineDay()
+	lecture := localSegment("2026-12-10 11:00:00", "2026-12-10 11:20:00", models.ActivityUnplanned, "Научпоп")
+	lecture.Category, lecture.Topic, lecture.Detail = CategoryScience, "Спортивная медицина / Реабилитация плеча", "Просмотр на YouTube полезного видео: Плечо"
+	second := localSegment("2026-12-10 11:20:00", "2026-12-10 11:35:00", models.ActivityUnplanned, "Научпоп")
+	second.Category, second.Topic, second.Detail = CategoryScience, "Спортивная медицина / Колено", "Просмотр на YouTube полезного видео: Колено"
+	again := localSegment("2026-12-10 11:35:00", "2026-12-10 11:40:00", models.ActivityUnplanned, "Научпоп")
+	again.Category, again.Topic, again.Detail = CategoryScience, lecture.Topic, lecture.Detail
+	call := localSegment("2026-12-10 11:40:00", "2026-12-10 12:10:00", models.ActivityRemote, "Работа")
+	call.Category, call.Detail = CategoryCall, "Созвон на удалённом рабочем столе"
+	work := localSegment("2026-12-10 12:10:00", "2026-12-10 12:30:00", models.ActivityRemote, "Работа")
+	work.Category, work.Detail = CategoryWork, "Работа на удалённом рабочем столе"
+	idle := localSegment("2026-12-10 12:30:00", "2026-12-10 12:31:00", models.ActivityIdle, "Работа")
+	idle.Category, idle.Topic = CategoryWork, "Работа"
+
+	got := BuildTimeline(from, to, []models.ActivitySegment{lecture, second, again, call, work, idle})
+	want := []TimelineEntry{
+		{Start: "2026-12-10T11:00:00+05:00", End: "2026-12-10T11:40:00+05:00", Kind: "unplanned", Category: CategoryScience, Activity: "Научпоп",
+			Topics:  []string{"Спортивная медицина / Реабилитация плеча", "Спортивная медицина / Колено"},
+			Details: []string{"Просмотр на YouTube полезного видео: Плечо", "Просмотр на YouTube полезного видео: Колено"}},
+		{Start: "2026-12-10T11:40:00+05:00", End: "2026-12-10T12:10:00+05:00", Kind: "remote", Category: CategoryCall, Activity: "Работа",
+			Details: []string{"Созвон на удалённом рабочем столе"}},
+		{Start: "2026-12-10T12:10:00+05:00", End: "2026-12-10T12:30:00+05:00", Kind: "remote", Category: CategoryWork, Activity: "Работа",
+			Details: []string{"Работа на удалённом рабочем столе"}},
+		{Start: "2026-12-10T12:30:00+05:00", End: "2026-12-10T12:31:00+05:00", Kind: "inactive_screen", Activity: "Работа"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("timeline:\n got %+v\nwant %+v", got, want)
 	}
 }
 
@@ -132,7 +164,7 @@ func TestReportTimelineJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(r)
-	want := `"segments":1,"timeline":[{"start":"2026-12-10T09:00:00+05:00","end":"2026-12-10T09:25:00+05:00","kind":"remote","activity":"Работа","app":"msrdc","title":"work-pc","session_id":"6f0d3c2e-1b7a-4d8e-9c55-2a6b1f0e9d11"}],"browser":`
+	want := `"segments":1,"timeline":[{"start":"2026-12-10T09:00:00+05:00","end":"2026-12-10T09:25:00+05:00","kind":"remote","category":"","activity":"Работа","app":"msrdc","title":"work-pc","session_id":"6f0d3c2e-1b7a-4d8e-9c55-2a6b1f0e9d11"}],"browser":`
 	if !strings.Contains(string(body), want) {
 		t.Fatalf("timeline json:\n%s", body)
 	}

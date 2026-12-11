@@ -188,19 +188,10 @@ func (f *fakeControl) find(name string) (call, bool) {
 }
 
 type fakeCatalog struct {
-	tree    []Tree
-	created []string
-	parents []string
+	tree []Tree
 }
 
 func (f *fakeCatalog) Tree(context.Context) ([]Tree, error) { return f.tree, nil }
-
-func (f *fakeCatalog) CreateActivity(_ context.Context, name, parentID string) error {
-	f.created = append(f.created, name)
-	f.parents = append(f.parents, parentID)
-	f.tree = append(f.tree, Tree{Kind: "topic", ID: "new-" + name, Name: name})
-	return nil
-}
 
 func (f *fakeCatalog) RemoteBinding(context.Context) (engine.Binding, string) {
 	return engine.Binding{Task: &models.TaskRef{Source: "tasks", ExternalID: "task-work", TitleSnapshot: "Работа"}}, "Работа"

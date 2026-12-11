@@ -6,6 +6,7 @@ import type { ActivityKind, ActivityReport, ActivityStatus } from "../types";
 
 const KIND_LABEL: Record<ActivityKind, string> = {
   useful: "полезное",
+  unplanned: "полезное вне плана",
   remote: "удалённая работа",
   rest: "отдых",
   idle: "неактивный экран",
@@ -14,6 +15,7 @@ const KIND_LABEL: Record<ActivityKind, string> = {
 
 const KIND_COLOR: Record<ActivityKind, string> = {
   useful: "bg-success/15 text-success",
+  unplanned: "bg-primary-light/20 text-primary-dark",
   remote: "bg-primary/15 text-primary-dark",
   rest: "bg-danger/10 text-danger",
   idle: "bg-slate-100 text-muted",
@@ -101,9 +103,9 @@ export default function ActivityToday({ tracking, phase, adviceKey }: ActivityTo
           <span className="min-w-0 truncate">{status?.activity || status?.summary || status?.app}</span>
         </p>
       )}
-      {kind && status?.summary && status.summary !== status.activity && (
-        <p data-testid="activity-summary" className="-mt-1 mb-2 truncate text-xs text-muted">
-          {status.summary}
+      {kind && (status?.detail || status?.summary) && (status?.detail || status?.summary) !== status?.activity && (
+        <p data-testid="activity-summary" className="-mt-1 mb-2 truncate text-xs text-muted" title={status?.topic || undefined}>
+          {status?.detail || status?.summary}
         </p>
       )}
       {planLine && (
@@ -122,6 +124,7 @@ export default function ActivityToday({ tracking, phase, adviceKey }: ActivityTo
       {t && (
         <div data-testid="activity-totals" className="mb-3 grid grid-cols-2 gap-1.5 text-xs">
           <span data-testid="total-useful">Полезное: {humanMinutes(t.useful_seconds)}</span>
+          <span data-testid="total-unplanned">Вне плана: {humanMinutes(t.unplanned_seconds ?? 0)}</span>
           <span data-testid="total-remote">Удалённая работа: {humanMinutes(t.remote_seconds)}</span>
           <span data-testid="total-rest">Отдых: {humanMinutes(t.rest_seconds)}</span>
           <span data-testid="total-idle">Неактивный экран: {humanMinutes(t.inactive_screen_seconds)}</span>
@@ -131,7 +134,7 @@ export default function ActivityToday({ tracking, phase, adviceKey }: ActivityTo
         <ul data-testid="activity-list" className="mb-3 space-y-1 text-xs">
           {report.activities.slice(0, 6).map((a) => (
             <li key={a.kind + a.activity} className="flex items-center gap-2">
-              <span className={"h-2 w-2 shrink-0 rounded-full " + (a.kind === "rest" ? "bg-danger" : a.kind === "unknown" ? "bg-slate-300" : a.kind === "remote" ? "bg-primary" : "bg-success")} />
+              <span className={"h-2 w-2 shrink-0 rounded-full " + (a.kind === "rest" ? "bg-danger" : a.kind === "unknown" ? "bg-slate-300" : a.kind === "remote" ? "bg-primary" : a.kind === "unplanned" ? "bg-primary-light" : "bg-success")} />
               <span className="min-w-0 flex-1 truncate">{a.activity}</span>
               <span className="tabular-nums text-muted">{humanMinutes(a.seconds)}</span>
             </li>

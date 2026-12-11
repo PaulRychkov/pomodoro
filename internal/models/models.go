@@ -346,11 +346,12 @@ func (c *ActivityConfig) Scan(src any) error {
 }
 
 const (
-	ActivityUseful  = "useful"
-	ActivityRest    = "rest"
-	ActivityIdle    = "idle"
-	ActivityRemote  = "remote"
-	ActivityUnknown = "unknown"
+	ActivityUseful    = "useful"
+	ActivityUnplanned = "unplanned"
+	ActivityRest      = "rest"
+	ActivityIdle      = "idle"
+	ActivityRemote    = "remote"
+	ActivityUnknown   = "unknown"
 )
 
 type ActivitySegment struct {
@@ -360,6 +361,8 @@ type ActivitySegment struct {
 	Kind           string     `gorm:"not null" json:"kind"`
 	Category       string     `gorm:"not null" json:"category"`
 	Activity       string     `gorm:"not null" json:"activity"`
+	Topic          string     `gorm:"not null" json:"topic"`
+	Detail         string     `gorm:"not null" json:"detail"`
 	TaskExternalID *string    `json:"task_external_id,omitempty"`
 	App            string     `gorm:"not null" json:"app"`
 	Title          string     `gorm:"not null" json:"title"`

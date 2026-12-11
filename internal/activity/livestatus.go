@@ -48,16 +48,18 @@ func statusFromSegments(segs []models.ActivitySegment, now time.Time) Status {
 		App:      cur.App,
 		Title:    cur.Title,
 		Summary:  cur.Summary,
+		Topic:    cur.Topic,
+		Detail:   cur.Detail,
 		Detector: cur.Detector,
 		Since:    &since,
 	}
-	if cur.Kind != models.ActivityRest {
+	if cur.Kind != models.ActivityRest && cur.Kind != models.ActivityUnplanned {
 		return st
 	}
 	start := cur.StartedAt
 	for i := last - 1; i >= 0; i-- {
 		prev := segs[i]
-		if prev.Kind != models.ActivityRest || start.Sub(prev.EndedAt) > restRunGap {
+		if prev.Kind != cur.Kind || start.Sub(prev.EndedAt) > restRunGap {
 			break
 		}
 		if prev.StartedAt.Before(start) {

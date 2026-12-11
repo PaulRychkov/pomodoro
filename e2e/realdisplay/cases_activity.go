@@ -82,7 +82,7 @@ func init() {
 		t.Eventually(5*time.Second, "timer view", func() (bool, string) { return app.Has("btn-focus"), "" })
 	})
 
-	register("activity.classify", "Rule-based window classification: code, news, messenger, game, remote desktop; Explorer continues work; report and the Now line", func(t *T) {
+	register("activity.classify", "Rule-based window classification: code, news, messenger, mail, game, remote desktop; Explorer continues work; report and the Now line", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, false, false)})
 		type step struct {
 			app, title  string
@@ -93,7 +93,8 @@ func init() {
 			{"code", "main.go — pomodoro — Visual Studio Code", nil, "useful", "programming"},
 			{"explorer", "Загрузки", nil, "useful", "programming"},
 			{"chrome", "Lenta.ru — новости дня — Google Chrome", nil, "rest", "news"},
-			{"telegram", "Telegram", nil, "unknown", "messaging"},
+			{"telegram", "Telegram", nil, "unplanned", "messaging"},
+			{"outlook", "Входящие - pavel@example.com - Outlook", nil, "unplanned", "mail"},
 			{"steam", "Steam", nil, "rest", "games"},
 			{"mstsc", "pc - Подключение к удалённому рабочему столу", []string{"-class", "TscShellContainerClass"}, "remote", "work"},
 		}
@@ -116,7 +117,7 @@ func init() {
 			if err != nil {
 				return false, err.Error()
 			}
-			return r.Totals.Useful > 0 && r.Totals.Rest > 0 && r.Totals.Remote > 0, fmt.Sprintf("%+v", r.Totals)
+			return r.Totals.Useful > 0 && r.Totals.Unplanned > 0 && r.Totals.Rest > 0 && r.Totals.Remote > 0, fmt.Sprintf("%+v", r.Totals)
 		})
 		t.Eventually(70*time.Second, "activity block on the main screen", func() (bool, string) {
 			now := app.Text("activity-now")
@@ -364,21 +365,46 @@ func init() {
 		t.Check(app.Mode() == "overlay", "mode %s", app.Mode())
 	})
 
-	register("activity.creates-node", "An activity without a tree node creates a new node after 30 s", func(t *T) {
-		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, false, false)})
+	register("activity.unplanned-pill", "Useful work without a tree node shows a pill with its time, starts no pomodoro, is not rest and adds no node; the report keeps its subtype and detail", func(t *T) {
+		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, true, true)})
 		w := t.Spawn("chrome", "Monkeytype — typing test — Google Chrome", workArea)
 		w.Focus()
-		created := w.WorkUntil(60*time.Second, func() bool {
-			for _, l := range t.b.Tasks.Log() {
-				if l.Kind == "topic" && l.Value == "Слепая печать" {
-					return true
+		st := app.WaitActivity(30*time.Second, "unplanned verdict", w, func(a ActivityStatus) bool {
+			return a.Kind == "unplanned" && a.Activity == "Слепая печать"
+		})
+		t.Check(st.Detail == "Тренировка слепой печати: Monkeytype — typing test", "detail %q", st.Detail)
+		app.WaitMode("rest", 20*time.Second)
+		t.Eventually(5*time.Second, "unplanned pill", func() (bool, string) {
+			kind, _ := app.CDP.Attr(tid("rest-pill"), "data-kind")
+			name := app.Text("rest-name")
+			return kind == "unplanned" && name == "Слепая печать" && app.Text("rest-digits") != "", fmt.Sprintf("kind %q name %q", kind, name)
+		})
+		t.KeepsForeground(w.Pid, 2*time.Second, "the window keeps the focus under the pill")
+		w.WorkFor(40 * time.Second)
+		s, err := app.REST.State()
+		t.Check(err == nil && s.SessionID == nil, "unplanned work started a session: %+v %v", s, err)
+		for _, l := range t.b.Tasks.Log() {
+			t.Check(l.Kind != "topic", "a node was created: %+v", l)
+		}
+		t.Eventually(70*time.Second, "report keeps unplanned time apart from rest", func() (bool, string) {
+			r, err := app.REST.Report()
+			if err != nil {
+				return false, err.Error()
+			}
+			var entry TimelineEntry
+			for _, e := range r.Timeline {
+				if e.Kind == "unplanned" {
+					entry = e
 				}
 			}
-			return false
+			ok := r.Totals.Unplanned >= 30 && r.Totals.Rest == 0 && entry.Category == "typing" && len(entry.Details) > 0
+			return ok, fmt.Sprintf("totals %+v entry %+v", r.Totals, entry)
 		})
-		t.Check(created, "no topic created; tasks log %+v", t.b.Tasks.Log())
-		st := app.WaitActivity(40*time.Second, "activity bound to the new node", w, func(a ActivityStatus) bool { return a.Activity == "Слепая печать" })
-		t.Logf("status %+v", st)
+		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		w.Close()
+		code.Focus()
+		app.WaitAutoFocus(code, 40*time.Second)
+		app.WaitMode("overlay", 8*time.Second)
 	})
 
 	register("activity.overlay-card", "Circle card: time of this pomodoro and of the day by activity, the Now line, plan advice", func(t *T) {

@@ -208,6 +208,9 @@ type ActivityStatus struct {
 	App         string  `json:"app"`
 	Title       string  `json:"title"`
 	Summary     string  `json:"summary"`
+	Topic       string  `json:"topic"`
+	Detail      string  `json:"detail"`
+	Call        string  `json:"call"`
 	Detector    string  `json:"detector"`
 	RestSince   *string `json:"rest_since"`
 	IdleSeconds int     `json:"idle_seconds"`
@@ -227,11 +230,12 @@ type ActivityTotal struct {
 }
 
 type Totals struct {
-	Useful  int `json:"useful_seconds"`
-	Remote  int `json:"remote_seconds"`
-	Rest    int `json:"rest_seconds"`
-	Idle    int `json:"inactive_screen_seconds"`
-	Unknown int `json:"unknown_seconds"`
+	Useful    int `json:"useful_seconds"`
+	Unplanned int `json:"unplanned_seconds"`
+	Remote    int `json:"remote_seconds"`
+	Rest      int `json:"rest_seconds"`
+	Idle      int `json:"inactive_screen_seconds"`
+	Unknown   int `json:"unknown_seconds"`
 }
 
 type Inactive struct {
@@ -243,12 +247,15 @@ type Inactive struct {
 }
 
 type TimelineEntry struct {
-	Start     string `json:"start"`
-	End       string `json:"end"`
-	Kind      string `json:"kind"`
-	Activity  string `json:"activity"`
-	App       string `json:"app"`
-	SessionID string `json:"session_id"`
+	Start     string   `json:"start"`
+	End       string   `json:"end"`
+	Kind      string   `json:"kind"`
+	Category  string   `json:"category"`
+	Activity  string   `json:"activity"`
+	Topics    []string `json:"topics"`
+	Details   []string `json:"details"`
+	App       string   `json:"app"`
+	SessionID string   `json:"session_id"`
 }
 
 type Visit struct {

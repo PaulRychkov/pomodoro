@@ -289,11 +289,6 @@ func (c activityCatalog) Tree(ctx context.Context) ([]activity.Tree, error) {
 	return convert(nodes), nil
 }
 
-func (c activityCatalog) CreateActivity(ctx context.Context, name, parentID string) error {
-	_, err := c.app.tasks.CreateTopic(ctx, name, parentID)
-	return err
-}
-
 func (c activityCatalog) RemoteBinding(ctx context.Context) (engine.Binding, string) {
 	a := c.app
 	name := a.cfg.RemoteWork

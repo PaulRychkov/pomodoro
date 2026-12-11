@@ -122,15 +122,19 @@ type winSampler struct {
 	procs      map[uint32]procInfo
 	agents     map[uint32]agentProbe
 	human      HumanInput
+	calls      *CallDetector
 	inputWatch sync.Once
 }
 
 func NewSampler(ownPID uint32) Sampler {
-	return &winSampler{ownPID: ownPID, procs: map[uint32]procInfo{}, agents: map[uint32]agentProbe{}}
+	return &winSampler{ownPID: ownPID, procs: map[uint32]procInfo{}, agents: map[uint32]agentProbe{}, calls: NewCallDetector(ownPID)}
 }
 
 func (s *winSampler) Sample(now time.Time) (Sample, error) {
-	s.inputWatch.Do(func() { go s.watchInput() })
+	s.inputWatch.Do(func() {
+		go s.watchInput()
+		go watchAudio(s.calls, func(pid uint32) string { return s.process(pid).app })
+	})
 	w, err := s.Foreground()
 	if err != nil {
 		return Sample{}, err
@@ -140,6 +144,7 @@ func (s *winSampler) Sample(now time.Time) (Sample, error) {
 		last = now.Add(-idleDuration())
 	}
 	out := Sample{At: now, Window: w, LastInput: last}
+	out.Call, out.CallSeen = s.calls.State(now)
 	if w.Handle == 0 {
 		out.SecureDesktop = secureDesktop()
 	}
