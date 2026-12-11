@@ -366,6 +366,40 @@ func TestCallOnRemoteDesktopIsNeverIdle(t *testing.T) {
 	}
 }
 
+func TestCallSurvivesTheOwnWindowAndUtilities(t *testing.T) {
+	h := newHarness(&fakeAgent{})
+	h.sampler.sample.Window = Window{Handle: 7, PID: 300, App: "msrdc", Title: "Desktop (Personal)", Class: "TscShellContainerClass"}
+	h.sampler.sample.Call = "msteamsvdi"
+	h.run(time.Minute, true)
+	for _, w := range []Window{{Handle: 9, PID: 4242, App: "pomodoro", Title: "Pomodoro"}, {Handle: 10, PID: 500, App: "explorer", Title: "Загрузки"}} {
+		h.sampler.sample.Window = w
+		h.run(10*time.Second, false)
+		st := h.control.published
+		if st.Kind != models.ActivityRemote || st.Category != CategoryCall || st.Detail != "Созвон в Teams" {
+			t.Fatalf("%s in front keeps the call on the remote desktop, got %+v", w.App, st)
+		}
+	}
+	callEnd := h.now
+	h.sampler.sample.Call, h.sampler.sample.CallSeen = "", callEnd
+	h.run(5*time.Second, false)
+	if st := h.control.published; st.Category != CategoryWork || st.Detail != "Работа на удалённом рабочем столе" {
+		t.Fatalf("after the call the held window is remote work again, got %+v", st)
+	}
+	h.tracker.stop(context.Background(), h.now)
+	calls := 0
+	for _, seg := range h.store.byKind(models.ActivityRemote) {
+		switch {
+		case seg.Category == CategoryCall:
+			calls++
+		case seg.StartedAt.Before(callEnd):
+			t.Fatalf("the call never turns into plain work, got %+v", seg)
+		}
+	}
+	if calls == 0 {
+		t.Fatal("the call is recorded")
+	}
+}
+
 func TestLocalCallIsUnplannedPresence(t *testing.T) {
 	h := newHarness(nil)
 	h.window("telegram", "Telegram")

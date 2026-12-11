@@ -159,6 +159,7 @@ type Tracker struct {
 	lastCompleted   int
 	lastFocus       bool
 	call            string
+	scene           *Sample
 	startBlocked    time.Time
 	stoppedAt       time.Time
 	prunedAt        time.Time
@@ -242,7 +243,7 @@ func (t *Tracker) Tick(ctx context.Context) {
 			t.contentChanged = true
 		}
 	}
-	v := callVerdict(t.verdictFor(ctx, s, now, lastInput), s)
+	v := callVerdict(t.verdictFor(ctx, s, now, lastInput), t.callScene(s))
 	limit := t.idleLimit(lastInput, t.opt.Thresholds.For(v, t.screen.Changing(now, t.opt.Thresholds.ScreenFresh)), switched)
 	idleFor := now.Sub(lastInput)
 	kind := v.Kind
@@ -268,6 +269,7 @@ func (t *Tracker) stop(ctx context.Context, now time.Time) {
 	t.restSince, t.restKind = nil, ""
 	t.autoPaused = nil
 	t.kind, t.activityKey, t.key = "", "", ""
+	t.scene = nil
 	t.productiveSince = time.Time{}
 	t.contentChanged = false
 	t.lockedSince, t.limitInput = time.Time{}, time.Time{}
@@ -336,6 +338,19 @@ func (t *Tracker) noteCall(s Sample) {
 		t.deps.Log.Info("созвон закончился", zap.String("приложение", t.call), zap.Time("последний_звук", s.CallSeen))
 	}
 	t.call = s.Call
+}
+
+func (t *Tracker) callScene(s Sample) Sample {
+	if !s.Own && !s.NoWindow && !s.Locked && !IsUtility(s.Window.App) {
+		t.scene = &s
+		return s
+	}
+	if t.scene == nil {
+		return s
+	}
+	scene := *t.scene
+	scene.Call, scene.CallSeen = s.Call, s.CallSeen
+	return scene
 }
 
 func (t *Tracker) lockedFor(locked bool, now time.Time) bool {
