@@ -9,10 +9,15 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/PaulRychkov/pomodoro/internal/activity"
 	"github.com/PaulRychkov/pomodoro/internal/browserhistory"
+	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/models"
+	"github.com/PaulRychkov/pomodoro/internal/plan"
+	"github.com/PaulRychkov/pomodoro/internal/store/memstore"
 )
 
 func TestActivityEndpointsWithoutTracker(t *testing.T) {
@@ -96,6 +101,58 @@ func TestActivityReportBrowserSectionAndTimeZone(t *testing.T) {
 	}
 	if body := get("date=2026-12-09&tz=Asia/Qyzylorda"); !strings.Contains(body, `"visits":[]`) {
 		t.Fatalf("the visit is outside the previous local day: %s", body)
+	}
+}
+
+type daySegments struct {
+	segs []models.ActivitySegment
+}
+
+func (d daySegments) SaveSegment(context.Context, *models.ActivitySegment) error { return nil }
+
+func (d daySegments) ListSegments(_ context.Context, from, to time.Time) ([]models.ActivitySegment, error) {
+	var out []models.ActivitySegment
+	for _, s := range d.segs {
+		if s.EndedAt.After(from) && s.StartedAt.Before(to) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+func (d daySegments) ListSessionSegments(context.Context, uuid.UUID) ([]models.ActivitySegment, error) {
+	return nil, nil
+}
+
+func (d daySegments) PruneSegments(context.Context, time.Time) error { return nil }
+
+func TestMCPActivityReportCarriesSessionIDs(t *testing.T) {
+	session := uuid.MustParse("2276c853-d16a-4d4d-9a48-f15fbee79efa")
+	start := time.Date(2026, 12, 9, 9, 0, 0, 0, time.Local)
+	svc := &activity.Service{Store: daySegments{segs: []models.ActivitySegment{
+		{ID: uuid.New(), StartedAt: start, EndedAt: start.Add(10 * time.Minute), Kind: models.ActivityRemote, Category: "call",
+			Activity: "Работа", App: "msrdc", Topic: "Работа", Detail: "Созвон в Teams", SessionID: &session},
+		{ID: uuid.New(), StartedAt: start.Add(10 * time.Minute), EndedAt: start.Add(15 * time.Minute), Kind: models.ActivityIdle,
+			Activity: "Работа", App: "msrdc", SessionID: &session, PausedSession: true},
+	}}}
+	mem := memstore.New()
+	e := engine.New(mem, engine.SystemClock())
+	if err := e.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	router := New(e, mem, &plan.Service{Store: mem, Settings: e.Settings, Completed: func() int { return 0 }, Focus: e}, zap.NewNop()).WithActivity(svc).Router()
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_activity_report","arguments":{"date":"2026-12-09"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	out := w.Body.String()
+	if w.Code != http.StatusOK || strings.Contains(out, "validating") || strings.Contains(out, `"isError":true`) {
+		t.Fatalf("mcp call: %d %s", w.Code, out)
+	}
+	if !strings.Contains(out, `\"session_id\":\"2276c853-d16a-4d4d-9a48-f15fbee79efa\"`) && !strings.Contains(out, `"session_id":"2276c853-d16a-4d4d-9a48-f15fbee79efa"`) {
+		t.Fatalf("the inactive interval keeps its session id: %s", out)
 	}
 }
 

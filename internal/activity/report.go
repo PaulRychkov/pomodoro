@@ -40,13 +40,13 @@ type AppTotal struct {
 }
 
 type InactiveInterval struct {
-	From          time.Time  `json:"from"`
-	To            time.Time  `json:"to"`
-	Seconds       int        `json:"seconds"`
-	Activity      string     `json:"activity"`
-	App           string     `json:"app"`
-	SessionID     *uuid.UUID `json:"session_id,omitempty"`
-	PausedSession bool       `json:"paused_session"`
+	From          time.Time `json:"from"`
+	To            time.Time `json:"to"`
+	Seconds       int       `json:"seconds"`
+	Activity      string    `json:"activity"`
+	App           string    `json:"app"`
+	SessionID     string    `json:"session_id,omitempty"`
+	PausedSession bool      `json:"paused_session"`
 }
 
 type Report struct {
@@ -153,10 +153,14 @@ func BuildReport(date string, from, to time.Time, segs []models.ActivitySegment)
 				r.PausedByIdle++
 			}
 			if sec >= minInactiveListed || s.PausedSession {
-				r.InactiveScreen = append(r.InactiveScreen, InactiveInterval{
+				gap := InactiveInterval{
 					From: s.StartedAt, To: s.EndedAt, Seconds: sec, Activity: s.Activity, App: s.App,
-					SessionID: s.SessionID, PausedSession: s.PausedSession,
-				})
+					PausedSession: s.PausedSession,
+				}
+				if s.SessionID != nil {
+					gap.SessionID = s.SessionID.String()
+				}
+				r.InactiveScreen = append(r.InactiveScreen, gap)
 			}
 			continue
 		default:
