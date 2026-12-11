@@ -109,7 +109,7 @@ func Load() (Config, error) {
 	v.SetDefault("log_dir", "")
 	v.SetDefault("agent_url", "https://ai-gateway.vercel.sh/v1")
 	v.SetDefault("agent_key", os.Getenv("OPENROUTER_API_KEY"))
-	v.SetDefault("agent_model", "alibaba/qwen3.8-flash")
+	v.SetDefault("agent_model", "meta/muse-ember")
 	v.SetDefault("agent_max_calls", 1000)
 	v.SetDefault("agent_screenshots", true)
 	v.SetDefault("activity_remote_work", "Работа")
