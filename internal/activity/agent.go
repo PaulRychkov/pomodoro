@@ -43,11 +43,11 @@ type Agent struct {
 
 func NewAgent(cfg AgentConfig) *Agent {
 	if cfg.URL == "" {
-		cfg.URL = "https://openrouter.ai/api/v1"
+		cfg.URL = "https://ai-gateway.vercel.sh/v1"
 	}
 	cfg.URL = strings.TrimRight(cfg.URL, "/")
 	if cfg.Model == "" {
-		cfg.Model = "z-ai/glm-5.3-flash"
+		cfg.Model = "alibaba/qwen3.8-flash"
 	}
 	if cfg.CallLimit <= 0 {
 		cfg.CallLimit = 1000
@@ -236,7 +236,7 @@ func (a *Agent) call(ctx context.Context, in Input) (Verdict, int, error) {
 			{Role: "user", Content: user},
 		},
 		Temperature:    0.1,
-		MaxTokens:      600,
+		MaxTokens:      2000,
 		ResponseFormat: map[string]string{"type": "json_object"},
 	})
 	if err != nil {

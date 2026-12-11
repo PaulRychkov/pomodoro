@@ -173,7 +173,7 @@ func TestAgentRequestAndAnswer(t *testing.T) {
 	if !strings.Contains(string(raw), "data:image/jpeg;base64,AQID") || !strings.Contains(string(raw), "topic-ai | Работа с ИИ и другое") {
 		t.Fatalf("request must carry the screenshot and the tree: %s", raw)
 	}
-	if got["model"] != "z-ai/glm-5.3-flash" {
+	if got["model"] != "alibaba/qwen3.8-flash" {
 		t.Fatalf("model %v", got["model"])
 	}
 }

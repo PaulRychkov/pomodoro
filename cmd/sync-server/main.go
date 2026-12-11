@@ -56,6 +56,7 @@ func main() {
 	r.Use(gin.Recovery())
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	r.GET("/api/v1/activity/report", auth(token), handler.ActivityReport(reports))
+	r.GET("/api/v1/activity/status", auth(token), handler.ActivityStatus(reports))
 
 	sg := r.Group("/api/v1/sync", auth(token))
 	sg.GET("/changes", func(c *gin.Context) {

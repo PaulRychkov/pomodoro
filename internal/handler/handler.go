@@ -62,6 +62,17 @@ func (h *Handler) activityReport(c *gin.Context) {
 	serveActivityReport(c, h.activityService())
 }
 
+func ActivityStatus(svc *activity.Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		st, err := svc.LiveStatus(c.Request.Context())
+		if err != nil {
+			writeError(c, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		c.JSON(http.StatusOK, st)
+	}
+}
+
 func ActivityReport(svc *activity.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		serveActivityReport(c, svc)
@@ -366,6 +377,7 @@ func (h *Handler) rebuildPlan(ctx context.Context) {
 	if _, err := h.plan.Day(ctx, true); err != nil {
 		h.log.Warn("пересборка плана после смены настроек", zap.Error(err))
 	}
+	h.engine.PlanChanged()
 }
 
 func parseID(c *gin.Context) (uuid.UUID, bool) {
