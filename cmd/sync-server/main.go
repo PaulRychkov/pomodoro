@@ -21,6 +21,7 @@ import (
 	"github.com/PaulRychkov/pomodoro/internal/browserhistory"
 	"github.com/PaulRychkov/pomodoro/internal/config"
 	"github.com/PaulRychkov/pomodoro/internal/handler"
+	"github.com/PaulRychkov/pomodoro/internal/migrate"
 	"github.com/PaulRychkov/pomodoro/internal/syncer"
 )
 
@@ -36,6 +37,9 @@ func main() {
 		log.Fatal("config", zap.Error(err))
 	}
 
+	if err := migrate.Up(cfg.Database.URL()); err != nil {
+		log.Fatal("migrations", zap.Error(err))
+	}
 	db, err := gorm.Open(postgres.Open(cfg.Database.DSN()), &gorm.Config{
 		Logger:  gormlogger.Default.LogMode(gormlogger.Silent),
 		NowFunc: func() time.Time { return time.Now().UTC() },
@@ -49,7 +53,7 @@ func main() {
 		log.Warn("POMO_SYNC_TOKEN пуст — синхронизация открыта без авторизации")
 	}
 
-	svc := &syncer.Service{DB: db, Log: log}
+	svc := &syncer.Service{DB: db, Log: log, Hub: true}
 	reports := &activity.Service{Store: activity.GormStore{DB: db}, Visits: browserhistory.GormStore{DB: db}}
 
 	gin.SetMode(gin.ReleaseMode)

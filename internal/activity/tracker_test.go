@@ -14,14 +14,17 @@ import (
 func TestAutoFocusStartsOnUsefulActivityAndPausesOnIdle(t *testing.T) {
 	h := newHarness(nil)
 	h.window("code", "main.go - pomodoro - Visual Studio Code")
-	h.run(6*time.Second, true)
+	h.run(58*time.Second, true)
 	if len(h.control.calls) != 0 {
 		t.Fatalf("started too early: %v", h.control.names())
 	}
-	h.run(6*time.Second, true)
+	h.run(4*time.Second, true)
 	start, ok := h.control.find("start")
 	if !ok || start.binding.Task == nil || start.binding.Task.ExternalID != "task-ai" {
 		t.Fatalf("expected focus bound to the AI topic task, got %+v (%v)", start.binding, h.control.names())
+	}
+	if !start.since.Equal(t0.Add(2 * time.Second)) {
+		t.Fatalf("the pomodoro counts the work from its start, got %v", start.since)
 	}
 
 	h.run(2*time.Second, true)
@@ -72,7 +75,7 @@ func TestAutoFocusStartsUnderTheActivityNameWithoutATaskTree(t *testing.T) {
 	h := newHarness(nil)
 	h.catalog.tree = nil
 	h.window("code", "main.go - pomodoro - Visual Studio Code")
-	h.run(12*time.Second, true)
+	h.run(62*time.Second, true)
 	start, ok := h.control.find("start")
 	if !ok || start.binding.Task != nil || start.binding.Label == nil || *start.binding.Label != "Программирование" {
 		t.Fatalf("expected a focus under the activity name, got %+v (%v)", start.binding, h.control.names())
@@ -83,7 +86,7 @@ func TestNoAutoFocusOnRestWithoutATaskTree(t *testing.T) {
 	h := newHarness(nil)
 	h.catalog.tree = nil
 	h.window("steam", "Steam")
-	h.run(20*time.Second, true)
+	h.run(2*time.Minute, true)
 	if _, ok := h.control.find("start"); ok {
 		t.Fatalf("rest must not start a focus: %v", h.control.names())
 	}
@@ -93,7 +96,7 @@ func TestIdleWithoutAutoBreakOnlyPauses(t *testing.T) {
 	h := newHarness(nil)
 	h.cfg.AutoBreak = false
 	h.window("code", "main.go - pomodoro - Visual Studio Code")
-	h.run(12*time.Second, true)
+	h.run(62*time.Second, true)
 	lastInput := h.now
 	h.run(32*time.Second, false)
 	pause, ok := h.control.find("pause")
@@ -135,15 +138,46 @@ func TestPomodoroStartedWhileNobodyIsThereGoesOnABreak(t *testing.T) {
 
 func TestIdleStartsTheDueBreak(t *testing.T) {
 	h := newHarness(nil)
-	h.control.state = engine.State{Phase: engine.PhaseFocus, NextPhase: engine.PhaseShortBreak}
 	h.cfg.AutoFocus = false
 	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	completeFocus(h)
 	h.run(4*time.Second, true)
 	lastInput := h.now
 	h.run(34*time.Second, false)
 	brk, ok := h.control.find("take_break")
 	if !ok || !brk.at.Equal(lastInput) || h.control.count("take_break") != 1 {
 		t.Fatalf("a due break starts from the last input, got %+v (%v)", brk, h.control.names())
+	}
+}
+
+func completeFocus(h *harness) {
+	id := uuid.New()
+	h.control.state = engine.State{SessionID: &id, Phase: engine.PhaseFocus}
+	h.run(4*time.Second, true)
+	h.control.state = engine.State{Phase: engine.PhaseIdle, NextPhase: engine.PhaseShortBreak, NextPlannedSeconds: 300, CompletedToday: 1}
+	h.run(2*time.Second, true)
+}
+
+func TestAnOldDueBreakNeverStartsByItself(t *testing.T) {
+	h := newHarness(nil)
+	h.cfg.AutoFocus = false
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	completeFocus(h)
+	h.run(6*time.Minute, true)
+	h.run(2*time.Minute, false)
+	h.window("steam", "Steam")
+	h.run(2*time.Minute, true)
+	if h.control.count("take_break")+h.control.count("break") != 0 {
+		t.Fatalf("a break nobody took in its time is over, got %v", h.control.names())
+	}
+	restarted := newHarness(nil)
+	restarted.control.state = engine.State{Phase: engine.PhaseIdle, NextPhase: engine.PhaseShortBreak, NextPlannedSeconds: 300, CompletedToday: 5}
+	restarted.window("code", "main.go - pomodoro - Visual Studio Code")
+	restarted.cfg.AutoFocus = false
+	restarted.run(20*time.Second, true)
+	restarted.run(10*time.Minute, false)
+	if len(restarted.control.calls) != 0 {
+		t.Fatalf("nothing starts after a restart in an empty room, got %v", restarted.control.names())
 	}
 }
 
@@ -566,7 +600,7 @@ func TestAutoPausedPomodoroResumesOnAnyUsefulWork(t *testing.T) {
 	h := newHarness(nil)
 	h.window("code", "a.go - pomodoro - Visual Studio Code")
 	h.sampler.sample.Window.AIAgent = "claude"
-	h.run(12*time.Second, true)
+	h.run(62*time.Second, true)
 	focusID := *h.control.state.SessionID
 	h.run(3*time.Minute, false)
 	if _, ok := h.control.find("take_break"); !ok {
@@ -609,6 +643,15 @@ func TestSystemUtilityContinuesTheCurrentActivity(t *testing.T) {
 	calls := agent.calls
 	agent.verdict = Verdict{Kind: models.ActivityRest, Category: CategoryOther, Detector: DetectorAgent}
 	h.window("powermode", "PowerMode")
+	h.run(20*time.Second, true)
+	if h.control.published.Activity != "Работа с ИИ и другое" {
+		t.Fatalf("a short visit keeps the current activity, got %+v", h.control.published)
+	}
+	for _, s := range h.store.rows {
+		if s.App == "powermode" {
+			t.Fatalf("a short visit belongs to the current segment, got %+v", s)
+		}
+	}
 	h.run(3*time.Minute, true)
 	if h.control.restShown {
 		t.Fatal("a system utility used during the work must not show the rest timer")
@@ -619,8 +662,8 @@ func TestSystemUtilityContinuesTheCurrentActivity(t *testing.T) {
 	if agent.calls != calls {
 		t.Fatalf("system utilities keep the current verdict without asking the agent, calls %d -> %d", calls, agent.calls)
 	}
-	if h.control.published.Activity != "Работа с ИИ и другое" {
-		t.Fatalf("status must keep the current activity, got %+v", h.control.published)
+	if st := h.control.published; st.Kind != models.ActivityUnknown || st.Category != CategorySystem || st.Activity != "" {
+		t.Fatalf("a long stay in a system window is neither work nor rest, got %+v", st)
 	}
 }
 
@@ -825,7 +868,8 @@ func TestUnknownWindowKeepsTheCurrentWorkUntilTheAgentAnswers(t *testing.T) {
 
 func TestAutoBreakStartsOnRestWhenBreakIsDue(t *testing.T) {
 	h := newHarness(nil)
-	h.control.state.NextPhase = engine.PhaseShortBreak
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	completeFocus(h)
 	h.window("chrome", "Лента новостей — РБК - Google Chrome")
 	h.run(32*time.Second, true)
 	if _, ok := h.control.find("break"); !ok {
@@ -836,14 +880,15 @@ func TestAutoBreakStartsOnRestWhenBreakIsDue(t *testing.T) {
 func TestNoAutoBreakWhenDisabled(t *testing.T) {
 	h := newHarness(nil)
 	h.cfg.AutoBreak = false
-	h.control.state.NextPhase = engine.PhaseShortBreak
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	completeFocus(h)
 	h.window("chrome", "Лента новостей — РБК - Google Chrome")
 	h.run(40*time.Second, true)
 	if _, ok := h.control.find("break"); ok {
 		t.Fatal("break started with the checkbox off")
 	}
 	if !h.control.restShown {
-		t.Fatal("rest timer is shown whenever tracking is on")
+		t.Fatal("the plaque is shown while the pomodoros are managed")
 	}
 }
 

@@ -18,7 +18,7 @@ import (
 
 type Controller interface {
 	Snapshot() engine.State
-	StartActivity(ctx context.Context, b engine.Binding) (*uuid.UUID, error)
+	StartActivity(ctx context.Context, b engine.Binding, since time.Time) (*uuid.UUID, error)
 	PauseAt(ctx context.Context, id uuid.UUID, at time.Time) error
 	Resume(ctx context.Context, id uuid.UUID) error
 	Retitle(ctx context.Context, id uuid.UUID, b engine.Binding) error
@@ -54,7 +54,12 @@ type Options struct {
 	LockGrace  time.Duration
 	RestGrace  time.Duration
 	StartAfter time.Duration
+	AsideFor   time.Duration
+	WorkGap    time.Duration
+	SleepGap   time.Duration
 
+	StartInputs   int
+	ResumeInputs  int
 	ResumeAfter   time.Duration
 	RetitleMargin time.Duration
 	TreeTTL       time.Duration
@@ -77,11 +82,16 @@ func DefaultOptions() Options {
 		CarryFor:   30 * time.Second,
 		LockGrace:  10 * time.Second,
 		RestGrace:  10 * time.Second,
-		StartAfter: 10 * time.Second,
+		StartAfter: time.Minute,
+		AsideFor:   30 * time.Second,
+		WorkGap:    time.Minute,
+		SleepGap:   time.Minute,
 
+		StartInputs:   6,
+		ResumeInputs:  2,
 		ResumeAfter:   6 * time.Second,
 		RetitleMargin: 20 * time.Second,
-		TreeTTL:       5 * time.Minute,
+		TreeTTL:       time.Minute,
 		FlushEvery:    time.Minute,
 		Retention:     180 * 24 * time.Hour,
 		HoldAfter:     30 * time.Second,
@@ -97,13 +107,15 @@ type Deps struct {
 	Catalog  Catalog
 	Store    SegmentStore
 	Settings func() models.ActivityConfig
+	Active   func(now time.Time) bool
 	Now      func() time.Time
 	Log      *zap.Logger
 }
 
 const (
-	staleKeep  = time.Hour
-	actTimeout = 15 * time.Second
+	staleKeep    = time.Hour
+	actTimeout   = 15 * time.Second
+	keySeparator = "\x00"
 )
 
 type cached struct {
@@ -111,6 +123,22 @@ type cached struct {
 	at     time.Time
 	until  time.Time
 	failed bool
+}
+
+type effort struct {
+	spent  time.Duration
+	inputs int
+}
+
+func (e *effort) add(step time.Duration, input bool) {
+	e.spent += step
+	if input {
+		e.inputs++
+	}
+}
+
+func (e effort) reaches(spent time.Duration, inputs int) bool {
+	return e.spent >= spent && e.inputs >= inputs
 }
 
 type Tracker struct {
@@ -139,6 +167,14 @@ type Tracker struct {
 	lastLimit       time.Duration
 	carriedLimit    time.Duration
 	verdict         Verdict
+	verdictAt       time.Time
+	tickAt          time.Time
+	inputSeen       time.Time
+	work            effort
+	here            effort
+	workAt          time.Time
+	offPlanAt       time.Time
+	breakDue        time.Time
 	kind            string
 	kindSince       time.Time
 	activityKey     string
@@ -237,6 +273,11 @@ func (t *Tracker) Tick(ctx context.Context) {
 		t.tracking = true
 		t.input = InputFilter{}
 		t.screen = ScreenWatch{}
+		t.tickAt = time.Time{}
+	}
+	if !t.tickAt.IsZero() && now.Sub(t.tickAt) > t.opt.SleepGap {
+		t.closeSegment(ctx, t.tickAt)
+		t.forgetRun()
 	}
 	t.ticks++
 	lastInput := withCall(t.input.Observe(s.LastInput), s, now)
@@ -256,7 +297,8 @@ func (t *Tracker) Tick(ctx context.Context) {
 	}
 	st := t.deps.Control.Snapshot()
 	present := now.Sub(lastInput) < t.opt.Thresholds.Present
-	t.observe(now, kind, v)
+	t.noteSessionEnd(now, st)
+	t.observe(now, kind, v, lastInput)
 	t.account(ctx, now, kind, v, s, lastInput, runningFocus(st))
 	actCtx, done := context.WithTimeout(ctx, actTimeout)
 	t.act(actCtx, now, kind, v, lastInput, present, cfg, st)
@@ -272,11 +314,11 @@ func (t *Tracker) stop(ctx context.Context, now time.Time) {
 		t.deps.Control.HideRest()
 		t.restShown = time.Time{}
 	}
-	t.restSince, t.restKind = nil, ""
+	t.forgetRun()
 	t.autoPaused = nil
 	t.kind, t.activityKey, t.key = "", "", ""
 	t.scene = nil
-	t.productiveSince = time.Time{}
+	t.verdict = Verdict{}
 	t.contentChanged = false
 	t.lockedSince, t.limitInput = time.Time{}, time.Time{}
 	t.lastLimit, t.carriedLimit = 0, 0
@@ -285,6 +327,16 @@ func (t *Tracker) stop(ctx context.Context, now time.Time) {
 	t.current = nil
 	t.mu.Unlock()
 	t.deps.Control.Publish(t.Status())
+}
+
+func (t *Tracker) forgetRun() {
+	t.restSince, t.restKind = nil, ""
+	t.forgetWork()
+}
+
+func (t *Tracker) forgetWork() {
+	t.productiveSince = time.Time{}
+	t.work, t.here = effort{}, effort{}
 }
 
 func (t *Tracker) treeNodes(ctx context.Context, now time.Time) []Node {
@@ -386,12 +438,8 @@ func (t *Tracker) verdictFor(ctx context.Context, s Sample, now, lastInput time.
 	if s.Remote {
 		return t.remoteVerdict(ctx, now)
 	}
-	held := s.Own || s.NoWindow || s.Locked
-	if (held || IsUtility(s.Window.App)) && t.verdict.Kind != "" {
-		return t.verdict
-	}
-	if held {
-		return Verdict{Kind: models.ActivityUnknown, Category: CategoryOther, Detector: DetectorRules}
+	if detail, aside := asideWindow(s); aside {
+		return t.aside(now, s, systemVerdict(detail))
 	}
 	nodes := t.treeNodes(ctx, now)
 	key := t.key
@@ -407,15 +455,43 @@ func (t *Tracker) verdictFor(ctx context.Context, s Sample, now, lastInput time.
 		if v.Detail == "" {
 			v.Detail = rules.Detail
 		}
-		t.verdict = v
-		return v
+		if v.Category == CategorySystem {
+			return t.aside(now, s, v)
+		}
+		return t.judged(now, v)
 	}
 	if t.carries(rules, now) {
+		t.verdictAt = now
 		return t.verdict
 	}
 	rules.resolve(nodes)
-	t.verdict = rules
-	return rules
+	return t.judged(now, rules)
+}
+
+func asideWindow(s Sample) (string, bool) {
+	switch {
+	case s.Own:
+		return "Помидоры и задачи", true
+	case s.Locked:
+		return "Экран заблокирован", true
+	case s.NoWindow:
+		return "Нет активного окна", true
+	case IsUtility(s.Window.App):
+		return ruleDetail(s.Window, Verdict{Kind: models.ActivityUnknown, Category: CategorySystem}), true
+	}
+	return "", false
+}
+
+func (t *Tracker) judged(now time.Time, v Verdict) Verdict {
+	t.verdict, t.verdictAt = v, now
+	return v
+}
+
+func (t *Tracker) aside(now time.Time, s Sample, v Verdict) Verdict {
+	if t.verdict.Kind != "" && (s.Call != "" || now.Sub(t.verdictAt) < t.opt.AsideFor) {
+		return t.verdict
+	}
+	return v
 }
 
 func (t *Tracker) cachedEntry(key string, now time.Time) (cached, bool) {
@@ -519,11 +595,19 @@ func (t *Tracker) remoteVerdict(ctx context.Context, now time.Time) Verdict {
 		t.remote = &v
 		t.remoteAt = now
 	}
-	t.verdict = *t.remote
-	return *t.remote
+	return t.judged(now, *t.remote)
 }
 
-func (t *Tracker) observe(now time.Time, kind string, v Verdict) {
+func (t *Tracker) observe(now time.Time, kind string, v Verdict, lastInput time.Time) {
+	step := time.Duration(0)
+	if !t.tickAt.IsZero() {
+		step = min(now.Sub(t.tickAt), 2*t.opt.Tick)
+	}
+	t.tickAt = now
+	input := lastInput.After(t.inputSeen)
+	if input {
+		t.inputSeen = lastInput
+	}
 	if kind != t.kind {
 		t.kind = kind
 		t.kindSince = now
@@ -537,24 +621,37 @@ func (t *Tracker) observe(now time.Time, kind string, v Verdict) {
 	case models.ActivityUseful, models.ActivityRemote:
 		if t.productiveSince.IsZero() {
 			t.productiveSince = now
+			step = 0
 		}
+		t.workAt = now
+		t.work.add(step, input)
+		t.here.add(step, input)
 		if v.Activity != "" {
 			t.lastUseful = v.Activity
 		}
 	case models.ActivityRest, models.ActivityIdle:
-		t.productiveSince = time.Time{}
+		t.forgetWork()
 		if kind == models.ActivityRest {
 			t.lastUseful = ""
+		}
+	default:
+		if now.Sub(t.workAt) > t.opt.WorkGap {
+			t.forgetWork()
 		}
 	}
 	switch kind {
 	case models.ActivityRest, models.ActivityUnplanned:
+		t.offPlanAt = now
 		if t.restSince == nil || t.restKind != kind {
 			at := now
 			t.restSince, t.restKind = &at, kind
 		}
 	case models.ActivityUseful, models.ActivityRemote, models.ActivityIdle:
 		t.restSince, t.restKind = nil, ""
+	default:
+		if now.Sub(t.offPlanAt) > t.opt.WorkGap {
+			t.restSince, t.restKind = nil, ""
+		}
 	}
 }
 
@@ -566,9 +663,45 @@ func runningFocus(st engine.State) *uuid.UUID {
 	return &id
 }
 
+func segmentKey(kind string, v Verdict, app, session string) string {
+	if kind == models.ActivityIdle {
+		return kind
+	}
+	return strings.Join([]string{kind, v.Activity, v.Category, v.Topic, v.Detail, app, session}, keySeparator)
+}
+
+func (t *Tracker) claim(ctx context.Context, now time.Time, id uuid.UUID, since time.Time) {
+	if t.deps.Store == nil {
+		return
+	}
+	from := since.Add(-2 * t.opt.Tick)
+	segs, err := t.deps.Store.ListSegments(ctx, from, now)
+	if err != nil {
+		t.deps.Log.Warn("работа перед помидором", zap.Error(err))
+		return
+	}
+	for _, s := range segs {
+		productive := s.Kind == models.ActivityUseful || s.Kind == models.ActivityRemote
+		if !productive || s.SessionID != nil || s.StartedAt.Before(from) || !IsLaptopSegment(s) {
+			continue
+		}
+		if t.seg != nil && t.seg.ID == s.ID {
+			t.seg.SessionID = &id
+			t.segKey = strings.TrimSuffix(t.segKey, keySeparator) + keySeparator + id.String()
+			t.save(ctx, now)
+			continue
+		}
+		s.SessionID = &id
+		if err := t.deps.Store.SaveSegment(ctx, &s); err != nil {
+			t.deps.Log.Warn("работа перед помидором", zap.Error(err))
+		}
+	}
+	t.shares = nil
+}
+
 func (t *Tracker) account(ctx context.Context, now time.Time, kind string, v Verdict, s Sample, lastInput time.Time, running *uuid.UUID) {
 	app, title := s.Window.App, s.Window.Title
-	if (s.Own || s.NoWindow || s.Locked) && t.seg != nil {
+	if _, aside := asideWindow(s); aside && v.Category != CategorySystem && t.seg != nil {
 		app, title = t.seg.App, t.seg.Title
 	}
 	if kind == models.ActivityIdle {
@@ -578,10 +711,7 @@ func (t *Tracker) account(ctx context.Context, now time.Time, kind string, v Ver
 	if running != nil {
 		session = running.String()
 	}
-	key := kind
-	if kind != models.ActivityIdle {
-		key = strings.Join([]string{kind, v.Activity, v.Category, v.Topic, v.Detail, app, session}, "\x00")
-	}
+	key := segmentKey(kind, v, app, session)
 	if t.seg != nil && key == t.segKey {
 		t.seg.EndedAt = now.UTC()
 		if now.Sub(t.flushedAt) >= t.opt.FlushEvery {
@@ -670,23 +800,20 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 	restLong := t.restSince != nil && now.Sub(*t.restSince) >= t.opt.RestGrace
 	offPlan := kind == models.ActivityRest || kind == models.ActivityUnplanned
 	switch {
-	case offPlan && t.restSince != nil && (restLong || !t.restShown.IsZero()) && !t.restShown.Equal(*t.restSince):
-		t.deps.Control.ShowRest(*t.restSince)
-		t.restShown = *t.restSince
-	case !t.restShown.IsZero() && t.restSince == nil:
+	case !t.restShown.IsZero() && (t.restSince == nil || !cfg.ShowsPlaque()):
 		t.deps.Control.HideRest()
 		t.restShown = time.Time{}
+	case cfg.ShowsPlaque() && offPlan && t.restSince != nil && (restLong || !t.restShown.IsZero()) && !t.restShown.Equal(*t.restSince):
+		t.deps.Control.ShowRest(*t.restSince)
+		t.restShown = *t.restSince
 	}
 
-	if now.Before(t.holdUntil) {
+	if !cfg.ManagesPomodoros() || now.Before(t.holdUntil) {
 		return
 	}
-	t.noteSessionEnd(now, st)
 	productive := kind == models.ActivityUseful || kind == models.ActivityRemote
-	productiveFor := time.Duration(0)
-	if productive && !t.productiveSince.IsZero() {
-		productiveFor = now.Sub(t.productiveSince)
-	}
+	returned := productive && present && t.here.reaches(t.opt.ResumeAfter, t.opt.ResumeInputs)
+	starts := cfg.AutoFocus && t.active(now)
 	b := t.startBinding(v)
 	focus := st.SessionID != nil && st.Phase == engine.PhaseFocus
 	onBreak := st.SessionID != nil && (st.Phase == engine.PhaseShortBreak || st.Phase == engine.PhaseLongBreak)
@@ -704,12 +831,12 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 		}
 	case focus && st.Paused:
 		id := *st.SessionID
-		ours := t.autoPaused != nil && *t.autoPaused == id
+		ours := t.autoPaused != nil && *t.autoPaused == id || st.PausedAway
 		switch {
 		case !ours:
 		case kind == models.ActivityIdle && cfg.AutoBreak:
 			t.away(ctx, now, cfg, &id, lastInput)
-		case productive && present && productiveFor >= t.opt.ResumeAfter:
+		case returned:
 			if err := t.deps.Control.Resume(ctx, id); err != nil {
 				t.deps.Log.Warn("автопродолжение помидора", zap.Error(err))
 				t.holdUntil = now.Add(t.opt.HoldAfter)
@@ -718,28 +845,32 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 			t.autoPaused = nil
 		}
 	case onBreak && !st.Paused:
-		if productive && present && cfg.AutoFocus && b != nil && productiveFor >= t.opt.ResumeAfter {
+		if returned && b != nil && (starts || cfg.AutoFocus && st.ResumesFocus) {
 			if t.workedThrough(st) {
 				if err := t.deps.Control.UndoBreak(ctx); err != nil && !errors.Is(err, engine.ErrNoBreakToUndo) {
 					t.deps.Log.Warn("отмена перерыва, через который шла работа", zap.Error(err))
 				}
 			}
-			t.start(ctx, now, *b)
+			t.start(ctx, now, *b, t.here.spent)
 		}
 	case st.SessionID == nil:
+		breaks := cfg.AutoBreak && now.Before(t.breakDue)
 		switch {
-		case productive && present && cfg.AutoFocus && b != nil && productiveFor >= t.opt.StartAfter && t.startAllowed(now):
-			t.start(ctx, now, *b)
-		case kind == models.ActivityIdle && cfg.AutoBreak:
+		case starts && productive && present && b != nil && t.work.reaches(t.opt.StartAfter, t.opt.StartInputs) && t.startAllowed(now):
+			t.start(ctx, now, *b, min(t.work.spent, t.opt.StartAfter))
+		case kind == models.ActivityIdle && breaks:
 			t.away(ctx, now, cfg, nil, lastInput)
-		case kind == models.ActivityRest && restLong && present && cfg.AutoBreak &&
-			(st.NextPhase == engine.PhaseShortBreak || st.NextPhase == engine.PhaseLongBreak):
+		case kind == models.ActivityRest && restLong && present && breaks:
 			if err := t.deps.Control.StartBreak(ctx); err != nil {
 				t.deps.Log.Warn("автостарт перерыва", zap.Error(err))
 				t.holdUntil = now.Add(t.opt.HoldAfter)
 			}
 		}
 	}
+}
+
+func (t *Tracker) active(now time.Time) bool {
+	return t.deps.Active == nil || t.deps.Active(now)
 }
 
 func (t *Tracker) workedThrough(st engine.State) bool {
@@ -780,11 +911,23 @@ func (t *Tracker) away(ctx context.Context, now time.Time, cfg models.ActivityCo
 	}
 }
 
+func sameSession(a, b *uuid.UUID) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func (t *Tracker) noteSessionEnd(now time.Time, st engine.State) {
+	if !sameSession(t.lastSession, st.SessionID) {
+		t.here = effort{}
+		t.breakDue = time.Time{}
+	}
 	if t.lastSession != nil && st.SessionID == nil {
 		switch {
 		case st.CompletedToday > t.lastCompleted && st.NextPhase != engine.PhaseFocus:
 			t.startBlocked = now.Add(time.Duration(st.NextPlannedSeconds) * time.Second)
+			t.breakDue = t.startBlocked
 			t.stoppedAt = time.Time{}
 		case st.CompletedToday <= t.lastCompleted && t.lastFocus:
 			t.startBlocked = now.Add(t.opt.StopPause)
@@ -814,7 +957,7 @@ func (t *Tracker) startAllowed(now time.Time) bool {
 	if !now.Before(t.startBlocked) {
 		return true
 	}
-	return !t.stoppedAt.IsZero() && t.activitySince.After(t.stoppedAt)
+	return !t.stoppedAt.IsZero() && t.activitySince.After(t.stoppedAt) && now.Sub(t.activitySince) >= t.opt.StartAfter
 }
 
 func (t *Tracker) pause(ctx context.Context, now time.Time, id uuid.UUID, at time.Time) {
@@ -832,8 +975,9 @@ func (t *Tracker) pause(ctx context.Context, now time.Time, id uuid.UUID, at tim
 	}
 }
 
-func (t *Tracker) start(ctx context.Context, now time.Time, b engine.Binding) {
-	id, err := t.deps.Control.StartActivity(ctx, b)
+func (t *Tracker) start(ctx context.Context, now time.Time, b engine.Binding, worked time.Duration) {
+	since := now.Add(-worked)
+	id, err := t.deps.Control.StartActivity(ctx, b, since)
 	if err != nil {
 		t.deps.Log.Warn("автостарт помидора по активности", zap.Error(err))
 		t.holdUntil = now.Add(t.opt.HoldAfter)
@@ -842,6 +986,7 @@ func (t *Tracker) start(ctx context.Context, now time.Time, b engine.Binding) {
 	if id != nil {
 		t.lastSession = id
 		t.lastFocus = true
+		t.claim(ctx, now, *id, since)
 	}
 	t.autoPaused = nil
 }

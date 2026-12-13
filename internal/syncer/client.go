@@ -1,15 +1,9 @@
 package syncer
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
-	"strconv"
 	"sync"
 	"time"
 
@@ -28,12 +22,11 @@ const (
 
 type Client struct {
 	Service   *Service
-	BaseURL   string
-	Token     string
+	Hub       Hub
 	Interval  time.Duration
 	Log       *zap.Logger
 	AfterPull func(context.Context)
-	http      *http.Client
+	Also      func(context.Context) error
 	soon      chan struct{}
 	turn      sync.Mutex
 	mu        sync.Mutex
@@ -49,27 +42,19 @@ type Status struct {
 func (c *Client) Status(ctx context.Context) Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := Status{URL: c.BaseURL, LastOK: c.Service.GetState(ctx, pullCursor)}
+	out := Status{URL: c.Hub.Address(), LastOK: c.Service.GetState(ctx, pullCursor)}
 	if c.lastErr != nil {
 		out.LastError = c.lastErr.Error()
 	}
 	return out
 }
 
-func newHTTPClient() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = answerTimeout
-	return &http.Client{Timeout: exchangeTimeout, Transport: transport}
-}
-
-func NewClient(svc *Service, baseURL, token string, interval time.Duration, log *zap.Logger) *Client {
+func NewClient(svc *Service, hub Hub, interval time.Duration, log *zap.Logger) *Client {
 	return &Client{
 		Service:  svc,
-		BaseURL:  baseURL,
-		Token:    token,
+		Hub:      hub,
 		Interval: interval,
 		Log:      log,
-		http:     newHTTPClient(),
 		soon:     make(chan struct{}, 1),
 	}
 }
@@ -111,7 +96,7 @@ func (c *Client) Now(ctx context.Context) error {
 }
 
 func (c *Client) Once(ctx context.Context) error {
-	var pushErr, pullErr error
+	var pushErr, pullErr, alsoErr error
 	first := c.Service.GetState(ctx, pushCursor).IsZero()
 	if first {
 		if err := c.Service.YieldSettings(ctx); err != nil {
@@ -127,7 +112,10 @@ func (c *Client) Once(ctx context.Context) error {
 	if err := c.pull(ctx); err != nil {
 		pullErr = fmt.Errorf("pull: %w", err)
 	}
-	return errors.Join(pushErr, pullErr)
+	if c.Also != nil {
+		alsoErr = c.Also(ctx)
+	}
+	return errors.Join(pushErr, pullErr, alsoErr)
 }
 
 func (c *Client) push(ctx context.Context) error {
@@ -137,32 +125,14 @@ func (c *Client) push(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(changes.Sessions) == 0 && len(changes.Settings) == 0 && len(changes.Presets) == 0 && len(changes.Schedule) == 0 && len(changes.Tombstones) == 0 {
+	if changes.empty() {
 		if cursor.IsZero() {
 			c.Service.SetState(ctx, pushCursor, started)
 		}
 		return nil
 	}
-	body, err := json.Marshal(changes)
-	if err != nil {
-		return fmt.Errorf("marshal changes: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v1/sync/changes", bytes.NewReader(body))
-	if err != nil {
+	if err := c.Hub.Push(ctx, changes); err != nil {
 		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("push status %d: %.200s", resp.StatusCode, raw)
 	}
 	c.Service.SetState(ctx, pushCursor, started)
 	c.Log.Info("sync push ok",
@@ -178,7 +148,7 @@ func (c *Client) pull(ctx context.Context) error {
 	}
 	var changed bool
 	for {
-		changes, err := c.page(ctx, cursor)
+		changes, err := c.Hub.Pull(ctx, cursor, pageSize)
 		if err != nil {
 			return err
 		}
@@ -195,38 +165,10 @@ func (c *Client) pull(ctx context.Context) error {
 		if !changes.More {
 			break
 		}
-		c.http.CloseIdleConnections()
+		c.Hub.BetweenPages()
 	}
 	if changed && c.AfterPull != nil {
 		c.AfterPull(ctx)
 	}
 	return nil
-}
-
-func (c *Client) page(ctx context.Context, since time.Time) (Changes, error) {
-	query := url.Values{"since": {since.UTC().Format(time.RFC3339Nano)}, "limit": {strconv.Itoa(pageSize)}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/api/v1/sync/changes?"+query.Encode(), nil)
-	if err != nil {
-		return Changes{}, err
-	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return Changes{}, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if err != nil {
-		return Changes{}, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return Changes{}, fmt.Errorf("pull status %d: %.200s", resp.StatusCode, raw)
-	}
-	var changes Changes
-	if err := json.Unmarshal(raw, &changes); err != nil {
-		return Changes{}, fmt.Errorf("parse changes: %w", err)
-	}
-	return changes, nil
 }

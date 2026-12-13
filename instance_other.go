@@ -8,6 +8,8 @@ func allowForeground() {}
 
 func windowShown() bool { return true }
 
+func windowInSight() bool { return true }
+
 func hideWindow() {}
 
 func activateWindow() {}

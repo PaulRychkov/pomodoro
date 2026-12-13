@@ -1,0 +1,317 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"go.uber.org/zap"
+	"gorm.io/gorm"
+
+	"github.com/PaulRychkov/pomodoro/internal/activity"
+	"github.com/PaulRychkov/pomodoro/internal/engine"
+	"github.com/PaulRychkov/pomodoro/internal/handler"
+	"github.com/PaulRychkov/pomodoro/internal/localdb"
+	"github.com/PaulRychkov/pomodoro/internal/models"
+	"github.com/PaulRychkov/pomodoro/internal/plan"
+	"github.com/PaulRychkov/pomodoro/internal/relay"
+	"github.com/PaulRychkov/pomodoro/internal/store"
+	"github.com/PaulRychkov/pomodoro/internal/syncer"
+	"github.com/PaulRychkov/pomodoro/internal/tasksclient"
+)
+
+var errBackendStarting = errors.New("ядро ещё открывает базу помидоров")
+
+const (
+	backendRetryFirst = 2 * time.Second
+	backendRetryMax   = 15 * time.Second
+	apiListenRetry    = 5 * time.Second
+	apiShutdownWait   = 5 * time.Second
+	trackerStopWait   = 5 * time.Second
+	lastSyncWait      = 4 * time.Second
+	localDatabase     = "pomodoro.db"
+	segmentsJournal   = "activity-spool.json"
+	crashGap          = 3 * time.Minute
+)
+
+type core struct {
+	db     *gorm.DB
+	cancel context.CancelFunc
+	api    *http.Server
+	sync   *syncer.Client
+	close  []func()
+}
+
+func (a *App) connectBackend(ctx context.Context) {
+	delay := backendRetryFirst
+	for attempt := 1; ; attempt++ {
+		err := a.initBackend()
+		if err == nil {
+			a.log.Info("backend ready", zap.Int("attempt", attempt), zap.Bool("restarted", a.restarted))
+			a.restoreOverlayAfterRestart()
+			return
+		}
+		a.initMu.Lock()
+		a.initErr = err
+		a.initMu.Unlock()
+		a.log.Warn("backend init failed, retrying", zap.Int("attempt", attempt), zap.Duration("in", delay), zap.Error(err))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, backendRetryMax)
+	}
+}
+
+func (a *App) backend() error {
+	select {
+	case <-a.ready:
+		return nil
+	default:
+	}
+	a.initMu.Lock()
+	defer a.initMu.Unlock()
+	if a.initErr != nil {
+		return fmt.Errorf("%w: %v", errBackendStarting, a.initErr)
+	}
+	return errBackendStarting
+}
+
+func (a *App) initBackend() error {
+	path := a.cfg.LocalPath(appDataFile(localDatabase))
+	db, aside, err := localdb.OpenOrReplace(path)
+	if aside != "" {
+		a.log.Error("локальная база повреждена, начата новая", zap.String("path", path), zap.String("aside", aside))
+	}
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &core{db: db, cancel: cancel}
+	st := store.NewWithDB(db)
+	segments := activity.GormStore{DB: db}
+	a.importJournal(ctx, segments)
+
+	eng := engine.New(st, engine.SystemClock())
+	start := eng.Init
+	if a.restarted || a.cameBack(ctx, segments) {
+		start = eng.InitAfterRestart
+	}
+	if err := start(ctx); err != nil {
+		cancel()
+		localdb.Close(db)
+		return err
+	}
+
+	a.engine = eng
+	a.store = st
+	a.tasks = tasksclient.New(a.cfg.TasksBaseURL, a.cfg.TasksSource)
+	due := &plan.DueWatch{Fetch: a.tasks.DueToday}
+	a.plan = &plan.Service{
+		Store:     st,
+		Tasks:     a.tasks,
+		Settings:  eng.Settings,
+		Completed: func() int { return eng.Snapshot().CompletedToday },
+		Focus:     eng,
+		Due:       due.Due,
+	}
+	a.planning = plan.NewRefresher(a.plan, a.log, eng.PlanChanged)
+	due.Changed = func() { a.planning.Soon(false) }
+	eng.SetDurationProvider(a.plan.SlotDurations)
+	eng.SetBlocksProvider(a.plan.Blocks)
+	eng.SetAwayPolicy(func(s models.Settings) bool {
+		cfg := a.lifecycle.get().tracking(s.Activity)
+		return cfg.Track && cfg.ManagesPomodoros()
+	})
+
+	local := &syncer.Service{DB: db, Log: a.log}
+	c.connectHub(a, local)
+	a.core = c
+	a.attachNotifier()
+
+	a.startActivity(ctx, db)
+	c.startRelay(ctx, a, st)
+	c.api = &http.Server{
+		Addr:    fmt.Sprintf(":%d", a.cfg.HTTPPort),
+		Handler: handler.New(eng, st, a.plan, a.log).WithActivity(a.activity).WithSync(local, a.cfg.SyncToken).Router(),
+	}
+	go eng.Run(ctx)
+	go a.planning.Run(ctx)
+	if c.sync != nil {
+		go c.sync.Run(ctx)
+	}
+	go a.serveAPI(ctx, c.api)
+	close(a.ready)
+	return nil
+}
+
+func (a *App) importJournal(ctx context.Context, segments activity.GormStore) {
+	n, err := activity.ImportJournal(ctx, appDataFile(segmentsJournal), segments)
+	if err != nil {
+		a.log.Warn("перенос отрезков активности из файла", zap.Error(err))
+	}
+	if n > 0 {
+		a.log.Info("отрезки активности перенесены из файла", zap.Int("segments", n))
+	}
+}
+
+func (a *App) cameBack(ctx context.Context, segments activity.GormStore) bool {
+	last, err := segments.LastWritten(ctx)
+	if err != nil {
+		a.log.Warn("время последней записи активности", zap.Error(err))
+		return false
+	}
+	return !last.IsZero() && time.Since(last) < crashGap
+}
+
+func (c *core) connectHub(a *App, local *syncer.Service) {
+	var hub syncer.Hub
+	var also func(context.Context) error
+	switch {
+	case a.cfg.SyncURL != "":
+		hub = syncer.NewHTTPHub(a.cfg.SyncURL, a.cfg.SyncToken)
+	case !a.cfg.Database.IsSQLite():
+		name := net.JoinHostPort(a.cfg.Database.Host, fmt.Sprint(a.cfg.Database.Port))
+		shared, err := syncer.OpenDatabaseHub(a.cfg.Database.DSN(), name, a.log)
+		if err != nil {
+			a.log.Error("общая база недоступна для обмена", zap.Error(err))
+			return
+		}
+		c.close = append(c.close, shared.Close)
+		mirror := &syncer.Mirror{Local: local, Hub: shared.Service, Log: a.log}
+		hub, also = shared, mirror.Once
+	default:
+		return
+	}
+	c.sync = syncer.NewClient(local, hub, a.cfg.SyncInterval, a.log)
+	c.sync.Also = also
+	c.sync.AfterPull = func(ctx context.Context) {
+		if _, err := a.engine.ReloadSettings(ctx); err != nil {
+			a.log.Warn("перечитывание настроек после синхронизации", zap.Error(err))
+		}
+		if err := a.engine.RefreshDay(ctx); err != nil {
+			a.log.Warn("пересчёт дня после синхронизации", zap.Error(err))
+		}
+	}
+}
+
+func (c *core) startRelay(ctx context.Context, a *App, st store.Store) {
+	if len(a.cfg.Kafka.Brokers) == 0 || a.cfg.Kafka.Brokers[0] == "" {
+		return
+	}
+	rel := relay.New(st, a.cfg.Kafka.Topic, func() (relay.Publisher, error) {
+		return relay.NewSaramaPublisher(a.cfg.Kafka.Brokers)
+	}, a.log)
+	go rel.Run(ctx)
+}
+
+func (a *App) attachNotifier() {
+	a.engine.SetNotifier(func(st engine.State, reason string) {
+		a.log.Info("состояние помидора", zap.String("reason", reason), zap.String("phase", string(st.Phase)),
+			zap.Bool("paused", st.Paused), zap.Int("completed", st.CompletedToday))
+		runtime.EventsEmit(a.ctx, "pomodoro:state", StatePush{State: st, Reason: reason})
+		switch reason {
+		case "completed":
+			if st.NextPhase != engine.PhaseFocus {
+				go a.closeFinishedTask()
+			} else {
+				a.planning.Soon(false)
+			}
+		case "started":
+			if !st.ByItself && !a.tracked.Load() {
+				a.turnOnPomodoros("запущен помидор")
+			}
+			if st.Phase == engine.PhaseFocus {
+				go a.showRunningFocus(st.ByItself || a.tracked.Load())
+			}
+			go a.linkRunningFocus()
+		case "day_rolled", "stopped", "recounted":
+			a.planning.Soon(false)
+		case "settings":
+			a.planning.Soon(true)
+			go a.applyOverlaySettings()
+		}
+		if a.core.sync != nil && reason != "recounted" && reason != "plan" {
+			a.core.sync.Soon()
+		}
+	})
+}
+
+func (a *App) closeFinishedTask() {
+	taskID, closed, err := a.plan.HandleFocusCompleted(context.Background())
+	switch {
+	case err != nil:
+		a.log.Warn("автозакрытие вхождения", zap.Error(err))
+	case closed:
+		a.log.Info("все помидоры задачи выполнены, вхождение закрыто", zap.String("task", taskID))
+	}
+	a.planning.Soon(false)
+}
+
+func (a *App) linkRunningFocus() {
+	if err := a.plan.LinkActive(context.Background()); err != nil {
+		a.log.Warn("привязка помидора к слоту плана", zap.Error(err))
+	}
+	a.planning.Soon(false)
+}
+
+func (a *App) serveAPI(ctx context.Context, srv *http.Server) {
+	for {
+		ln, err := net.Listen("tcp", srv.Addr)
+		if err == nil {
+			a.log.Info("api listening", zap.Int("port", a.cfg.HTTPPort))
+			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				a.log.Error("api server failed", zap.Error(err))
+			}
+			return
+		}
+		a.log.Warn("api port is busy, retrying", zap.Int("port", a.cfg.HTTPPort), zap.Error(err))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(apiListenRetry):
+		}
+	}
+}
+
+func (a *App) onShutdown(context.Context) {
+	a.stopTray()
+	if a.stopInit != nil {
+		a.stopInit()
+	}
+	if a.backend() != nil {
+		return
+	}
+	a.tracking.stop(trackerStopWait)
+	c := a.core
+	c.cancel()
+	if c.sync != nil {
+		ctx, done := context.WithTimeout(context.Background(), lastSyncWait)
+		if err := c.sync.Now(ctx); err != nil {
+			a.log.Info("последний обмен перед выходом не прошёл, остаток уйдёт при следующем запуске", zap.Error(err))
+		}
+		done()
+	}
+	ctx, done := context.WithTimeout(context.Background(), apiShutdownWait)
+	defer done()
+	if err := c.api.Shutdown(ctx); err != nil {
+		a.log.Warn("api shutdown", zap.Error(err))
+	}
+	for _, stop := range c.close {
+		stop()
+	}
+	localdb.Close(c.db)
+}
+
+func (a *App) GetSyncStatus() *syncer.Status {
+	if a.backend() != nil || a.core.sync == nil {
+		return nil
+	}
+	st := a.core.sync.Status(a.ctx)
+	return &st
+}

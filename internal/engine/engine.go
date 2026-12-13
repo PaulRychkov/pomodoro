@@ -94,6 +94,8 @@ type State struct {
 	SettingsStamp      string          `json:"settings_stamp"`
 	ResumesFocus       bool            `json:"resumes_focus"`
 	Elsewhere          *Elsewhere      `json:"elsewhere,omitempty"`
+	ByItself           bool            `json:"-"`
+	PausedAway         bool            `json:"-"`
 }
 
 type Notifier func(state State, reason string)
@@ -123,6 +125,10 @@ type Engine struct {
 	workSince      time.Time
 	device         string
 	elsewhere      *models.Session
+	byItself       bool
+	pausesAway     func(models.Settings) bool
+	tickedAt       time.Time
+	pausedAway     uuid.UUID
 }
 
 type Elsewhere struct {
@@ -134,7 +140,10 @@ type Elsewhere struct {
 	PlannedSeconds   int             `json:"planned_seconds"`
 }
 
-const maxBreakUndo = 2 * time.Minute
+const (
+	maxBreakUndo = 2 * time.Minute
+	sleepGap     = 2 * time.Minute
+)
 
 func New(st store.Store, clock Clock) *Engine {
 	return &Engine{
@@ -164,6 +173,12 @@ func (e *Engine) SetDurationProvider(p DurationProvider) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.durations = p
+}
+
+func (e *Engine) SetAwayPolicy(pauses func(models.Settings) bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.pausesAway = pauses
 }
 
 func (e *Engine) SetBlocksProvider(p BlocksProvider) {
@@ -451,6 +466,9 @@ func (e *Engine) RefreshDay(ctx context.Context) error {
 	if e.dayKey != localDayKey(now) {
 		return nil
 	}
+	if err := e.interruptHangingLocked(ctx, isParkedToday(now)); err != nil {
+		return err
+	}
 	completed, credit, err := e.countDayLocked(ctx, now)
 	if err != nil {
 		return err
@@ -472,6 +490,15 @@ func (e *Engine) Tick(ctx context.Context) error {
 	defer e.mu.Unlock()
 
 	now := e.clock.Now()
+	last := e.tickedAt
+	e.tickedAt = now
+	if !last.IsZero() && now.Sub(last) > sleepGap && e.runsFocusLocked() && e.pausesAway != nil && e.pausesAway(e.settings) {
+		id := e.active.ID
+		if _, err := e.pauseAtLocked(ctx, last); err != nil {
+			return err
+		}
+		e.pausedAway = id
+	}
 	if e.dayKey != localDayKey(now) {
 		if err := e.interruptHangingLocked(ctx, isParkedToday(now)); err != nil {
 			return err
@@ -490,6 +517,22 @@ func (e *Engine) Tick(ctx context.Context) error {
 	endAt := e.active.StartedAt.Add(
 		time.Duration(e.active.PlannedDurationSeconds+e.active.PausedTotalSeconds) * time.Second)
 	return e.completeLocked(ctx, endAt)
+}
+
+func (e *Engine) runsFocusLocked() bool {
+	return e.active != nil && e.active.Kind == models.KindFocus && e.active.PausedAt == nil
+}
+
+func (e *Engine) CreditWork(since time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active != nil || !e.workSince.IsZero() && !since.IsZero() {
+		return
+	}
+	if !since.IsZero() && since.Before(e.freeSince) {
+		since = e.freeSince
+	}
+	e.workSince = since
 }
 
 func (e *Engine) Now() time.Time {
@@ -725,12 +768,7 @@ func (e *Engine) TakeBreak(ctx context.Context, at time.Time) (State, error) {
 		return e.snapshotLocked(), nil
 	}
 	if e.active == nil {
-		parked, err := e.parkedBreakLocked(ctx, now)
-		if err != nil {
-			return e.snapshotLocked(), err
-		}
-		due := e.nextPhase == PhaseShortBreak || e.nextPhase == PhaseLongBreak
-		if parked == nil && !due {
+		if e.nextPhase != PhaseShortBreak && e.nextPhase != PhaseLongBreak {
 			return e.snapshotLocked(), ErrNothingToBreak
 		}
 		if at.Before(e.freeSince) {
@@ -996,6 +1034,7 @@ func (e *Engine) resumeLocked(ctx context.Context) (State, error) {
 		return e.snapshotLocked(), fmt.Errorf("resume session: %w", err)
 	}
 	e.runningSince = now
+	e.pausedAway = uuid.Nil
 	e.notifyLocked("resumed")
 	return e.snapshotLocked(), nil
 }
@@ -1119,6 +1158,8 @@ func (e *Engine) completeLocked(ctx context.Context, endAt time.Time) error {
 	}
 	e.notifyLocked("completed")
 
+	e.byItself = true
+	defer func() { e.byItself = false }()
 	if wasFocus && e.settings.AutoStartBreak {
 		if _, err := e.startBreakLocked(ctx); err != nil {
 			return err
@@ -1296,6 +1337,7 @@ func (e *Engine) snapshotLocked() State {
 		SoundEnabled:   e.settings.SoundEnabled,
 		SettingsStamp:  e.settings.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		Elsewhere:      e.elsewhereLocked(now),
+		ByItself:       e.byItself,
 	}
 	block, pos := blockPos(blocks, e.completedToday)
 	st.BlockIndex = block
@@ -1315,6 +1357,7 @@ func (e *Engine) snapshotLocked() State {
 		st.StartedAt = &started
 		st.PausedAt = e.active.PausedAt
 		st.Paused = e.active.PausedAt != nil
+		st.PausedAway = st.Paused && e.pausedAway == id
 		st.PausedTotal = e.active.PausedTotalSeconds
 		st.PlannedSeconds = e.active.PlannedDurationSeconds
 		st.NextPlannedSeconds = st.PlannedSeconds

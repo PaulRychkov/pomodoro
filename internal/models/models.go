@@ -282,6 +282,12 @@ type Settings struct {
 
 func (Settings) TableName() string { return "settings" }
 
+func (s Settings) ActiveAt(now time.Time) bool {
+	local := now.Local()
+	minute := local.Hour()*60 + local.Minute()
+	return minute >= s.DayStartMin && minute < s.DayEndMin
+}
+
 const (
 	DefaultDayStartMin = 6 * 60
 	DefaultDayEndMin   = 20 * 60
@@ -306,10 +312,25 @@ func DefaultSettings() Settings {
 }
 
 type ActivityConfig struct {
-	Track          bool `json:"track"`
-	AutoFocus      bool `json:"auto_focus"`
-	AutoBreak      bool `json:"auto_break"`
-	BrowserHistory bool `json:"browser_history"`
+	Track          bool  `json:"track"`
+	AutoFocus      bool  `json:"auto_focus"`
+	AutoBreak      bool  `json:"auto_break"`
+	BrowserHistory bool  `json:"browser_history"`
+	Plaque         *bool `json:"plaque,omitempty"`
+}
+
+func (c ActivityConfig) ManagesPomodoros() bool {
+	return c.AutoFocus || c.AutoBreak
+}
+
+func (c ActivityConfig) ShowsPlaque() bool {
+	if !c.Track {
+		return false
+	}
+	if c.Plaque != nil {
+		return *c.Plaque
+	}
+	return c.ManagesPomodoros()
 }
 
 func DefaultActivityConfig() ActivityConfig {

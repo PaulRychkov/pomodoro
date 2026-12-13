@@ -23,9 +23,14 @@ type Changes struct {
 	Tombstones []models.SyncTombstone    `json:"tombstones"`
 }
 
+func (c Changes) empty() bool {
+	return len(c.Sessions) == 0 && len(c.Settings) == 0 && len(c.Presets) == 0 && len(c.Schedule) == 0 && len(c.Tombstones) == 0
+}
+
 type SettingsPayload struct {
 	models.Settings
-	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	ActivityOwner bool      `json:"activity_owner,omitempty"`
 }
 
 func (p SettingsPayload) settings() models.Settings {
@@ -33,24 +38,6 @@ func (p SettingsPayload) settings() models.Settings {
 	s.ID = 1
 	s.UpdatedAt = p.UpdatedAt
 	return s
-}
-
-func (all Changes) upTo(limit int) Changes {
-	rows := all.Sessions
-	if limit <= 0 || len(rows) <= limit {
-		return all
-	}
-	end := limit
-	for end < len(rows) && rows[end].UpdatedAt.Equal(rows[end-1].UpdatedAt) {
-		end++
-	}
-	if end == len(rows) {
-		return all
-	}
-	all.Sessions = rows[:end]
-	all.ServerTime = rows[end-1].UpdatedAt
-	all.More = true
-	return all
 }
 
 type ApplyResult struct {
@@ -62,117 +49,210 @@ type ApplyResult struct {
 type Service struct {
 	DB  *gorm.DB
 	Log *zap.Logger
+	Hub bool
+}
+
+type arrival struct {
+	rows       string
+	tombstones string
+}
+
+func (s *Service) order() arrival {
+	if s.Hub {
+		return arrival{rows: "received_at", tombstones: "received_at"}
+	}
+	return arrival{rows: "updated_at", tombstones: "deleted_at"}
+}
+
+func (s *Service) clock(ctx context.Context) (time.Time, error) {
+	if !s.Hub {
+		return time.Now().UTC(), nil
+	}
+	var now time.Time
+	if err := s.DB.WithContext(ctx).Raw("SELECT clock_timestamp()").Scan(&now).Error; err != nil {
+		return time.Time{}, fmt.Errorf("clock of the hub: %w", err)
+	}
+	return now.UTC(), nil
 }
 
 func (s *Service) Collect(ctx context.Context, since time.Time, limit int) (Changes, error) {
-	out := Changes{ServerTime: time.Now().UTC()}
+	now, err := s.clock(ctx)
+	if err != nil {
+		return Changes{}, err
+	}
+	out := Changes{ServerTime: now}
 	db := s.DB.WithContext(ctx)
-	if err := db.Where("updated_at > ?", since).Order("updated_at").Find(&out.Sessions).Error; err != nil {
-		return out, fmt.Errorf("collect sessions: %w", err)
+	by := s.order()
+	if err := s.collectSessions(ctx, since, limit, &out); err != nil {
+		return out, err
 	}
 	var settings []models.Settings
-	if err := db.Where("updated_at > ?", since).Find(&settings).Error; err != nil {
+	if err := db.Where(by.rows+" > ?", since).Find(&settings).Error; err != nil {
 		return out, fmt.Errorf("collect settings: %w", err)
 	}
 	for _, s := range settings {
 		out.Settings = append(out.Settings, SettingsPayload{Settings: s, UpdatedAt: s.UpdatedAt})
 	}
-	if err := db.Where("updated_at > ?", since).Order("updated_at").Find(&out.Presets).Error; err != nil {
+	if err := db.Where(by.rows+" > ?", since).Order(by.rows).Find(&out.Presets).Error; err != nil {
 		return out, fmt.Errorf("collect presets: %w", err)
 	}
-	if err := db.Where("updated_at > ?", since).Find(&out.Schedule).Error; err != nil {
+	if err := db.Where(by.rows+" > ?", since).Find(&out.Schedule).Error; err != nil {
 		return out, fmt.Errorf("collect schedule: %w", err)
 	}
-	if err := db.Where("deleted_at > ?", since).Order("deleted_at").Find(&out.Tombstones).Error; err != nil {
+	if err := db.Where(by.tombstones+" > ?", since).Order(by.tombstones).Find(&out.Tombstones).Error; err != nil {
 		return out, fmt.Errorf("collect tombstones: %w", err)
 	}
-	return out.upTo(limit), nil
+	return out, nil
+}
+
+type arrivedSession struct {
+	models.Session `gorm:"embedded"`
+	ArrivedAt      time.Time `gorm:"column:arrived_at"`
+}
+
+func (s *Service) collectSessions(ctx context.Context, since time.Time, limit int, out *Changes) error {
+	by := s.order().rows
+	read := func(scope func(*gorm.DB) *gorm.DB) ([]arrivedSession, error) {
+		var rows []arrivedSession
+		q := s.DB.WithContext(ctx).Model(&models.Session{}).Select("*, "+by+" AS arrived_at").Where(by+" > ?", since).Order(by)
+		if err := scope(q).Find(&rows).Error; err != nil {
+			return nil, fmt.Errorf("collect sessions: %w", err)
+		}
+		return rows, nil
+	}
+	rows, err := read(func(q *gorm.DB) *gorm.DB {
+		if limit > 0 {
+			return q.Limit(limit + 1)
+		}
+		return q
+	})
+	if err != nil {
+		return err
+	}
+	if limit > 0 && len(rows) > limit {
+		border := rows[limit].ArrivedAt
+		end := limit
+		for end > 0 && rows[end-1].ArrivedAt.Equal(border) {
+			end--
+		}
+		if end > 0 {
+			rows = rows[:end]
+		} else if rows, err = read(func(q *gorm.DB) *gorm.DB { return q.Where(by+" <= ?", border) }); err != nil {
+			return err
+		}
+		out.More = true
+		out.ServerTime = rows[len(rows)-1].ArrivedAt.UTC()
+	}
+	for i := range rows {
+		out.Sessions = append(out.Sessions, rows[i].Session)
+	}
+	return nil
 }
 
 func (s *Service) Apply(ctx context.Context, in Changes, recordTombstones bool) (ApplyResult, error) {
 	var res ApplyResult
 	db := s.DB.WithContext(ctx)
 	for i := range in.Presets {
-		s.upsertByID(db, &models.Preset{}, in.Presets[i].ID.String(), in.Presets[i].UpdatedAt, &in.Presets[i], &res)
+		if err := s.upsertByKey(db, &models.Preset{}, "id = ?", in.Presets[i].ID.String(), in.Presets[i].UpdatedAt, &in.Presets[i], &res); err != nil {
+			return res, err
+		}
 	}
 	for i := range in.Schedule {
-		s.upsertByKey(db, &models.PresetAssignment{}, "weekday = ?", in.Schedule[i].Weekday, in.Schedule[i].UpdatedAt, &in.Schedule[i], &res)
+		if err := s.upsertByKey(db, &models.PresetAssignment{}, "weekday = ?", in.Schedule[i].Weekday, in.Schedule[i].UpdatedAt, &in.Schedule[i], &res); err != nil {
+			return res, err
+		}
 	}
 	for i := range in.Sessions {
-		s.upsertByID(db, &models.Session{}, in.Sessions[i].ID.String(), in.Sessions[i].UpdatedAt, &in.Sessions[i], &res)
+		if err := s.upsertByKey(db, &models.Session{}, "id = ?", in.Sessions[i].ID.String(), in.Sessions[i].UpdatedAt, &in.Sessions[i], &res); err != nil {
+			return res, err
+		}
 	}
 	for i := range in.Settings {
-		s.applySettings(db, in.Settings[i].settings(), &res)
+		if err := s.applySettings(db, in.Settings[i], &res); err != nil {
+			return res, err
+		}
 	}
 	for i := range in.Tombstones {
-		s.applyTombstone(db, in.Tombstones[i], recordTombstones, &res)
+		if err := s.applyTombstone(db, in.Tombstones[i], recordTombstones, &res); err != nil {
+			return res, err
+		}
 	}
 	return res, nil
 }
 
-func (s *Service) upsertByID(db *gorm.DB, model any, id string, incomingAt time.Time, in any, res *ApplyResult) {
-	s.upsertByKey(db, model, "id = ?", id, incomingAt, in, res)
-}
-
-func (s *Service) upsertByKey(db *gorm.DB, model any, cond string, key any, incomingAt time.Time, in any, res *ApplyResult) {
+func (s *Service) upsertByKey(db *gorm.DB, model any, cond string, key any, incomingAt time.Time, in any, res *ApplyResult) error {
 	tx := db.Session(&gorm.Session{SkipHooks: true})
-	var existingAt time.Time
 	row := map[string]any{}
-	err := db.Model(model).Where(cond, key).Take(&row).Error
+	err := db.Model(model).Select("updated_at").Where(cond, key).Take(&row).Error
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
-		if createErr := tx.Create(in).Error; createErr != nil {
-			s.Log.Warn("sync: строка не применена", zap.Any("key", key), zap.Error(createErr))
-			res.Skipped++
-			return
-		}
-		res.Upserted++
-		return
+		return s.settle(tx.Create(in).Error, key, func() { res.Upserted++ }, res)
 	case err != nil:
-		res.Skipped++
-		return
+		return fmt.Errorf("read row %v: %w", key, err)
 	}
-	if raw, ok := row["updated_at"]; ok {
-		switch v := raw.(type) {
-		case time.Time:
-			existingAt = v
-		case string:
-			existingAt, _ = time.Parse(time.RFC3339Nano, v)
-			if existingAt.IsZero() {
-				existingAt, _ = time.Parse("2006-01-02 15:04:05.999999999-07:00", v)
+	if !incomingAt.After(timeOf(row["updated_at"])) {
+		res.Skipped++
+		return nil
+	}
+	err = tx.Model(model).Where(cond, key).Select("*").Omit("created_at").UpdateColumns(in).Error
+	return s.settle(err, key, func() { res.Upserted++ }, res)
+}
+
+func (s *Service) settle(err error, key any, done func(), res *ApplyResult) error {
+	switch {
+	case err == nil:
+		done()
+	case refused(err):
+		s.Log.Warn("sync: строка не применена", zap.Any("key", key), zap.Error(err))
+		res.Skipped++
+	default:
+		return fmt.Errorf("write row %v: %w", key, err)
+	}
+	return nil
+}
+
+func timeOf(raw any) time.Time {
+	switch v := raw.(type) {
+	case time.Time:
+		return v
+	case string:
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999-07:00", "2006-01-02 15:04:05.999999999"} {
+			if at, err := time.Parse(layout, v); err == nil {
+				return at
 			}
 		}
 	}
-	if !incomingAt.After(existingAt) {
-		res.Skipped++
-		return
-	}
-	err = tx.Model(model).Where(cond, key).Select("*").Omit("created_at").UpdateColumns(in).Error
-	if err != nil {
-		s.Log.Warn("sync: обновление не применено", zap.Any("key", key), zap.Error(err))
-		res.Skipped++
-		return
-	}
-	res.Upserted++
+	return time.Time{}
 }
 
-func (s *Service) applySettings(db *gorm.DB, in models.Settings, res *ApplyResult) {
+func (s *Service) applySettings(db *gorm.DB, p SettingsPayload, res *ApplyResult) error {
+	in := p.settings()
 	var local models.Settings
-	if err := db.Model(&models.Settings{}).Select("activity").Where("id = ?", 1).Take(&local).Error; err == nil {
+	err := db.Where("id = ?", 1).Take(&local).Error
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+	case err != nil:
+		return fmt.Errorf("read settings: %w", err)
+	case !yielded(local) && !(s.Hub && p.ActivityOwner):
 		in.Activity = local.Activity
 	}
-	s.upsertByKey(db, &models.Settings{}, "id = ?", 1, in.UpdatedAt, &in, res)
+	return s.upsertByKey(db, &models.Settings{}, "id = ?", 1, in.UpdatedAt, &in, res)
+}
+
+func yielded(s models.Settings) bool {
+	return !s.UpdatedAt.After(time.Unix(0, 0))
 }
 
 func (s *Service) YieldSettings(ctx context.Context) error {
-	err := s.DB.WithContext(ctx).Model(&models.Settings{}).Where("id = ?", 1).UpdateColumn("updated_at", time.Unix(0, 0).UTC()).Error
+	err := s.DB.WithContext(ctx).Model(&models.Settings{}).Where("id = ? AND updated_at <= created_at", 1).
+		UpdateColumn("updated_at", time.Unix(0, 0).UTC()).Error
 	if err != nil {
 		return fmt.Errorf("yield settings to the server: %w", err)
 	}
 	return nil
 }
 
-func (s *Service) applyTombstone(db *gorm.DB, ts models.SyncTombstone, record bool, res *ApplyResult) {
+func (s *Service) applyTombstone(db *gorm.DB, ts models.SyncTombstone, record bool, res *ApplyResult) error {
 	var q *gorm.DB
 	switch ts.Table {
 	case "presets":
@@ -181,28 +261,29 @@ func (s *Service) applyTombstone(db *gorm.DB, ts models.SyncTombstone, record bo
 		weekday, err := strconv.Atoi(ts.RowID)
 		if err != nil {
 			res.Skipped++
-			return
+			return nil
 		}
 		q = db.Where("weekday = ? AND updated_at <= ?", weekday, ts.DeletedAt).Delete(&models.PresetAssignment{})
 	case "sessions":
 		q = db.Where("id = ? AND updated_at <= ?", ts.RowID, ts.DeletedAt).Delete(&models.Session{})
+	case "activity_segments":
+		q = db.Where("id = ? AND updated_at <= ?", ts.RowID, ts.DeletedAt).Delete(&models.ActivitySegment{})
 	default:
 		res.Skipped++
-		return
+		return nil
 	}
-	if q.Error != nil {
-		s.Log.Warn("sync: удаление не применено", zap.String("table", ts.Table), zap.Error(q.Error))
-		res.Skipped++
-		return
-	}
-	if q.RowsAffected > 0 {
-		res.Deleted++
-	}
-	if record {
-		if err := db.Create(&models.SyncTombstone{Table: ts.Table, RowID: ts.RowID, DeletedAt: ts.DeletedAt}).Error; err != nil {
-			s.Log.Warn("sync: томбстоун не записан", zap.Error(err))
+	err := s.settle(q.Error, ts.Table+" "+ts.RowID, func() {
+		if q.RowsAffected > 0 {
+			res.Deleted++
 		}
+	}, res)
+	if err != nil || !record {
+		return err
 	}
+	if err := db.Create(&models.SyncTombstone{Table: ts.Table, RowID: ts.RowID, DeletedAt: ts.DeletedAt}).Error; err != nil {
+		return fmt.Errorf("record tombstone %s %s: %w", ts.Table, ts.RowID, err)
+	}
+	return nil
 }
 
 func (s *Service) GetState(ctx context.Context, key string) time.Time {

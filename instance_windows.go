@@ -45,6 +45,11 @@ func windowShown() bool {
 	return visible != 0
 }
 
+func windowInSight() bool {
+	hwnd := ownWindow()
+	return hwnd != 0 && windowShown() && !isIconic(hwnd)
+}
+
 func hideWindow() {
 	if hwnd := ownWindow(); hwnd != 0 {
 		showWindowAsync(hwnd, swHide)

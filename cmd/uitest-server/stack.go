@@ -2,28 +2,22 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
 
-	"github.com/ncruces/go-sqlite3/gormlite"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/PaulRychkov/pomodoro/internal/activity"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/handler"
-	migrationssqlite "github.com/PaulRychkov/pomodoro/internal/migrate/migrations_sqlite"
+	"github.com/PaulRychkov/pomodoro/internal/localdb"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/plan"
-	"github.com/PaulRychkov/pomodoro/internal/sqlitemigrate"
 	"github.com/PaulRychkov/pomodoro/internal/store"
 	"github.com/PaulRychkov/pomodoro/internal/tasksclient"
 )
@@ -32,8 +26,7 @@ type stack struct {
 	engine  *engine.Engine
 	handler http.Handler
 	cancel  context.CancelFunc
-	db      *sql.DB
-	gdb     *gorm.DB
+	db      *gorm.DB
 	dir     string
 }
 
@@ -60,25 +53,13 @@ func newStack(cfg stackConfig) (*stack, error) {
 }
 
 func buildStack(dir string, cfg stackConfig) (*stack, error) {
-	dbPath := "file:" + strings.ReplaceAll(filepath.Join(dir, "pomodoro.db"), "\\", "/") +
-		"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
-	db, err := gorm.Open(gormlite.Open(dbPath), &gorm.Config{
-		Logger:  gormlogger.Default.LogMode(gormlogger.Silent),
-		NowFunc: func() time.Time { return time.Now().UTC() },
-	})
+	db, err := localdb.Open(filepath.Join(dir, "pomodoro.db"))
 	if err != nil {
-		return nil, fmt.Errorf("open db: %w", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		return nil, fmt.Errorf("unwrap db: %w", err)
-	}
-	fail := func(err error) (*stack, error) {
-		_ = sqlDB.Close()
 		return nil, err
 	}
-	if err := sqlitemigrate.Up(sqlDB, migrationssqlite.FS); err != nil {
-		return fail(fmt.Errorf("migrate: %w", err))
+	fail := func(err error) (*stack, error) {
+		localdb.Close(db)
+		return nil, err
 	}
 	st := store.NewWithDB(db)
 
@@ -137,12 +118,12 @@ func buildStack(dir string, cfg stackConfig) (*stack, error) {
 
 	h := handler.New(eng, st, planSvc, cfg.log).WithStatic(cfg.web).
 		WithActivity(&activity.Service{Store: activity.GormStore{DB: db}, Now: cfg.clock.Now})
-	return &stack{engine: eng, handler: h.Router(), cancel: cancel, db: sqlDB, gdb: db, dir: dir}, nil
+	return &stack{engine: eng, handler: h.Router(), cancel: cancel, db: db, dir: dir}, nil
 }
 
 func (s *stack) close() {
 	s.cancel()
-	_ = s.db.Close()
+	localdb.Close(s.db)
 	_ = os.RemoveAll(s.dir)
 }
 

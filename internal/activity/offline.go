@@ -109,10 +109,28 @@ func (g GormStore) ReplaceOffline(ctx context.Context, b OfflineBatch) (int, err
 		return 0, err
 	}
 	segs := b.segments()
+	kept := make([]uuid.UUID, 0, len(segs))
+	for i := range segs {
+		kept = append(kept, segs[i].ID)
+	}
 	err := g.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("source = ? AND started_at >= ? AND started_at < ?", b.Source, b.From.UTC(), b.To.UTC()).
-			Delete(&models.ActivitySegment{}).Error; err != nil {
-			return fmt.Errorf("drop offline segments: %w", err)
+		replaced := tx.Model(&models.ActivitySegment{}).
+			Where("source = ? AND started_at >= ? AND started_at < ?", b.Source, b.From.UTC(), b.To.UTC())
+		if len(kept) > 0 {
+			replaced = replaced.Where("id NOT IN ?", kept)
+		}
+		var gone []uuid.UUID
+		if err := replaced.Pluck("id", &gone).Error; err != nil {
+			return fmt.Errorf("find replaced offline segments: %w", err)
+		}
+		now := time.Now().UTC()
+		for _, id := range gone {
+			if err := tx.Delete(&models.ActivitySegment{}, "id = ?", id).Error; err != nil {
+				return fmt.Errorf("drop offline segment: %w", err)
+			}
+			if err := tx.Create(&models.SyncTombstone{Table: "activity_segments", RowID: id.String(), DeletedAt: now}).Error; err != nil {
+				return fmt.Errorf("record offline segment tombstone: %w", err)
+			}
 		}
 		for i := range segs {
 			if err := tx.Save(&segs[i]).Error; err != nil {

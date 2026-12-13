@@ -3,6 +3,7 @@ package plan
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,10 +24,12 @@ type Service struct {
 	Completed func() int
 	Now       func() time.Time
 	Focus     Focuser
+	Due       DueSource
 
 	building sync.Mutex
 	mu       sync.Mutex
 	cached   dayCache
+	version  int
 }
 
 type dayCache struct {
@@ -49,7 +52,25 @@ func (s *Service) today() string {
 func (s *Service) remember(date string, rows []models.PlanSlot, blocks []int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cached = dayCache{date: date, rows: append([]models.PlanSlot(nil), rows...), blocks: blocks}
+	next := dayCache{date: date, rows: contentOf(rows), blocks: blocks}
+	if !reflect.DeepEqual(next, s.cached) {
+		s.version++
+	}
+	s.cached = next
+}
+
+func contentOf(rows []models.PlanSlot) []models.PlanSlot {
+	out := append([]models.PlanSlot(nil), rows...)
+	for i := range out {
+		out[i].UpdatedAt = time.Time{}
+	}
+	return out
+}
+
+func (s *Service) Version() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.version
 }
 
 func (s *Service) cachedRows() ([]models.PlanSlot, bool) {
@@ -103,13 +124,27 @@ type ScheduleEntry struct {
 	PresetName string `json:"preset_name"`
 }
 
-func (s *Service) Day(ctx context.Context, refresh bool) ([]SlotView, error) {
-	s.building.Lock()
-	defer s.building.Unlock()
-	return s.day(ctx, refresh)
+type dueToday struct {
+	tasks []tasksclient.DueTask
+	known bool
 }
 
-func (s *Service) day(ctx context.Context, refresh bool) ([]SlotView, error) {
+func (s *Service) Day(ctx context.Context, refresh bool) ([]SlotView, error) {
+	tasks, known := s.dueTasks(ctx, s.now(), refresh)
+	s.building.Lock()
+	defer s.building.Unlock()
+	return s.day(ctx, refresh, dueToday{tasks: tasks, known: known})
+}
+
+func (s *Service) Rebuild(ctx context.Context) (complete bool, err error) {
+	tasks, known := s.dueTasks(ctx, s.now(), false)
+	s.building.Lock()
+	defer s.building.Unlock()
+	_, err = s.day(ctx, true, dueToday{tasks: tasks, known: known})
+	return known, err
+}
+
+func (s *Service) day(ctx context.Context, refresh bool, today dueToday) ([]SlotView, error) {
 	now := s.now()
 	date := now.Format("2006-01-02")
 	settings := s.Settings()
@@ -121,8 +156,7 @@ func (s *Service) day(ctx context.Context, refresh bool) ([]SlotView, error) {
 	if err != nil {
 		return nil, err
 	}
-	due, dueErr := s.Tasks.DueToday(ctx, now)
-	tasksOK := dueErr == nil
+	due, tasksOK := today.tasks, today.known
 	rt := s.runtime(ctx, now, rows)
 	dayStart, _ := dayBounds(settings)
 
@@ -140,6 +174,7 @@ func (s *Service) day(ctx context.Context, refresh bool) ([]SlotView, error) {
 	}
 	rebuilt := false
 	stale := needsLayout(rows, rt.frozen()) ||
+		tasksOK && builtWithoutTasks(rows, due) ||
 		tasksOK && preset == nil && windowsChanged(rows, rt.frozen(), dayPeriods(settings, due), rt.now, durationsOf(settings))
 	if (refresh || len(rows) == 0 || stale) && (tasksOK || len(rows) == 0) {
 		if err := build(project(rows, rt)); err != nil {
@@ -188,6 +223,20 @@ func (s *Service) day(ctx context.Context, refresh bool) ([]SlotView, error) {
 func needsLayout(rows []models.PlanSlot, frozen int) bool {
 	for _, sl := range rows {
 		if sl.Idx >= frozen && !sl.Overflow && (sl.StartMin == nil || sl.PeriodEndMin == nil) {
+			return true
+		}
+	}
+	return false
+}
+
+func builtWithoutTasks(rows []models.PlanSlot, due []tasksclient.DueTask) bool {
+	for _, sl := range rows {
+		if sl.TaskExternalID != nil {
+			return false
+		}
+	}
+	for _, t := range due {
+		if t.StartTimeMin == nil && !t.Blocked {
 			return true
 		}
 	}
@@ -261,6 +310,7 @@ func sameDay(a, b time.Time) bool {
 }
 
 func (s *Service) SetSlot(ctx context.Context, idx int, upd SlotUpdate) ([]SlotView, error) {
+	tasks, known := s.dueTasks(ctx, s.now(), false)
 	s.building.Lock()
 	defer s.building.Unlock()
 	if idx < 0 {
@@ -308,7 +358,7 @@ func (s *Service) SetSlot(ctx context.Context, idx int, upd SlotUpdate) ([]SlotV
 	if err := s.Store.Plans().Upsert(ctx, &sl); err != nil {
 		return nil, err
 	}
-	return s.day(ctx, true)
+	return s.day(ctx, true, dueToday{tasks: tasks, known: known})
 }
 
 func (s *Service) SlotDurations(idx, focusLimit int) (focusSeconds, breakSeconds *int) {
@@ -358,7 +408,7 @@ func (s *Service) HandleFocusCompleted(ctx context.Context) (string, bool, error
 			return "", false, err
 		}
 		slots[lastIdx] = last
-		defer func() { _, _ = s.Day(ctx, true) }()
+		defer func() { _, _ = s.Rebuild(ctx) }()
 	}
 	if last.TaskExternalID == nil {
 		return "", false, nil

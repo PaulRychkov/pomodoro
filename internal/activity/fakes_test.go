@@ -59,6 +59,7 @@ type call struct {
 	name    string
 	at      time.Time
 	binding engine.Binding
+	since   time.Time
 }
 
 type fakeControl struct {
@@ -73,13 +74,13 @@ type fakeControl struct {
 
 func (f *fakeControl) Snapshot() engine.State { return f.state }
 
-func (f *fakeControl) StartActivity(_ context.Context, b engine.Binding) (*uuid.UUID, error) {
+func (f *fakeControl) StartActivity(_ context.Context, b engine.Binding, since time.Time) (*uuid.UUID, error) {
 	if f.state.SessionID != nil && f.state.Phase != engine.PhaseFocus {
 		brk := f.state
 		brk.Paused = true
 		f.parkedBreak = &brk
 	}
-	f.calls = append(f.calls, call{name: "start", binding: b})
+	f.calls = append(f.calls, call{name: "start", binding: b, since: since})
 	if f.parked != nil {
 		resumed := *f.parked
 		resumed.Paused = false
@@ -107,7 +108,7 @@ func (f *fakeControl) UndoBreak(context.Context) error {
 func (f *fakeControl) TakeBreak(_ context.Context, at time.Time) error {
 	focus := f.state.SessionID != nil && f.state.Phase == engine.PhaseFocus
 	due := f.state.NextPhase == engine.PhaseShortBreak || f.state.NextPhase == engine.PhaseLongBreak
-	if !focus && f.parkedBreak == nil && !due {
+	if !focus && !due {
 		return engine.ErrNothingToBreak
 	}
 	if focus {

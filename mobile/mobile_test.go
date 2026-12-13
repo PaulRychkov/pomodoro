@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/PaulRychkov/pomodoro/internal/localdb"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/syncer"
 )
@@ -45,11 +46,11 @@ func getState(t *testing.T) state {
 
 func laptopServer(t *testing.T) (*httptest.Server, *syncer.Service) {
 	t.Helper()
-	db, sqlDB, err := openDB(t.TempDir())
+	db, err := openDB(t.TempDir(), zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	t.Cleanup(func() { localdb.Close(db) })
 	svc := &syncer.Service{DB: db, Log: zap.NewNop()}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {

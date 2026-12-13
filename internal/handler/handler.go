@@ -407,7 +407,7 @@ func (h *Handler) rebuildPlan(ctx context.Context) {
 	if h.plan == nil {
 		return
 	}
-	if _, err := h.plan.Day(ctx, true); err != nil {
+	if _, err := h.plan.Rebuild(ctx); err != nil {
 		h.log.Warn("пересборка плана после смены настроек", zap.Error(err))
 	}
 	h.engine.PlanChanged()

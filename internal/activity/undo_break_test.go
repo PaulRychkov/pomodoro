@@ -21,7 +21,7 @@ func indexOf(names []string, name string, from int) int {
 func TestWorkThroughTheBreakStartUndoesTheBreak(t *testing.T) {
 	h := newHarness(nil)
 	h.window("code", "main.go - pomodoro - Visual Studio Code")
-	h.run(14*time.Second, true)
+	h.run(62*time.Second, true)
 	if h.control.count("start") != 1 {
 		t.Fatalf("focus must start on the work: %v", h.control.names())
 	}
@@ -43,7 +43,7 @@ func TestWorkAfterARealBreakKeepsTheBreak(t *testing.T) {
 	h := newHarness(nil)
 	h.cfg.AutoBreak = false
 	h.window("code", "main.go - pomodoro - Visual Studio Code")
-	h.run(14*time.Second, true)
+	h.run(62*time.Second, true)
 	h.run(40*time.Second, false)
 	id := uuid.New()
 	at := h.now

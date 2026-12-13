@@ -2,7 +2,6 @@ package mobile
 
 import (
 	"context"
-	"database/sql"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -10,23 +9,18 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 	_ "time/tzdata"
 
-	_ "github.com/ncruces/go-sqlite3/embed"
-	"github.com/ncruces/go-sqlite3/gormlite"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/handler"
-	migrationssqlite "github.com/PaulRychkov/pomodoro/internal/migrate/migrations_sqlite"
+	"github.com/PaulRychkov/pomodoro/internal/localdb"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/plan"
-	"github.com/PaulRychkov/pomodoro/internal/sqlitemigrate"
 	"github.com/PaulRychkov/pomodoro/internal/store"
 	"github.com/PaulRychkov/pomodoro/internal/syncer"
 	"github.com/PaulRychkov/pomodoro/internal/tasksclient"
@@ -44,7 +38,7 @@ const (
 )
 
 type core struct {
-	db     *sql.DB
+	db     *gorm.DB
 	srv    *http.Server
 	cancel context.CancelFunc
 	client *syncer.Client
@@ -136,37 +130,25 @@ func syncClient(dataDir, syncURL, syncToken string) (*syncer.Client, func(), err
 	if err != nil {
 		return nil, nil, fmt.Errorf("logger: %w", err)
 	}
-	db, sqlDB, err := openDB(dataDir)
+	db, err := openDB(dataDir, log)
 	if err != nil {
 		return nil, nil, err
 	}
-	client := syncer.NewClient(&syncer.Service{DB: db, Log: log}, syncURL, syncToken, syncEvery, log)
-	return client, func() { _ = sqlDB.Close() }, nil
+	client := syncer.NewClient(&syncer.Service{DB: db, Log: log}, syncer.NewHTTPHub(syncURL, syncToken), syncEvery, log)
+	return client, func() { localdb.Close(db) }, nil
 }
 
 func BaseURL() string {
 	return fmt.Sprintf("http://%s/", Addr)
 }
 
-func openDB(dataDir string) (*gorm.DB, *sql.DB, error) {
-	dsn := "file:" + strings.ReplaceAll(filepath.Join(dataDir, "pomodoro.db"), "\\", "/") +
-		"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
-	db, err := gorm.Open(gormlite.Open(dsn), &gorm.Config{
-		Logger:  gormlogger.Default.LogMode(gormlogger.Silent),
-		NowFunc: func() time.Time { return time.Now().UTC() },
-	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("open db: %w", err)
+func openDB(dataDir string, log *zap.Logger) (*gorm.DB, error) {
+	path := filepath.Join(dataDir, "pomodoro.db")
+	db, aside, err := localdb.OpenOrReplace(path)
+	if aside != "" {
+		log.Error("база повреждена, начата новая", zap.String("path", path), zap.String("aside", aside))
 	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		return nil, nil, fmt.Errorf("unwrap db: %w", err)
-	}
-	if err := sqlitemigrate.Up(sqlDB, migrationssqlite.FS); err != nil {
-		_ = sqlDB.Close()
-		return nil, nil, fmt.Errorf("migrate: %w", err)
-	}
-	return db, sqlDB, nil
+	return db, err
 }
 
 func open(dataDir, tasksURL, syncURL, syncToken string) (*core, error) {
@@ -181,14 +163,14 @@ func open(dataDir, tasksURL, syncURL, syncToken string) (*core, error) {
 	if err != nil {
 		return nil, fmt.Errorf("webdist: %w", err)
 	}
-	db, sqlDB, err := openDB(dataDir)
+	db, err := openDB(dataDir, log)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	st := store.NewWithDB(db)
 	eng := engine.New(st, engine.SystemClock())
-	c := &core{db: sqlDB, cancel: cancel, eng: eng}
+	c := &core{db: db, cancel: cancel, eng: eng}
 	eng.SetDevice(models.DevicePhone)
 	if err := eng.InitAfterRestart(ctx); err != nil {
 		c.close()
@@ -196,35 +178,30 @@ func open(dataDir, tasksURL, syncURL, syncToken string) (*core, error) {
 	}
 	go eng.Run(ctx)
 
+	tasks := tasksclient.New(tasksURL, "tasks")
+	due := &plan.DueWatch{Fetch: tasks.DueToday}
 	planSvc := &plan.Service{
 		Store:     st,
-		Tasks:     tasksclient.New(tasksURL, "tasks"),
+		Tasks:     tasks,
 		Settings:  eng.Settings,
 		Completed: func() int { return eng.Snapshot().CompletedToday },
 		Focus:     eng,
+		Due:       due.Due,
 	}
+	planning := plan.NewRefresher(planSvc, log, eng.PlanChanged)
+	due.Changed = func() { planning.Soon(false) }
 	eng.SetDurationProvider(planSvc.SlotDurations)
 	eng.SetBlocksProvider(planSvc.Blocks)
-	refreshPlan := func(rebuild bool) {
-		if _, err := planSvc.Day(context.Background(), rebuild); err != nil {
-			log.Warn("обновление плана дня", zap.Error(err))
-		}
-	}
 
 	syncSvc := &syncer.Service{DB: db, Log: log}
 	if syncURL != "" {
-		c.client = syncer.NewClient(syncSvc, syncURL, syncToken, syncEvery, log)
+		c.client = syncer.NewClient(syncSvc, syncer.NewHTTPHub(syncURL, syncToken), syncEvery, log)
 		c.client.AfterPull = func(ctx context.Context) {
-			changed, err := eng.ReloadSettings(ctx)
-			if err != nil {
+			if _, err := eng.ReloadSettings(ctx); err != nil {
 				log.Warn("перечитывание настроек после синхронизации", zap.Error(err))
 			}
 			if err := eng.RefreshDay(ctx); err != nil {
 				log.Warn("пересчёт дня после синхронизации", zap.Error(err))
-			}
-			if changed {
-				refreshPlan(true)
-				eng.PlanChanged()
 			}
 		}
 	}
@@ -239,23 +216,25 @@ func open(dataDir, tasksURL, syncURL, syncToken string) (*core, error) {
 						log.Warn("автозакрытие вхождения", zap.Error(err))
 					}
 				}
-				refreshPlan(false)
+				planning.Soon(false)
 			}()
 		case "started":
 			go func() {
 				if err := planSvc.LinkActive(context.Background()); err != nil {
 					log.Warn("привязка помидора к слоту плана", zap.Error(err))
 				}
-				refreshPlan(false)
+				planning.Soon(false)
 			}()
 		case "day_rolled", "stopped", "recounted":
-			go refreshPlan(false)
+			planning.Soon(false)
+		case "settings":
+			planning.Soon(true)
 		}
-		if c.client != nil && reason != "recounted" {
+		if c.client != nil && reason != "recounted" && reason != "plan" {
 			c.client.Soon()
 		}
 	})
-	go refreshPlan(false)
+	go planning.Run(ctx)
 	if c.client != nil {
 		go c.client.Run(ctx)
 	}
@@ -292,5 +271,5 @@ func (c *core) close() {
 		defer done()
 		_ = c.srv.Shutdown(ctx)
 	}
-	_ = c.db.Close()
+	localdb.Close(c.db)
 }

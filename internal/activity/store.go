@@ -29,6 +29,18 @@ func (g GormStore) SaveSegment(ctx context.Context, s *models.ActivitySegment) e
 	return nil
 }
 
+func (g GormStore) LastWritten(ctx context.Context) (time.Time, error) {
+	var last []models.ActivitySegment
+	err := g.DB.WithContext(ctx).Where("source = ?", SourceLaptop).Order("ended_at DESC").Limit(1).Find(&last).Error
+	if err != nil {
+		return time.Time{}, fmt.Errorf("last activity segment: %w", err)
+	}
+	if len(last) == 0 {
+		return time.Time{}, nil
+	}
+	return last[0].EndedAt, nil
+}
+
 func (g GormStore) ListSegments(ctx context.Context, from, to time.Time) ([]models.ActivitySegment, error) {
 	var out []models.ActivitySegment
 	err := g.DB.WithContext(ctx).

@@ -34,6 +34,8 @@ var (
 	procGetWindowThreadProcessID   = user32.NewProc("GetWindowThreadProcessId")
 	procInternalGetWindowText      = user32.NewProc("InternalGetWindowText")
 	procGetClassNameW              = user32.NewProc("GetClassNameW")
+	procFindWindowExW              = user32.NewProc("FindWindowExW")
+	coreWindowClass, _             = syscall.UTF16PtrFromString("Windows.UI.Core.CoreWindow")
 	procGetLastInputInfo           = user32.NewProc("GetLastInputInfo")
 	procOpenInputDesktop           = user32.NewProc("OpenInputDesktop")
 	procCloseDesktop               = user32.NewProc("CloseDesktop")
@@ -204,13 +206,18 @@ func (s *winSampler) Foreground() (Window, error) {
 	if hwnd == 0 {
 		return Window{}, nil
 	}
-	var pid uint32
-	_, _, _ = procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	pid := windowPID(hwnd)
 	title := make([]uint16, 512)
 	n, _, _ := procInternalGetWindowText.Call(hwnd, uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
 	class := make([]uint16, 128)
 	c, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
 	info := s.process(pid)
+	if info.app == frameHost {
+		if core, _, _ := procFindWindowExW.Call(hwnd, 0, uintptr(unsafe.Pointer(coreWindowClass)), 0); core != 0 {
+			pid = windowPID(core)
+			info = s.process(pid)
+		}
+	}
 	w := Window{
 		Handle: hwnd,
 		PID:    pid,
@@ -223,6 +230,12 @@ func (s *winSampler) Foreground() (Window, error) {
 		w.AIAgent = s.aiAgentUnder(pid)
 	}
 	return w, nil
+}
+
+func windowPID(hwnd uintptr) uint32 {
+	var pid uint32
+	_, _, _ = procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	return pid
 }
 
 func (s *winSampler) aiAgentUnder(pid uint32) string {

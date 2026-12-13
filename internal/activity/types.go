@@ -28,6 +28,7 @@ const (
 	CategoryMail        = "mail"
 	CategoryCall        = "call"
 	CategoryScience     = "popular_science"
+	CategorySystem      = "system"
 	CategoryOther       = "other"
 
 	DetectorAgent  = "agent"
@@ -212,13 +213,28 @@ func findByName(nodes []Node, name string) (Node, bool) {
 
 func (v *Verdict) resolve(nodes []Node) {
 	v.bind(nodes)
-	if v.Kind == models.ActivityUseful && v.binding == nil && len(nodes) > 0 {
+	switch {
+	case v.Kind != models.ActivityUseful || v.binding != nil:
+	case v.Category == CategoryOther && v.Activity == "":
+		v.Kind = models.ActivityUnknown
+	case len(nodes) > 0:
 		v.Kind = models.ActivityUnplanned
+	}
+}
+
+func systemVerdict(detail string) Verdict {
+	return Verdict{
+		Kind: models.ActivityUnknown, Category: CategorySystem, Summary: summaryFor(CategorySystem),
+		Detail: detail, Detector: DetectorRules,
 	}
 }
 
 func (v *Verdict) bind(nodes []Node) {
 	v.binding = nil
+	if v.Category == CategoryOther {
+		v.NodeID, v.Activity = "", v.NewActivity
+		return
+	}
 	if v.Detector == DetectorAgent {
 		v.alignWithCategory(nodes)
 	}

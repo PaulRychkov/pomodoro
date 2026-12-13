@@ -5,34 +5,25 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ncruces/go-sqlite3/gormlite"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 
-	migrationssqlite "github.com/PaulRychkov/pomodoro/internal/migrate/migrations_sqlite"
+	"github.com/PaulRychkov/pomodoro/internal/localdb"
 	"github.com/PaulRychkov/pomodoro/internal/models"
-	"github.com/PaulRychkov/pomodoro/internal/sqlitemigrate"
 )
 
 func openService(t *testing.T, name string) *Service {
 	t.Helper()
-	db, err := gorm.Open(gormlite.Open("file:"+filepath.ToSlash(filepath.Join(t.TempDir(), name))), &gorm.Config{
-		NowFunc: func() time.Time { return time.Now().UTC() },
-	})
+	db, err := localdb.Open(filepath.Join(t.TempDir(), name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sqlDB, _ := db.DB()
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := sqlitemigrate.Up(sqlDB, migrationssqlite.FS); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { localdb.Close(db) })
 	return &Service{DB: db, Log: zap.NewNop()}
 }
 
@@ -82,7 +73,7 @@ func TestFreshPhoneTakesTheServerSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	client := NewClient(phone, serve(t, server), "", time.Minute, zap.NewNop())
+	client := NewClient(phone, NewHTTPHub(serve(t, server), ""), time.Minute, zap.NewNop())
 	if err := client.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +113,7 @@ func TestLaptopAndPhoneMayRunAtOnce(t *testing.T) {
 	if err := phone.DB.Create(&own).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := NewClient(phone, serve(t, server), "", time.Minute, zap.NewNop()).Once(ctx); err != nil {
+	if err := NewClient(phone, NewHTTPHub(serve(t, server), ""), time.Minute, zap.NewNop()).Once(ctx); err != nil {
 		t.Fatal(err)
 	}
 	for name, svc := range map[string]*Service{"server": server, "phone": phone} {

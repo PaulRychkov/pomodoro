@@ -16,7 +16,7 @@ func (a *App) beforeClose(context.Context) bool {
 	if a.lifecycle.get().SelfRestore {
 		go a.CloseWindow()
 	} else {
-		go a.askClose()
+		go a.AskClose()
 	}
 	return true
 }
@@ -30,7 +30,9 @@ func (a *App) CloseWindow() {
 	a.keepMainPlacementLocked()
 	a.mainPlacement.minimised = false
 	a.closed = true
-	a.hideMainLocked()
+	if !a.fillScreenLocked() {
+		a.hideMainLocked()
+	}
 }
 
 func (a *App) hideMainLocked() {
@@ -62,6 +64,7 @@ func (a *App) OpenWindow() {
 
 func (a *App) Exit() {
 	a.captureMain()
+	a.stopSession("остановка помидора при выходе")
 	if err := markStopped(true); err != nil {
 		a.log.Warn("отметка об остановке", zap.Error(err))
 	}

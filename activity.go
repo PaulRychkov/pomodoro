@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"github.com/PaulRychkov/pomodoro/internal/activity"
 	"github.com/PaulRychkov/pomodoro/internal/browserhistory"
@@ -17,34 +18,26 @@ import (
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/plan"
-	"github.com/PaulRychkov/pomodoro/internal/store"
 )
 
-func (a *App) startActivity(ctx context.Context, st store.Store) {
-	a.stopStandby()
-	var visits activity.VisitSource
-	if db := store.DBOf(st); db != nil {
-		a.spool.Attach(activity.GormStore{DB: db})
-		go a.spool.Run(ctx)
-		visitStore := browserhistory.GormStore{DB: db}
-		visits = visitStore
-		a.startBrowserHistory(ctx, visitStore)
-	}
+func (a *App) startActivity(ctx context.Context, db *gorm.DB) {
+	segments := activity.GormStore{DB: db}
+	visits := browserhistory.GormStore{DB: db}
+	a.startBrowserHistory(ctx, visits)
 	eng := a.engine
 	a.tracker = activity.NewTracker(activity.DefaultOptions(), activity.Deps{
 		Sampler: a.sampler,
 		Agent:   a.agent,
 		Control: activityControl{app: a},
 		Catalog: a.catalog,
-		Store:   a.spool,
+		Store:   segments,
 		Settings: func() models.ActivityConfig {
-			cfg := eng.Settings().Activity
-			a.memory.KeepConfig(cfg)
-			return a.lifecycle.get().tracking(cfg)
+			return a.lifecycle.get().tracking(eng.Settings().Activity)
 		},
-		Log: a.log.Named("activity"),
+		Active: func(now time.Time) bool { return eng.Settings().ActiveAt(now) },
+		Log:    a.log.Named("activity"),
 	})
-	a.activity = &activity.Service{Store: a.spool, Visits: visits, Tracker: a.tracker}
+	a.activity = &activity.Service{Store: segments, Visits: visits, Tracker: a.tracker}
 	a.tracking = runTracker(ctx, a.tracker)
 }
 
@@ -74,31 +67,6 @@ func (r *trackerRun) stop(timeout time.Duration) {
 	}
 }
 
-func (a *App) stopStandby() {
-	a.initMu.Lock()
-	run := a.standby
-	a.initMu.Unlock()
-	run.stop(trackerStopWait)
-}
-
-func (a *App) startStandby() {
-	a.initMu.Lock()
-	defer a.initMu.Unlock()
-	if a.standby != nil {
-		return
-	}
-	a.log.Info("базы нет, активность пишется на диск")
-	a.standby = runTracker(context.Background(), activity.NewTracker(activity.DefaultOptions(), activity.Deps{
-		Sampler:  a.sampler,
-		Agent:    a.agent,
-		Control:  activity.StandbyControl{},
-		Catalog:  activity.StandbyCatalog{Memory: a.memory, RemoteWork: a.cfg.RemoteWork},
-		Store:    a.spool,
-		Settings: a.memory.StandbyConfig,
-		Log:      a.log.Named("activity"),
-	}))
-}
-
 func (a *App) startBrowserHistory(ctx context.Context, visits browserhistory.GormStore) {
 	eng := a.engine
 	collector := chromium.NewCollector(chromium.Options{
@@ -116,61 +84,6 @@ func collectingDeviceID() string {
 		return "unknown"
 	}
 	return strings.TrimSpace(name)
-}
-
-func (a *App) showRest(since time.Time) {
-	if a.lifecycle.get().CollectOnly {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.restSince = since
-	if a.mode == modeRest {
-		runtime.EventsEmit(a.ctx, "activity:rest", since)
-		return
-	}
-	a.restPrev = a.mode
-	if a.mode == modeMain {
-		a.keepMainPlacementLocked()
-		a.restPlacement = a.mainPlacement
-	}
-	a.panelOpen = false
-	a.hovered = false
-	a.window(func() {
-		setNoActivate(true)
-		showWithoutActivation()
-		clearWindowRegion()
-		if !placeRestPill(restWidth, restHeight, a.overlaySize(), a.prefs.Overlay) {
-			runtime.WindowSetSize(a.ctx, restWidth, restHeight)
-		}
-	})
-	a.log.Info("окно: отдых", zap.String("from", a.mode), zap.Time("since", since))
-	a.mode = modeRest
-	a.watchTopmostLocked()
-	runtime.EventsEmit(a.ctx, "activity:rest", since)
-	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeRest)
-}
-
-func (a *App) hideRest() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.mode != modeRest {
-		return
-	}
-	st := a.engine.Snapshot()
-	if a.restPrev == modeOverlay || (st.SessionID != nil && st.Phase == engine.PhaseFocus) {
-		a.layoutOverlayLocked()
-		return
-	}
-	if a.closed {
-		a.hideMainLocked()
-		return
-	}
-	p := a.mainPlacement
-	if a.restPrev == modeMain {
-		p = a.restPlacement
-	}
-	a.showMainLocked(p, !p.valid, true)
 }
 
 func (a *App) GetRestSince() string {
@@ -215,8 +128,19 @@ func (c activityControl) Snapshot() engine.State {
 	return c.app.engine.Snapshot()
 }
 
-func (c activityControl) StartActivity(ctx context.Context, b engine.Binding) (*uuid.UUID, error) {
+func (c activityControl) byItself(do func() (engine.State, error)) error {
+	c.app.tracked.Store(true)
+	defer c.app.tracked.Store(false)
+	_, err := do()
+	return err
+}
+
+func (c activityControl) StartActivity(ctx context.Context, b engine.Binding, since time.Time) (*uuid.UUID, error) {
 	a := c.app
+	a.tracked.Store(true)
+	defer a.tracked.Store(false)
+	a.engine.CreditWork(since)
+	defer a.engine.CreditWork(time.Time{})
 	if ok, err := a.plan.ResumeInterrupted(ctx); ok {
 		if err == nil {
 			return a.engine.Snapshot().SessionID, nil
@@ -246,8 +170,7 @@ func (c activityControl) PauseAt(ctx context.Context, id uuid.UUID, at time.Time
 }
 
 func (c activityControl) Resume(ctx context.Context, id uuid.UUID) error {
-	_, err := c.app.engine.ResumeSession(ctx, id)
-	return err
+	return c.byItself(func() (engine.State, error) { return c.app.engine.ResumeSession(ctx, id) })
 }
 
 func (c activityControl) Retitle(ctx context.Context, id uuid.UUID, b engine.Binding) error {
@@ -256,18 +179,15 @@ func (c activityControl) Retitle(ctx context.Context, id uuid.UUID, b engine.Bin
 }
 
 func (c activityControl) TakeBreak(ctx context.Context, at time.Time) error {
-	_, err := c.app.engine.TakeBreak(ctx, at)
-	return err
+	return c.byItself(func() (engine.State, error) { return c.app.engine.TakeBreak(ctx, at) })
 }
 
 func (c activityControl) UndoBreak(ctx context.Context) error {
-	_, err := c.app.engine.UndoBreak(ctx)
-	return err
+	return c.byItself(func() (engine.State, error) { return c.app.engine.UndoBreak(ctx) })
 }
 
 func (c activityControl) StartBreak(ctx context.Context) error {
-	_, err := c.app.engine.StartBreak(ctx)
-	return err
+	return c.byItself(func() (engine.State, error) { return c.app.engine.StartBreak(ctx) })
 }
 
 func (c activityControl) ShowRest(since time.Time) {

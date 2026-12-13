@@ -2,56 +2,37 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
-	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
-	_ "github.com/ncruces/go-sqlite3/embed"
-	"github.com/ncruces/go-sqlite3/gormlite"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/PaulRychkov/pomodoro/internal/activity"
 	"github.com/PaulRychkov/pomodoro/internal/config"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
-	"github.com/PaulRychkov/pomodoro/internal/handler"
-	"github.com/PaulRychkov/pomodoro/internal/migrate"
-	migrationssqlite "github.com/PaulRychkov/pomodoro/internal/migrate/migrations_sqlite"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/plan"
-	"github.com/PaulRychkov/pomodoro/internal/relay"
-	"github.com/PaulRychkov/pomodoro/internal/sqlitemigrate"
 	"github.com/PaulRychkov/pomodoro/internal/store"
-	"github.com/PaulRychkov/pomodoro/internal/syncer"
 	"github.com/PaulRychkov/pomodoro/internal/tasksclient"
 )
 
-var errBackendStarting = errors.New("ядро ещё подключается к базе помидоров")
-
 const (
-	backendRetryFirst = 2 * time.Second
-	backendRetryMax   = 15 * time.Second
 	overlayHiddenTop  = 0.2
 	modeMain          = "main"
 	modeOverlay       = "overlay"
 	modeRest          = "rest"
-	restWidth         = 140
+	restWidth         = 164
 	restHeight        = 24
 	overlayHoverPoll  = 200 * time.Millisecond
 	topmostPoll       = 500 * time.Millisecond
 	overlayHoverDwell = 2
 	overlayHoverEvent = "overlay:hover"
-	apiListenRetry    = 5 * time.Second
 	firstShowWait     = 20 * time.Second
-	trackerStopWait   = 5 * time.Second
 )
 
 type App struct {
@@ -68,7 +49,9 @@ type App struct {
 	initMu        sync.Mutex
 	initErr       error
 	stopInit      context.CancelFunc
-	shutdown      func()
+	core          *core
+	planning      *plan.Refresher
+	tracked       atomic.Bool
 	mu            sync.Mutex
 	mode          string
 	mainPlacement windowPlacement
@@ -85,16 +68,17 @@ type App struct {
 
 	sampler       activity.Sampler
 	agent         *activity.Agent
-	spool         *activity.Spool
 	memory        *activity.Memory
 	catalog       activity.Catalog
-	standby       *trackerRun
 	tracking      *trackerRun
 	tracker       *activity.Tracker
 	activity      *activity.Service
 	restPrev      string
 	restPlacement windowPlacement
 	restSince     time.Time
+	restWanted    bool
+	shownAt       time.Time
+	settled       atomic.Bool
 	panelOpen     bool
 	cardW         int
 	cardH         int
@@ -143,7 +127,6 @@ func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs, life *lifecyc
 		quiet:         launch.quiet(),
 		closed:        launch.closed,
 		lifecycle:     life,
-		spool:         activity.NewSpool(appDataFile("activity-spool.json"), log.Named("activity")),
 		memory:        memory,
 		agent: activity.NewAgent(activity.AgentConfig{
 			URL:         cfg.Agent.URL,
@@ -164,240 +147,11 @@ func (a *App) startup(ctx context.Context) {
 	if !a.restarted && placeMainAtStart(a.mainPlacement) {
 		a.log.Info("окно: главное на сохранённом месте")
 	}
+	go a.runTray()
 	go a.watchMainPlacement()
 	go a.runWindowOps()
 	go a.watchHealth(initCtx)
 	go a.connectBackend(initCtx)
-}
-
-func (a *App) connectBackend(ctx context.Context) {
-	delay := backendRetryFirst
-	for attempt := 1; ; attempt++ {
-		err := a.initBackend()
-		if err == nil {
-			a.attachNotifier()
-			close(a.ready)
-			a.log.Info("backend ready", zap.Int("attempt", attempt), zap.Bool("restarted", a.restarted))
-			a.restoreOverlayAfterRestart()
-			return
-		}
-		a.initMu.Lock()
-		a.initErr = err
-		a.initMu.Unlock()
-		a.log.Warn("backend init failed, retrying", zap.Int("attempt", attempt), zap.Duration("in", delay), zap.Error(err))
-		a.startStandby()
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(delay):
-		}
-		delay = min(delay*2, backendRetryMax)
-	}
-}
-
-func (a *App) backend() error {
-	select {
-	case <-a.ready:
-		return nil
-	default:
-	}
-	a.initMu.Lock()
-	defer a.initMu.Unlock()
-	if a.initErr != nil {
-		return fmt.Errorf("%w: %v", errBackendStarting, a.initErr)
-	}
-	return errBackendStarting
-}
-
-func (a *App) attachNotifier() {
-	a.engine.SetNotifier(func(st engine.State, reason string) {
-		a.log.Info("состояние помидора", zap.String("reason", reason), zap.String("phase", string(st.Phase)),
-			zap.Bool("paused", st.Paused), zap.Int("completed", st.CompletedToday))
-		runtime.EventsEmit(a.ctx, "pomodoro:state", StatePush{State: st, Reason: reason})
-		switch reason {
-		case "completed":
-			focusDone := st.NextPhase != engine.PhaseFocus
-			go func() {
-				if focusDone {
-					taskID, closed, err := a.plan.HandleFocusCompleted(context.Background())
-					if err != nil {
-						a.log.Warn("автозакрытие вхождения", zap.Error(err))
-					} else if closed {
-						a.log.Info("все помидоры задачи выполнены, вхождение закрыто", zap.String("task", taskID))
-					}
-				}
-				a.refreshPlan(false)
-			}()
-		case "started":
-			a.turnOnPomodoros("запущен помидор")
-			if st.Phase == engine.PhaseFocus {
-				go func() {
-					if err := a.EnterOverlay(); err != nil {
-						a.log.Warn("автоматический оверлей", zap.Error(err))
-					}
-				}()
-			}
-			go func() {
-				if err := a.plan.LinkActive(context.Background()); err != nil {
-					a.log.Warn("привязка помидора к слоту плана", zap.Error(err))
-				}
-				a.refreshPlan(false)
-			}()
-		case "day_rolled", "stopped", "recounted":
-			go a.refreshPlan(false)
-		case "settings":
-			go func() {
-				a.refreshPlan(true)
-				a.engine.PlanChanged()
-				a.applyOverlaySettings()
-			}()
-		}
-	})
-}
-
-func (a *App) refreshPlan(rebuild bool) {
-	if _, err := a.plan.Day(context.Background(), rebuild); err != nil {
-		a.log.Warn("обновление плана дня", zap.Error(err))
-	}
-}
-
-func openStore(dbCfg config.Database) (store.Store, error) {
-	if dbCfg.IsSQLite() {
-		db, err := gorm.Open(gormlite.Open(dbCfg.SQLiteDSN()), &gorm.Config{
-			Logger:  gormlogger.Default.LogMode(gormlogger.Silent),
-			NowFunc: func() time.Time { return time.Now().UTC() },
-		})
-		if err != nil {
-			return nil, fmt.Errorf("open sqlite: %w", err)
-		}
-		sqlDB, err := db.DB()
-		if err != nil {
-			return nil, fmt.Errorf("unwrap sqlite: %w", err)
-		}
-		if err := sqlitemigrate.Up(sqlDB, migrationssqlite.FS); err != nil {
-			_ = sqlDB.Close()
-			return nil, fmt.Errorf("sqlite migrations: %w", err)
-		}
-		return store.NewWithDB(db), nil
-	}
-	if err := migrate.Up(dbCfg.URL()); err != nil {
-		return nil, err
-	}
-	return store.Open(dbCfg.DSN())
-}
-
-func closeStore(st store.Store) {
-	if db := store.DBOf(st); db != nil {
-		if sqlDB, err := db.DB(); err == nil {
-			_ = sqlDB.Close()
-		}
-	}
-}
-
-func (a *App) initBackend() error {
-	st, err := openStore(a.cfg.Database)
-	if err != nil {
-		return err
-	}
-	backendCtx, cancel := context.WithCancel(context.Background())
-
-	eng := engine.New(st, engine.SystemClock())
-	initEngine := eng.Init
-	if a.restarted {
-		initEngine = eng.InitAfterRestart
-	}
-	if err := initEngine(backendCtx); err != nil {
-		cancel()
-		closeStore(st)
-		return err
-	}
-	go eng.Run(backendCtx)
-
-	if len(a.cfg.Kafka.Brokers) > 0 && a.cfg.Kafka.Brokers[0] != "" {
-		rel := relay.New(st, a.cfg.Kafka.Topic, func() (relay.Publisher, error) {
-			return relay.NewSaramaPublisher(a.cfg.Kafka.Brokers)
-		}, a.log)
-		go rel.Run(backendCtx)
-	}
-
-	a.engine = eng
-	a.store = st
-	a.tasks = tasksclient.New(a.cfg.TasksBaseURL, a.cfg.TasksSource)
-	a.plan = &plan.Service{
-		Store:     st,
-		Tasks:     a.tasks,
-		Settings:  eng.Settings,
-		Completed: func() int { return eng.Snapshot().CompletedToday },
-		Focus:     eng,
-	}
-	eng.SetDurationProvider(a.plan.SlotDurations)
-	eng.SetBlocksProvider(a.plan.Blocks)
-	go a.refreshPlan(false)
-
-	a.startActivity(backendCtx, st)
-	h := handler.New(eng, st, a.plan, a.log).WithActivity(a.activity)
-	if db := store.DBOf(st); db != nil {
-		syncSvc := &syncer.Service{DB: db, Log: a.log}
-		h.WithSync(syncSvc, a.cfg.SyncToken)
-		if a.cfg.SyncURL != "" {
-			cl := syncer.NewClient(syncSvc, a.cfg.SyncURL, a.cfg.SyncToken, a.cfg.SyncInterval, a.log)
-			cl.AfterPull = func(c context.Context) {
-				changed, err := eng.ReloadSettings(c)
-				if err != nil {
-					a.log.Warn("перечитывание настроек после синхронизации", zap.Error(err))
-					return
-				}
-				if changed {
-					if _, err := a.plan.Day(c, true); err != nil {
-						a.log.Warn("пересборка плана после синхронизации", zap.Error(err))
-					}
-					eng.PlanChanged()
-				}
-			}
-			go cl.Run(backendCtx)
-		}
-	}
-	srv := &http.Server{Addr: fmt.Sprintf(":%d", a.cfg.HTTPPort), Handler: h.Router()}
-	go a.serveAPI(backendCtx, srv)
-	a.shutdown = func() {
-		cancel()
-		shutdownCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
-		defer done()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			a.log.Warn("api shutdown", zap.Error(err))
-		}
-	}
-	return nil
-}
-
-func (a *App) serveAPI(ctx context.Context, srv *http.Server) {
-	for {
-		ln, err := net.Listen("tcp", srv.Addr)
-		if err == nil {
-			a.log.Info("api listening", zap.Int("port", a.cfg.HTTPPort))
-			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-				a.log.Error("api server failed", zap.Error(err))
-			}
-			return
-		}
-		a.log.Warn("api port is busy, retrying", zap.Int("port", a.cfg.HTTPPort), zap.Error(err))
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(apiListenRetry):
-		}
-	}
-}
-
-func (a *App) onShutdown(ctx context.Context) {
-	if a.stopInit != nil {
-		a.stopInit()
-	}
-	if a.backend() == nil && a.shutdown != nil {
-		a.shutdown()
-	}
-	a.stopStandby()
-	a.tracking.stop(trackerStopWait)
 }
 
 func (a *App) GetState() (engine.State, error) {
@@ -507,15 +261,7 @@ func (a *App) SaveSettings(s models.Settings) (models.Settings, error) {
 	if err := a.backend(); err != nil {
 		return models.Settings{}, err
 	}
-	saved, err := a.engine.UpdateSettings(a.ctx, s)
-	if err != nil {
-		return models.Settings{}, err
-	}
-	if _, err := a.plan.Day(a.ctx, true); err != nil {
-		a.log.Warn("пересборка плана после смены настроек", zap.Error(err))
-	}
-	a.engine.PlanChanged()
-	return saved, nil
+	return a.engine.UpdateSettings(a.ctx, s)
 }
 
 func (a *App) applyOverlaySettings() {
@@ -545,16 +291,20 @@ func (a *App) EnterOverlay() error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.enterOverlayLocked()
+	return nil
+}
+
+func (a *App) enterOverlayLocked() {
 	switch a.mode {
 	case modeOverlay:
-		return nil
+		return
 	case modeRest:
 		a.restPrev = modeOverlay
-		return nil
+		return
 	}
 	a.keepMainPlacementLocked()
 	a.layoutOverlayLocked()
-	return nil
 }
 
 func (a *App) domReady(context.Context) {
@@ -562,6 +312,7 @@ func (a *App) domReady(context.Context) {
 }
 
 func (a *App) restoreOverlayAfterRestart() {
+	defer a.settled.Store(true)
 	if !a.quiet {
 		return
 	}
@@ -777,6 +528,7 @@ func (a *App) showMainLocked(p windowPlacement, center, belowForeground bool) {
 	})
 	a.log.Info("окно: главное", zap.String("from", a.mode), zap.Bool("saved_geometry", p.valid))
 	a.mode = modeMain
+	a.shownAt = time.Now()
 	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeMain)
 }
 
@@ -789,6 +541,11 @@ func (a *App) GetMode() string {
 func (a *App) Minimise() {
 	a.captureMain()
 	a.window(func() { runtime.WindowMinimise(a.ctx) })
+}
+
+func (a *App) AskClose() {
+	a.OpenWindow()
+	runtime.EventsEmit(a.ctx, askCloseEvent)
 }
 
 func (a *App) captureMain() {

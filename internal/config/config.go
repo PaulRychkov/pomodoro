@@ -21,6 +21,7 @@ type Config struct {
 	LogDir         string
 	SyncToken      string
 	SyncURL        string
+	LocalDB        string
 	SyncInterval   time.Duration
 	Agent          Agent
 	RemoteWork     string
@@ -55,8 +56,14 @@ func (d Database) IsSQLite() bool {
 	return d.Driver == "sqlite"
 }
 
-func (d Database) SQLiteDSN() string {
-	return "file:" + strings.ReplaceAll(d.Path, "\\", "/") + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+func (c Config) LocalPath(usual string) string {
+	switch {
+	case c.Database.IsSQLite():
+		return c.Database.Path
+	case c.LocalDB != "":
+		return c.LocalDB
+	}
+	return usual
 }
 
 type Kafka struct {
@@ -100,7 +107,8 @@ func Load() (Config, error) {
 	v.SetDefault("db_path", "pomodoro.db")
 	v.SetDefault("sync_token", "")
 	v.SetDefault("sync_url", "")
-	v.SetDefault("sync_interval_seconds", 60)
+	v.SetDefault("sync_interval_seconds", 20)
+	v.SetDefault("local_db", "")
 	v.SetDefault("kafka_brokers", "localhost:9094")
 	v.SetDefault("kafka_topic", "pomodoro.events")
 	v.SetDefault("tasks_url", "http://localhost:8081")
@@ -134,7 +142,8 @@ func Load() (Config, error) {
 		},
 		SyncToken:    v.GetString("sync_token"),
 		SyncURL:      strings.TrimRight(v.GetString("sync_url"), "/"),
-		SyncInterval: time.Duration(v.GetInt("sync_interval_seconds")) * time.Second,
+		SyncInterval: time.Duration(max(v.GetInt("sync_interval_seconds"), 1)) * time.Second,
+		LocalDB:      strings.TrimSpace(v.GetString("local_db")),
 		TasksBaseURL: strings.TrimRight(v.GetString("tasks_url"), "/"),
 		TasksSource:  v.GetString("tasks_source"),
 		LogLevel:     v.GetString("log_level"),

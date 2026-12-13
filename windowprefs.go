@@ -103,6 +103,7 @@ func (a *App) watchMainPlacement() {
 	defer ticker.Stop()
 	for range ticker.C {
 		a.captureMain()
+		a.fillScreen()
 	}
 }
 

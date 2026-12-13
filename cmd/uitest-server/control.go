@@ -113,7 +113,7 @@ func (s *server) registerControl(mux *http.ServeMux) {
 			return
 		}
 		s.mu.RLock()
-		gdb := s.cur.gdb
+		gdb := s.cur.db
 		s.mu.RUnlock()
 		for i := range segs {
 			if segs[i].ID == uuid.Nil {

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"go.uber.org/zap"
 
 	"github.com/PaulRychkov/pomodoro/internal/models"
@@ -83,7 +82,8 @@ func (s *lifecycleStore) update(change func(*Lifecycle)) (bool, error) {
 
 func (l Lifecycle) tracking(cfg models.ActivityConfig) models.ActivityConfig {
 	if l.CollectOnly {
-		cfg.AutoFocus, cfg.AutoBreak = false, false
+		shown := false
+		cfg.AutoFocus, cfg.AutoBreak, cfg.Plaque = false, false, &shown
 	}
 	return cfg
 }
@@ -105,20 +105,26 @@ func (a *App) TurnOffPomodoros() error {
 		return err
 	}
 	a.log.Info("помидоры выключены, учёт активности продолжается")
-	if a.backend() == nil {
-		if st := a.engine.Snapshot(); st.SessionID != nil {
-			if _, err := a.engine.Stop(context.Background(), ""); err != nil {
-				a.log.Warn("остановка помидора при выключении", zap.Error(err))
-			}
-		}
-	}
+	a.stopSession("остановка помидора при выключении")
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.keepMainPlacementLocked()
+	a.restWanted = false
+	if a.mode == modeMain {
+		a.keepMainPlacementLocked()
+	}
 	a.mainPlacement.minimised = false
 	a.closed = true
 	a.hideMainLocked()
 	return nil
+}
+
+func (a *App) stopSession(why string) {
+	if a.backend() != nil || a.engine.Snapshot().SessionID == nil {
+		return
+	}
+	if _, err := a.engine.Stop(context.Background(), ""); err != nil {
+		a.log.Warn(why, zap.Error(err))
+	}
 }
 
 func (a *App) turnOnPomodoros(why string) {
@@ -131,14 +137,3 @@ func (a *App) turnOnPomodoros(why string) {
 	}
 }
 
-func (a *App) askClose() {
-	a.mu.Lock()
-	overlay := a.mode == modeOverlay
-	a.mu.Unlock()
-	if overlay {
-		if err := a.ExitOverlay(); err != nil {
-			a.log.Warn("главное окно для вопроса о выключении", zap.Error(err))
-		}
-	}
-	runtime.EventsEmit(a.ctx, askCloseEvent)
-}

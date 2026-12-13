@@ -162,7 +162,7 @@ const agentPrompt = `Ты — наблюдатель активности за �
 Полезное (useful=true) — всё, что не отдых: работа, программирование, чат с ИИ-агентом над проектом (Claude Code, Cursor, Copilot), учёба, чтение профессиональных, образовательных и научно-популярных материалов (Medium, Хабр, документация, arXiv), образовательные и научно-популярные видео (лекции, туториалы, курсы, доклады, разборы), английский, тренировка слепой печати, поиск работы, почта, созвоны и встречи, переписка в мессенджерах и чтение каналов в Telegram.
 Отдых (useful=false) — только очевидный отдых: развлекательные видео и стримы, шортсы, рилсы и TikTok, мемы, игры, соцсети ради развлечения, музыкальные клипы, покупки, новостные сайты.
 YouTube и подобные — смотри на содержание видео: обучающее и научно-популярное — полезно, развлекательное — отдых.
-Системные и служебные программы (настройки Windows и питания, драйверы, мониторинг железа, диспетчер задач, проводник, установщики) — вспомогательные действия, а не отдых: useful=true; если указано, чем пользователь занимался до этого окна, выбери тот же узел.
+Системное (category="system", useful=false) — служебные окна, по которым нельзя сказать, чем занят человек: настройки Windows и питания, рабочий стол и обои, драйверы, мониторинг железа, диспетчер задач, проводник, установщики, VPN, пустое или не загрузившееся окно. Это ни польза, ни отдых.
 
 Дерево запланированных активностей и задач пользователя (id | путь):
 %s
@@ -170,10 +170,11 @@ YouTube и подобные — смотри на содержание виде�
 Правила выбора узла:
 - Ищи в дереве узел, к которому занятие относится по смыслу (есть что-то близкое в задачах). Например, работа с ИИ-агентом над пет-проектами относится к узлу про ИИ, если он есть.
 - Если близкого узла нет, node_id оставь пустым, а в new_activity дай короткое русское название вида занятия (не сайта и не файла), например «Почта», «Переписка», «Научпоп», «Созвон». Такое занятие полезно, но вне плана.
-- Для отдыха node_id и new_activity оставь пустыми.
+- Не подгоняй занятие под узел: если по окну непонятно, что это за занятие, ставь category="other", оставь node_id пустым и назови занятие в new_activity.
+- Для отдыха и системных окон node_id и new_activity оставь пустыми.
 
 Поля ответа:
-{"useful": bool, "category": одно из [programming, ai_projects, study, education_video, popular_science, reading, job_search, english, typing, work, mail, call, messaging, news, games, entertainment_video, social, shopping, other], "node_id": "id узла или пустая строка", "new_activity": "", "reading": bool — на экране длинный текст, который читают, "media": bool — основное содержимое окна сейчас видео, "summary": "до 8 слов по-русски, что происходит", "topic": "тема и подтема по смыслу через « / », например «Спортивная медицина / Реабилитация плеча» или «Go / Конкурентность»", "detail": "что конкретно происходит: действие, площадка и точное название материала, задачи или собеседника, например «Просмотр на YouTube полезного видео: Реабилитация после травмы плеча»"}`
+{"useful": bool, "category": одно из [programming, ai_projects, study, education_video, popular_science, reading, job_search, english, typing, work, mail, call, messaging, news, games, entertainment_video, social, shopping, system, other], "node_id": "id узла или пустая строка", "new_activity": "", "reading": bool — на экране длинный текст, который читают, "media": bool — основное содержимое окна сейчас видео, "summary": "до 8 слов по-русски, что происходит", "topic": "тема и подтема по смыслу через « / », например «Спортивная медицина / Реабилитация плеча» или «Go / Конкурентность»", "detail": "что конкретно происходит: действие, площадка и точное название материала, задачи или собеседника, например «Просмотр на YouTube полезного видео: Реабилитация после травмы плеча»"}`
 
 type chatContent struct {
 	Type     string    `json:"type"`
@@ -320,13 +321,20 @@ func parseAnswer(content string) (Verdict, error) {
 		Detail:      truncate(strings.TrimSpace(ans.Detail), 200),
 		Detector:    DetectorAgent,
 	}
-	if ans.Useful {
-		v.Kind = models.ActivityUseful
-	} else {
-		v.NodeID, v.NewActivity = "", ""
-	}
 	if v.Category == "" {
 		v.Category = CategoryOther
+	}
+	switch {
+	case v.Category == CategorySystem:
+		v.Kind = models.ActivityUnknown
+		v.NodeID, v.NewActivity, v.Topic = "", "", ""
+	case ans.Useful:
+		v.Kind = models.ActivityUseful
+	case v.Category == CategoryOther:
+		v.Kind = models.ActivityUnknown
+		v.NodeID, v.NewActivity = "", ""
+	default:
+		v.NodeID, v.NewActivity = "", ""
 	}
 	v.NewActivity = truncate(v.NewActivity, 60)
 	return v, nil

@@ -37,10 +37,27 @@ var utilityApps = map[string]bool{
 	"msiexec": true, "powermode": true, "throttlestop": true, "hwinfo64": true, "hwinfo": true, "cpuz": true,
 	"cpuz_x64": true, "gpu-z": true, "msiafterburner": true, "nvcplui": true, "searchhost": true,
 	"startmenuexperiencehost": true, "shellexperiencehost": true, "searchapp": true, "lockapp": true,
+	frameHost: true, "textinputhost": true, "widgets": true, "widgetboard": true, "sihost": true, "dwm": true,
+	"shellhost": true, "consent": true, "credentialuibroker": true, "securityhealthhost": true, "securityhealthsystray": true,
+	"snippingtool": true, "screenclippinghost": true, "perfmon": true, "resmon": true, "winver": true, "dxdiag": true,
+	"rundll32": true, "dllhost": true, "werfault": true, "useroobebroker": true, "pickerhost": true, "openwith": true,
+	"adguard": true, "adguardvpn": true, "tailscale-ipn": true, "nvidia app": true, "nvidia overlay": true,
 }
 
+const frameHost = "applicationframehost"
+
+var utilityFamilies = []string{"lively", "powertoys", "logioptionsplus", "steelseries", "razer"}
+
 func IsUtility(app string) bool {
-	return utilityApps[app]
+	if utilityApps[app] {
+		return true
+	}
+	for _, family := range utilityFamilies {
+		if strings.HasPrefix(app, family) {
+			return true
+		}
+	}
+	return false
 }
 
 var devApps = map[string]bool{
@@ -135,6 +152,8 @@ func (Rules) Classify(in Input) Verdict {
 	switch {
 	case IsRemoteClient(app, w.Class):
 		v.Kind, v.Category = models.ActivityRemote, CategoryWork
+	case IsUtility(app):
+		v.Category = CategorySystem
 	case gameApps[app] || strings.Contains(strings.ToLower(w.Path), `\steamapps\`):
 		v.Kind, v.Category = models.ActivityRest, CategoryGames
 	case devApps[app]:
@@ -365,6 +384,7 @@ var categorySummary = map[string]string{
 	CategoryMail:        "почта",
 	CategoryCall:        "созвон",
 	CategoryScience:     "научно-популярный контент",
+	CategorySystem:      "система",
 	CategoryOther:       "не определено",
 }
 
