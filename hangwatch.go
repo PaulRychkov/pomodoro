@@ -26,6 +26,9 @@ const (
 	restartLimit     = 3
 	argAfterPID      = "--after-pid="
 	argRestartCount  = "--restart-count="
+	argWindowClosed  = "--window-closed"
+	argKeepAlive     = "--keep-alive"
+	argExit          = "--exit"
 	waitOldProcess   = 30 * time.Second
 	waitPortReleased = 30 * time.Second
 )
@@ -103,8 +106,12 @@ func nextRestart(count int, uptime time.Duration) (int, bool) {
 }
 
 type launchArgs struct {
-	afterPID int
-	restarts int
+	afterPID  int
+	restarts  int
+	closed    bool
+	keepAlive bool
+	exit      bool
+	oldExited bool
 }
 
 func parseLaunchArgs(args []string) launchArgs {
@@ -115,11 +122,21 @@ func parseLaunchArgs(args []string) launchArgs {
 			out.afterPID, _ = strconv.Atoi(strings.TrimPrefix(a, argAfterPID))
 		case strings.HasPrefix(a, argRestartCount):
 			out.restarts, _ = strconv.Atoi(strings.TrimPrefix(a, argRestartCount))
+		case a == argWindowClosed:
+			out.closed = true
+		case a == argKeepAlive:
+			out.keepAlive, out.closed = true, true
+		case a == argExit:
+			out.exit = true
 		}
 	}
 	return out
 }
 
-func relaunchArgs(pid, restarts int) []string {
-	return []string{fmt.Sprintf("%s%d", argAfterPID, pid), fmt.Sprintf("%s%d", argRestartCount, restarts)}
+func relaunchArgs(pid, restarts int, closed bool) []string {
+	args := []string{fmt.Sprintf("%s%d", argAfterPID, pid), fmt.Sprintf("%s%d", argRestartCount, restarts)}
+	if closed {
+		args = append(args, argWindowClosed)
+	}
+	return args
 }

@@ -171,7 +171,7 @@ func (a *App) restartAfterHang(reason string) {
 		return
 	}
 	a.log.Error("перезапускаю приложение после зависания", zap.String("reason", reason), zap.Int("restart", next))
-	if err := relaunchSelf(next); err != nil {
+	if err := relaunchSelf(next, a.windowClosed()); err != nil {
 		a.gaveUp.Store(true)
 		a.log.Error("перезапуск после зависания не удался", zap.Error(err))
 		return

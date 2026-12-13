@@ -101,7 +101,10 @@ type Deps struct {
 	Log      *zap.Logger
 }
 
-const staleKeep = time.Hour
+const (
+	staleKeep  = time.Hour
+	actTimeout = 15 * time.Second
+)
 
 type cached struct {
 	v      Verdict
@@ -255,7 +258,9 @@ func (t *Tracker) Tick(ctx context.Context) {
 	present := now.Sub(lastInput) < t.opt.Thresholds.Present
 	t.observe(now, kind, v)
 	t.account(ctx, now, kind, v, s, lastInput, runningFocus(st))
-	t.act(ctx, now, kind, v, lastInput, present, cfg, st)
+	actCtx, done := context.WithTimeout(ctx, actTimeout)
+	t.act(actCtx, now, kind, v, lastInput, present, cfg, st)
+	done()
 	t.publish(now, kind, v, s, idleFor, limit)
 	t.prune(ctx, now)
 }

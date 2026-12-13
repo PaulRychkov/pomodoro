@@ -556,6 +556,23 @@ export default function SettingsView({ settings, onSaved }: SettingsViewProps) {
 
       <PresetsSection />
 
+      <section data-testid="app-section" className={"rounded-2xl bg-surface p-4 shadow-sm sm:p-5 lg:col-span-2 " + (isDesktop ? "" : "hidden")}>
+        <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-muted">Приложение</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="min-w-0 flex-1 text-xs text-muted">
+            Крестик только убирает окно, таймер и учёт активности работают дальше. После полного выхода учёта не будет до
+            следующего запуска.
+          </p>
+          <button
+            data-testid="app-exit"
+            className="shrink-0 rounded-xl border border-danger px-4 py-2 text-sm font-medium text-danger hover:bg-danger hover:text-white"
+            onClick={() => void api.exit()}
+          >
+            Выйти полностью
+          </button>
+        </div>
+      </section>
+
       <div className="flex items-center gap-3 lg:col-span-2">
         <button
           data-testid="settings-save"

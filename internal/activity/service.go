@@ -36,6 +36,14 @@ func (s *Service) Report(ctx context.Context, date string) (Report, error) {
 }
 
 func (s *Service) ReportIn(ctx context.Context, date string, loc *time.Location) (Report, error) {
+	return s.reportOf(ctx, date, loc, nil)
+}
+
+func (s *Service) LaptopReportIn(ctx context.Context, date string, loc *time.Location) (Report, error) {
+	return s.reportOf(ctx, date, loc, IsLaptopSegment)
+}
+
+func (s *Service) reportOf(ctx context.Context, date string, loc *time.Location, keep func(models.ActivitySegment) bool) (Report, error) {
 	if loc == nil {
 		loc = time.Local
 	}
@@ -58,6 +66,15 @@ func (s *Service) ReportIn(ctx context.Context, date string, loc *time.Location)
 		if cur, ok := s.Tracker.Current(); ok && cur.StartedAt.Before(to) && cur.EndedAt.After(from) {
 			segs = withCurrent(segs, cur)
 		}
+	}
+	if keep != nil {
+		kept := segs[:0:0]
+		for _, seg := range segs {
+			if keep(seg) {
+				kept = append(kept, seg)
+			}
+		}
+		segs = kept
 	}
 	r := BuildReport(date, from, to, segs)
 	if s.Visits != nil {

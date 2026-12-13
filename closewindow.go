@@ -1,0 +1,98 @@
+package main
+
+import (
+	"context"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"go.uber.org/zap"
+)
+
+func (a *App) beforeClose(context.Context) bool {
+	if a.exiting.Load() {
+		return false
+	}
+	go a.CloseWindow()
+	return true
+}
+
+func (a *App) CloseWindow() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mode != modeMain || a.closed {
+		return
+	}
+	a.keepMainPlacementLocked()
+	a.mainPlacement.minimised = false
+	a.closed = true
+	a.hideMainLocked()
+}
+
+func (a *App) hideMainLocked() {
+	a.panelOpen = false
+	a.hovered = false
+	a.window(func() {
+		hideWindow()
+		setNoActivate(false)
+		clearWindowRegion()
+	})
+	a.log.Info("окно: закрыто, приложение работает в фоне", zap.String("from", a.mode))
+	a.mode = modeMain
+	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeMain)
+}
+
+func (a *App) OpenWindow() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mode == modeMain {
+		a.keepMainPlacementLocked()
+	}
+	a.closed = false
+	p := a.mainPlacement
+	p.minimised = false
+	a.showMainLocked(p, !p.valid, false)
+	a.window(activateWindow)
+}
+
+func (a *App) Exit() {
+	a.captureMain()
+	if err := markStopped(true); err != nil {
+		a.log.Warn("отметка об остановке", zap.Error(err))
+	}
+	a.log.Info("выход по команде пользователя")
+	a.exiting.Store(true)
+	runtime.Quit(a.ctx)
+}
+
+func (a *App) secondLaunch(data options.SecondInstanceData) {
+	launch := parseLaunchArgs(data.Args)
+	go func() {
+		select {
+		case <-a.pageShown:
+		case <-time.After(firstShowWait):
+			a.log.Warn("повторный запуск: страница ещё не загрузилась")
+			return
+		}
+		if launch.exit {
+			a.Exit()
+			return
+		}
+		a.log.Info("повторный запуск, показываю окно")
+		a.OpenWindow()
+	}()
+}
+
+func (a *App) windowClosed() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.closed
+}
+
+func (a *App) keepMainPlacementLocked() {
+	if a.closed || !windowShown() {
+		return
+	}
+	a.mainPlacement = savePlacement()
+	a.rememberMainLocked(a.mainPlacement)
+}

@@ -163,12 +163,12 @@ func Flatten(tree []Tree) []Node {
 }
 
 type Tree struct {
-	Kind       string
-	ID         string
-	Name       string
-	Source     string
-	BindTaskID string
-	Children   []Tree
+	Kind       string `json:"kind"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Source     string `json:"source,omitempty"`
+	BindTaskID string `json:"bind_task_id,omitempty"`
+	Children   []Tree `json:"children,omitempty"`
 }
 
 func normalize(s string) string {

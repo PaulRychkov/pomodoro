@@ -51,6 +51,7 @@ const (
 	overlayHoverEvent = "overlay:hover"
 	apiListenRetry    = 5 * time.Second
 	firstShowWait     = 20 * time.Second
+	trackerStopWait   = 5 * time.Second
 )
 
 type App struct {
@@ -76,9 +77,18 @@ type App struct {
 	startedAt     time.Time
 	restarts      int
 	restarted     bool
+	quiet         bool
+	closed        bool
+	exiting       atomic.Bool
 	gaveUp        atomic.Bool
 
 	sampler       activity.Sampler
+	agent         *activity.Agent
+	spool         *activity.Spool
+	memory        *activity.Memory
+	catalog       activity.Catalog
+	standby       *trackerRun
+	tracking      *trackerRun
 	tracker       *activity.Tracker
 	activity      *activity.Service
 	restPrev      string
@@ -110,10 +120,11 @@ func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs) *App {
 		main = placementFromRect(*prefs.Main)
 	}
 	var user uintptr
-	if launch.afterPID > 0 {
+	if launch.quiet() {
 		user = foregroundWindow()
 	}
-	return &App{
+	memory := activity.NewMemory(appDataFile("activity-memory.json"), log.Named("activity"))
+	a := &App{
 		prefs:         prefs,
 		prefsPath:     path,
 		mainPlacement: main,
@@ -128,7 +139,20 @@ func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs) *App {
 		startedAt:     time.Now(),
 		restarts:      launch.restarts,
 		restarted:     launch.afterPID > 0,
+		quiet:         launch.quiet(),
+		closed:        launch.closed,
+		spool:         activity.NewSpool(appDataFile("activity-spool.json"), log.Named("activity")),
+		memory:        memory,
+		agent: activity.NewAgent(activity.AgentConfig{
+			URL:         cfg.Agent.URL,
+			Key:         cfg.Agent.Key,
+			Model:       cfg.Agent.Model,
+			CallLimit:   cfg.Agent.CallLimit,
+			Screenshots: cfg.Agent.Screenshots,
+		}),
 	}
+	a.catalog = activity.RememberingCatalog{Catalog: activityCatalog{app: a}, Memory: memory}
+	return a
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -159,6 +183,7 @@ func (a *App) connectBackend(ctx context.Context) {
 		a.initErr = err
 		a.initMu.Unlock()
 		a.log.Warn("backend init failed, retrying", zap.Int("attempt", attempt), zap.Duration("in", delay), zap.Error(err))
+		a.startStandby()
 		select {
 		case <-ctx.Done():
 			return
@@ -368,6 +393,8 @@ func (a *App) onShutdown(ctx context.Context) {
 	if a.backend() == nil && a.shutdown != nil {
 		a.shutdown()
 	}
+	a.stopStandby()
+	a.tracking.stop(trackerStopWait)
 }
 
 func (a *App) GetState() (engine.State, error) {
@@ -522,8 +549,7 @@ func (a *App) EnterOverlay() error {
 		a.restPrev = modeOverlay
 		return nil
 	}
-	a.mainPlacement = savePlacement()
-	a.rememberMainLocked(a.mainPlacement)
+	a.keepMainPlacementLocked()
 	a.layoutOverlayLocked()
 	return nil
 }
@@ -533,7 +559,7 @@ func (a *App) domReady(context.Context) {
 }
 
 func (a *App) restoreOverlayAfterRestart() {
-	if !a.restarted {
+	if !a.quiet {
 		return
 	}
 	select {
@@ -550,7 +576,7 @@ func (a *App) restoreOverlayAfterRestart() {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.mode == modeMain {
+	if a.mode == modeMain && !a.closed {
 		a.showMainLocked(a.mainPlacement, false, true)
 	}
 }
@@ -760,11 +786,6 @@ func (a *App) GetMode() string {
 func (a *App) Minimise() {
 	a.captureMain()
 	a.window(func() { runtime.WindowMinimise(a.ctx) })
-}
-
-func (a *App) Quit() {
-	a.captureMain()
-	runtime.Quit(a.ctx)
 }
 
 func (a *App) captureMain() {

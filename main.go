@@ -35,6 +35,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "config:", err)
 		os.Exit(1)
 	}
+	launch := parseLaunchArgs(os.Args[1:])
+	if launch.afterPID > 0 {
+		launch.oldExited = waitProcessExit(launch.afterPID, waitOldProcess)
+	}
+	if launch.redundant(claimInstance(instanceID(cfg.HTTPPort)), stoppedByUser()) {
+		return
+	}
 	if cfg.LogDir == "" {
 		cfg.LogDir = defaultLogDir()
 	}
@@ -48,14 +55,18 @@ func main() {
 	}
 	captureCrashes(cfg.LogDir, log)
 
-	launch := parseLaunchArgs(os.Args[1:])
 	if launch.afterPID > 0 {
-		exited := waitProcessExit(launch.afterPID, waitOldProcess)
 		free := waitPortFree(cfg.HTTPPort, waitPortReleased)
-		log.Info("перезапуск после зависания", zap.Int("old_pid", launch.afterPID), zap.Bool("old_exited", exited),
+		log.Info("перезапуск после зависания", zap.Int("old_pid", launch.afterPID), zap.Bool("old_exited", launch.oldExited),
 			zap.Bool("port_free", free), zap.Int("restart", launch.restarts))
 	}
-	log.Info("start", zap.Int("pid", os.Getpid()), zap.String("log_dir", cfg.LogDir))
+	if launch.byUser() {
+		allowForeground()
+		if err := markStopped(false); err != nil {
+			log.Warn("отметка об остановке", zap.Error(err))
+		}
+	}
+	log.Info("start", zap.Int("pid", os.Getpid()), zap.String("log_dir", cfg.LogDir), zap.Strings("args", os.Args[1:]))
 
 	app := NewApp(cfg, log, launch)
 
@@ -66,15 +77,20 @@ func main() {
 		MinWidth:    60,
 		MinHeight:   restHeight,
 		Frameless:   true,
-		StartHidden: launch.afterPID > 0,
+		StartHidden: launch.quiet(),
 		AssetServer: &assetserver.Options{
 			Assets:  assets,
 			Handler: &soundHandler{app: app},
 		},
-		BackgroundColour:   &options.RGBA{R: 0, G: 0, B: 0, A: 0},
-		OnStartup:          app.startup,
-		OnDomReady:         app.domReady,
-		OnShutdown:         app.onShutdown,
+		BackgroundColour: &options.RGBA{R: 0, G: 0, B: 0, A: 0},
+		OnStartup:        app.startup,
+		OnDomReady:       app.domReady,
+		OnBeforeClose:    app.beforeClose,
+		OnShutdown:       app.onShutdown,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId:               instanceID(cfg.HTTPPort),
+			OnSecondInstanceLaunch: app.secondLaunch,
+		},
 		Logger:             wailsLog{log: log.Named("wails")},
 		LogLevel:           wailslogger.INFO,
 		LogLevelProduction: wailslogger.WARNING,

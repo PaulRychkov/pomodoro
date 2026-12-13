@@ -103,10 +103,12 @@ func TestRestartsAreLimitedWithinAnHour(t *testing.T) {
 }
 
 func TestRelaunchArgsRoundTrip(t *testing.T) {
-	args := relaunchArgs(31288, 2)
-	got := parseLaunchArgs(append([]string{"--unrelated"}, args...))
-	if !reflect.DeepEqual(got, launchArgs{afterPID: 31288, restarts: 2}) {
-		t.Fatalf("got %+v from %v", got, args)
+	for _, closed := range []bool{false, true} {
+		args := relaunchArgs(31288, 2, closed)
+		got := parseLaunchArgs(append([]string{"--unrelated"}, args...))
+		if !reflect.DeepEqual(got, launchArgs{afterPID: 31288, restarts: 2, closed: closed}) {
+			t.Fatalf("got %+v from %v", got, args)
+		}
 	}
 	if got := parseLaunchArgs(nil); got != (launchArgs{}) {
 		t.Fatalf("plain start, got %+v", got)

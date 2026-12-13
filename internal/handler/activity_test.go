@@ -126,6 +126,30 @@ func (d daySegments) ListSessionSegments(context.Context, uuid.UUID) ([]models.A
 
 func (d daySegments) PruneSegments(context.Context, time.Time) error { return nil }
 
+func TestActivityReportOfTheLaptopAlone(t *testing.T) {
+	at := func(h int) time.Time { return time.Date(2026, 12, 9, h, 0, 0, 0, time.UTC) }
+	svc := &activity.Service{Store: daySegments{segs: []models.ActivitySegment{
+		{ID: uuid.New(), StartedAt: at(8), EndedAt: at(9), Kind: models.ActivityUseful, Activity: "Английский", Source: activity.SourceLaptop},
+		{ID: uuid.New(), StartedAt: at(10), EndedAt: at(11), Kind: models.ActivityUseful, Activity: "Зал", Source: "bot"},
+	}}}
+	router := gin.New()
+	router.GET("/report", ActivityReport(svc))
+	get := func(query string) (int, string) {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/report?date=2026-12-09&tz=UTC"+query, nil))
+		return rec.Code, rec.Body.String()
+	}
+	if code, body := get(""); code != http.StatusOK || !strings.Contains(body, `"useful_seconds":7200`) {
+		t.Fatalf("the day holds both: %d %s", code, body)
+	}
+	if code, body := get("&source=laptop"); code != http.StatusOK || !strings.Contains(body, `"useful_seconds":3600`) || strings.Contains(body, "Зал") {
+		t.Fatalf("laptop only: %d %s", code, body)
+	}
+	if code, body := get("&source=phone"); code != http.StatusBadRequest || !strings.Contains(body, `"invalid_source"`) {
+		t.Fatalf("unknown source: %d %s", code, body)
+	}
+}
+
 func TestMCPActivityReportCarriesSessionIDs(t *testing.T) {
 	session := uuid.MustParse("2276c853-d16a-4d4d-9a48-f15fbee79efa")
 	start := time.Date(2026, 12, 9, 9, 0, 0, 0, time.Local)

@@ -64,6 +64,8 @@ type AppOpts struct {
 	Tasks    bool
 	Keep     bool
 	NoWait   bool
+	Hidden   bool
+	Args     []string
 	Env      map[string]string
 	Settings func(Settings)
 }
@@ -74,6 +76,7 @@ type App struct {
 	Dir  string
 	REST *REST
 	CDP  *CDP
+	env  map[string]string
 }
 
 func (t *T) runDir() string { return filepath.Join(t.b.Root, "run", t.slug) }
@@ -103,18 +106,12 @@ func (t *T) Launch(opts AppOpts) *App {
 	for k, v := range opts.Env {
 		env[k] = v
 	}
-	pid, err := b.Agent.Spawn(SpawnReq{
-		AsPid: os.Getpid(), S4UUser: s4uUser, Exe: filepath.Join(b.Root, "app", "pomodoro-real.exe"),
-		Dir: dir, Env: env, Out: filepath.Join(dir, "logs", fmt.Sprintf("stdout-%d.log", time.Now().UnixMilli())),
-	})
-	if err != nil {
-		t.Fatalf("spawn app: %v", err)
-	}
+	pid := t.spawnApp(dir, env, opts.Args)
 	if t.app != nil && t.app.CDP != nil {
 		t.app.CDP.Close()
 		t.app.CDP = nil
 	}
-	app := &App{t: t, Pid: pid, Dir: dir, REST: NewREST(appPort)}
+	app := &App{t: t, Pid: pid, Dir: dir, REST: NewREST(appPort), env: env}
 	t.app = app
 	if opts.NoWait {
 		t.Eventually(20*time.Second, "window visible", func() (bool, string) {
@@ -132,12 +129,14 @@ func (t *T) Launch(opts AppOpts) *App {
 		_, err := app.REST.State()
 		return err == nil, fmt.Sprint(err)
 	})
-	t.Eventually(20*time.Second, "main window visible", func() (bool, string) {
-		w, ok := app.Window()
-		return ok && w.Visible && w.W > 100, fmt.Sprintf("%+v", w)
-	})
+	if !opts.Hidden {
+		t.Eventually(20*time.Second, "main window visible", func() (bool, string) {
+			w, ok := app.Window()
+			return ok && w.Visible && w.W > 100, fmt.Sprintf("%+v", w)
+		})
+	}
 	app.connectCDP()
-	_, err = app.REST.Patch(func(s Settings) {
+	_, err := app.REST.Patch(func(s Settings) {
 		s["day_start_minutes"] = 0
 		s["day_end_minutes"] = 1440
 		if opts.Settings != nil {
@@ -149,6 +148,38 @@ func (t *T) Launch(opts AppOpts) *App {
 	}
 	t.Logf("app pid %d started", pid)
 	return app
+}
+
+func (t *T) spawnApp(dir string, env map[string]string, args []string) int {
+	pid, err := t.b.Agent.Spawn(SpawnReq{
+		AsPid: os.Getpid(), S4UUser: s4uUser, Exe: filepath.Join(t.b.Root, "app", "pomodoro-real.exe"), Args: args,
+		Dir: dir, Env: env, Out: filepath.Join(dir, "logs", fmt.Sprintf("stdout-%d.log", time.Now().UnixMilli())),
+	})
+	if err != nil {
+		t.Fatalf("spawn app: %v", err)
+	}
+	return pid
+}
+
+func (a *App) LaunchAgain(args ...string) {
+	pid := a.t.spawnApp(a.Dir, a.env, args)
+	a.t.Eventually(15*time.Second, "the second process leaves", func() (bool, string) {
+		return !a.t.alive(pid), fmt.Sprint(pid)
+	})
+}
+
+func (t *T) alive(pid int) bool {
+	procs, err := t.b.Agent.Processes()
+	if err != nil {
+		t.Logf("processes: %v", err)
+		return true
+	}
+	for _, p := range procs {
+		if p.Pid == pid {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) connectCDP() {

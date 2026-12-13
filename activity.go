@@ -21,33 +21,82 @@ import (
 )
 
 func (a *App) startActivity(ctx context.Context, st store.Store) {
-	var segments activity.SegmentStore
+	a.stopStandby()
 	var visits activity.VisitSource
 	if db := store.DBOf(st); db != nil {
-		segments = activity.GormStore{DB: db}
+		a.spool.Attach(activity.GormStore{DB: db})
+		go a.spool.Run(ctx)
 		visitStore := browserhistory.GormStore{DB: db}
 		visits = visitStore
 		a.startBrowserHistory(ctx, visitStore)
 	}
-	agent := activity.NewAgent(activity.AgentConfig{
-		URL:         a.cfg.Agent.URL,
-		Key:         a.cfg.Agent.Key,
-		Model:       a.cfg.Agent.Model,
-		CallLimit:   a.cfg.Agent.CallLimit,
-		Screenshots: a.cfg.Agent.Screenshots,
-	})
 	eng := a.engine
 	a.tracker = activity.NewTracker(activity.DefaultOptions(), activity.Deps{
-		Sampler:  a.sampler,
-		Agent:    agent,
-		Control:  activityControl{app: a},
-		Catalog:  activityCatalog{app: a},
-		Store:    segments,
-		Settings: func() models.ActivityConfig { return eng.Settings().Activity },
-		Log:      a.log.Named("activity"),
+		Sampler: a.sampler,
+		Agent:   a.agent,
+		Control: activityControl{app: a},
+		Catalog: a.catalog,
+		Store:   a.spool,
+		Settings: func() models.ActivityConfig {
+			cfg := eng.Settings().Activity
+			a.memory.KeepConfig(cfg)
+			return cfg
+		},
+		Log: a.log.Named("activity"),
 	})
-	a.activity = &activity.Service{Store: segments, Visits: visits, Tracker: a.tracker}
-	go a.tracker.Run(ctx)
+	a.activity = &activity.Service{Store: a.spool, Visits: visits, Tracker: a.tracker}
+	a.tracking = runTracker(ctx, a.tracker)
+}
+
+type trackerRun struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func runTracker(ctx context.Context, tracker *activity.Tracker) *trackerRun {
+	ctx, cancel := context.WithCancel(ctx)
+	run := &trackerRun{cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(run.done)
+		tracker.Run(ctx)
+	}()
+	return run
+}
+
+func (r *trackerRun) stop(timeout time.Duration) {
+	if r == nil {
+		return
+	}
+	r.cancel()
+	select {
+	case <-r.done:
+	case <-time.After(timeout):
+	}
+}
+
+func (a *App) stopStandby() {
+	a.initMu.Lock()
+	run := a.standby
+	a.initMu.Unlock()
+	run.stop(trackerStopWait)
+}
+
+func (a *App) startStandby() {
+	a.initMu.Lock()
+	defer a.initMu.Unlock()
+	if a.standby != nil {
+		return
+	}
+	a.log.Info("базы нет, активность пишется на диск")
+	a.standby = runTracker(context.Background(), activity.NewTracker(activity.DefaultOptions(), activity.Deps{
+		Sampler:  a.sampler,
+		Agent:    a.agent,
+		Control:  activity.StandbyControl{},
+		Catalog:  activity.StandbyCatalog{Memory: a.memory, RemoteWork: a.cfg.RemoteWork},
+		Store:    a.spool,
+		Settings: a.memory.StandbyConfig,
+		Log:      a.log.Named("activity"),
+	}))
 }
 
 func (a *App) startBrowserHistory(ctx context.Context, visits browserhistory.GormStore) {
@@ -79,9 +128,8 @@ func (a *App) showRest(since time.Time) {
 	}
 	a.restPrev = a.mode
 	if a.mode == modeMain {
-		a.restPlacement = savePlacement()
-		a.mainPlacement = a.restPlacement
-		a.rememberMainLocked(a.mainPlacement)
+		a.keepMainPlacementLocked()
+		a.restPlacement = a.mainPlacement
 	}
 	a.panelOpen = false
 	a.hovered = false
@@ -109,6 +157,10 @@ func (a *App) hideRest() {
 	st := a.engine.Snapshot()
 	if a.restPrev == modeOverlay || (st.SessionID != nil && st.Phase == engine.PhaseFocus) {
 		a.layoutOverlayLocked()
+		return
+	}
+	if a.closed {
+		a.hideMainLocked()
 		return
 	}
 	p := a.mainPlacement
@@ -305,13 +357,6 @@ func (c activityCatalog) RemoteBinding(ctx context.Context) (engine.Binding, str
 			}
 		}
 	}
-	if tree, err := c.Tree(ctx); err == nil {
-		for _, n := range activity.Flatten(tree) {
-			if strings.EqualFold(strings.TrimSpace(n.Name), name) {
-				return n.Binding(), n.Name
-			}
-		}
-	}
-	label := name
-	return engine.Binding{Label: &label}, name
+	tree, _ := a.catalog.Tree(ctx)
+	return activity.BindingByName(tree, name)
 }

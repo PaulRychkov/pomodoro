@@ -200,6 +200,48 @@ func TestAgentBacksOffOnRejectedKey(t *testing.T) {
 	}
 }
 
+func TestAgentAsksAgainWhenTheAnswerIsCutShort(t *testing.T) {
+	var budgets []float64
+	answers := []string{"", `{"useful": true, "category": "english", "node_id": "top`}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		budgets = append(budgets, req["max_tokens"].(float64))
+		content, reason := `{"useful":true,"category":"english","node_id":"topic-en"}`, "stop"
+		if len(budgets) <= len(answers) && len(budgets)%2 == 1 {
+			content, reason = answers[len(budgets)/2], "length"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": content}, "finish_reason": reason}}})
+	}))
+	defer srv.Close()
+	a := NewAgent(AgentConfig{URL: srv.URL, Key: "k", MinInterval: time.Nanosecond})
+	v, err := a.Classify(context.Background(), Input{})
+	if err != nil || v.NodeID != "topic-en" {
+		t.Fatalf("%+v %v", v, err)
+	}
+	if len(budgets) != 2 || budgets[1] <= budgets[0] {
+		t.Fatalf("the second question needs a larger budget: %v", budgets)
+	}
+	if got := a.Status().CallsToday; got != 2 {
+		t.Fatalf("both questions count, got %d", got)
+	}
+}
+
+func TestUnusableAnswerDoesNotSilenceTheAgent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":""},"finish_reason":"length"}]}`)
+	}))
+	defer srv.Close()
+	a := NewAgent(AgentConfig{URL: srv.URL, Key: "k", MinInterval: time.Nanosecond})
+	if _, err := a.Classify(context.Background(), Input{}); err == nil || !strings.Contains(err.Error(), "length") {
+		t.Fatalf("the reason must be in the error: %v", err)
+	}
+	time.Sleep(time.Millisecond)
+	if !a.Ready() {
+		t.Fatal("one unusable answer must not stop questions about other windows")
+	}
+}
+
 func TestAgentWithoutKeyIsDisabled(t *testing.T) {
 	a := NewAgent(AgentConfig{})
 	if a.Ready() || a.Status().Enabled {

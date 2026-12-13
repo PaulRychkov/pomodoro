@@ -11,8 +11,17 @@ import (
 )
 
 const (
-	vkEnter = 0x0D
+	vkEnter      = 0x0D
+	argKeepAlive = "--keep-alive"
+	argExit      = "--exit"
 )
+
+func (a *App) waitHidden(timeout time.Duration) {
+	a.t.Eventually(timeout, "window hidden", func() (bool, string) {
+		w, ok := a.Window()
+		return ok && !w.Visible, fmt.Sprintf("%+v", w)
+	})
+}
 
 func (a *App) slotControl(idx int) string {
 	return fmt.Sprintf(`[data-testid="plan-slot"][data-idx="%d"] [data-testid="slot-control"]`, idx)
@@ -64,20 +73,111 @@ func init() {
 		app.WaitState(5*time.Second, "focus works", func(s State) bool { return s.Phase == "focus" })
 	})
 
-	register("startup.quit", "The close button ends the process", func(t *T) {
+	register("startup.close-keeps-working", "The close button only hides the window: the timer works on, a new focus shows the overlay, opening the app again shows the same window", func(t *T) {
 		app := t.Launch(AppOpts{})
-		app.Click("btn-quit")
-		t.Eventually(10*time.Second, "process gone", func() (bool, string) {
-			procs, err := t.b.Agent.Processes()
+		w0 := app.MustWindow()
+		app.Click("btn-close")
+		app.waitHidden(5 * time.Second)
+		t.Check(app.REST.Healthy() && t.alive(app.Pid), "the app must keep running behind the closed window")
+		t.Sleep(100 * time.Second)
+		t.Check(!strings.Contains(app.Log(), "интерфейс не отвечает на пинг"), "a hidden page must not be taken for a hung one")
+		w, _ := app.Window()
+		t.Check(!w.Visible, "the closed window came back by itself: %+v", w)
+
+		app.LaunchAgain()
+		t.Eventually(8*time.Second, "the same window again", func() (bool, string) {
+			w, ok := app.Window()
+			return ok && w.Visible && !w.Iconic && w.Rect() == w0.Rect(), fmt.Sprintf("%+v, want %+v", w, w0)
+		})
+		t.Eventually(5*time.Second, "opened window in front", func() (bool, string) {
+			fg := t.Foreground()
+			return int(fg.Pid) == app.Pid, fmt.Sprintf("%+v", fg)
+		})
+
+		app.Click("btn-close")
+		app.waitHidden(5 * time.Second)
+		t.StartedFocus(app, "В фоне")
+		t.ExpectOverlayFrame(app, 180)
+		if _, err := app.REST.Stop(""); err != nil {
+			t.Fatalf("stop: %v", err)
+		}
+		app.ToMain()
+	})
+
+	register("startup.rest-keeps-closed", "The rest timer shows over a closed window and leaves it closed", func(t *T) {
+		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, false, false)})
+		app.Click("btn-close")
+		app.waitHidden(5 * time.Second)
+		game := t.Spawn("steam", "Steam", workArea)
+		game.Focus()
+		game.WorkUntil(40*time.Second, func() bool { return app.Mode() == "rest" })
+		app.WaitMode("rest", 5*time.Second)
+		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code.Focus()
+		code.WorkUntil(40*time.Second, func() bool { return app.Mode() == "main" })
+		app.waitHidden(5 * time.Second)
+	})
+
+	register("startup.exit", "The exit in the settings ends the process; the keep-alive respects it, the user opens the app again", func(t *T) {
+		app := t.Launch(AppOpts{})
+		app.LaunchAgain(argKeepAlive)
+		t.Check(t.alive(app.Pid), "a keep-alive launch must not touch the running app")
+		app.Click("nav-settings")
+		t.Eventually(5*time.Second, "settings view", func() (bool, string) { return app.Has("app-exit"), "" })
+		app.Click("app-exit")
+		t.Eventually(15*time.Second, "process gone", func() (bool, string) {
+			return !t.alive(app.Pid) && !app.REST.Healthy(), ""
+		})
+		app.LaunchAgain(argKeepAlive)
+		t.Check(!app.REST.Healthy(), "the keep-alive must not undo a full exit")
+		app = t.Launch(AppOpts{Keep: true})
+		app.LaunchAgain(argExit)
+		t.Eventually(15*time.Second, "process gone after the exit command", func() (bool, string) {
+			return !t.alive(app.Pid) && !app.REST.Healthy(), ""
+		})
+	})
+
+	register("startup.keep-alive", "After a crash the keep-alive brings the app back in the background without taking the focus, and the work gets its pomodoro again", func(t *T) {
+		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, true, true)})
+		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code.Focus()
+		app.WaitAutoFocus(code, 40*time.Second)
+		app.Kill()
+		code.Focus()
+		app = t.Launch(AppOpts{Tasks: true, Keep: true, Hidden: true, Args: []string{argKeepAlive}, Settings: withActivity(true, true, true)})
+		t.Sleep(2 * time.Second)
+		t.Check(code.IsForeground(), "the background start took the focus: %+v", t.Foreground())
+		app.WaitAutoFocus(code, 60*time.Second)
+		app.WaitMode("overlay", 8*time.Second)
+	})
+
+	register("activity.no-database", "Without the database the activity is written to disk and reaches the report when the database appears", func(t *T) {
+		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, false, false)})
+		t.Sleep(6 * time.Second)
+		app.Kill()
+		dbDir := filepath.Join(t.runDir(), "later")
+		app = t.Launch(AppOpts{Tasks: true, Keep: true, NoWait: true, Env: map[string]string{"POMO_DB_PATH": filepath.Join(dbDir, "test.db")}})
+		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code.Focus()
+		code.WorkFor(25 * time.Second)
+		t.Check(!app.REST.Healthy(), "REST answers without a database")
+		if err := os.MkdirAll(dbDir, 0o755); err != nil {
+			t.Fatalf("db dir: %v", err)
+		}
+		t.Eventually(30*time.Second, "core ready", func() (bool, string) {
+			_, err := app.REST.State()
+			return err == nil, fmt.Sprint(err)
+		})
+		t.Eventually(30*time.Second, "the time without the database in the report", func() (bool, string) {
+			r, err := app.REST.Report()
 			if err != nil {
 				return false, err.Error()
 			}
-			for _, p := range procs {
-				if p.Pid == app.Pid {
-					return false, "still running"
-				}
-			}
-			return !app.REST.Healthy(), ""
+			return r.Totals.Useful >= 18, fmt.Sprintf("%+v", r.Totals)
+		})
+		t.Eventually(30*time.Second, "everything is delivered", func() (bool, string) {
+			_, err := os.Stat(filepath.Join(app.Dir, "appdata", "pomodoro", "activity-spool.json"))
+			return os.IsNotExist(err), fmt.Sprint(err)
 		})
 	})
 

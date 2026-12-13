@@ -37,7 +37,8 @@ interface GoApp {
   SetOverlayPanel(width: number, height: number): Promise<void>;
   BeginOverlayDrag(clientX: number, clientY: number): Promise<void>;
   Minimise(): Promise<void>;
-  Quit(): Promise<void>;
+  CloseWindow(): Promise<void>;
+  Exit(): Promise<void>;
   Pong(seq: number): Promise<void>;
   ReportFrontendError(message: string): Promise<void>;
 }
@@ -113,7 +114,8 @@ const wailsApi = {
   setOverlayPanel: (width: number, height: number) => app().SetOverlayPanel(width, height),
   beginOverlayDrag: (clientX: number, clientY: number) => app().BeginOverlayDrag(clientX, clientY),
   minimise: () => app().Minimise(),
-  quit: () => app().Quit(),
+  closeWindow: () => app().CloseWindow(),
+  exit: () => app().Exit(),
   pong: (seq: number) => app().Pong(seq),
   reportError: (message: string) => app().ReportFrontendError(message),
 };
@@ -168,7 +170,8 @@ const restApi: typeof wailsApi = {
   setOverlayPanel: async (_width: number, _height: number) => undefined,
   beginOverlayDrag: async (_clientX: number, _clientY: number) => undefined,
   minimise: async () => undefined,
-  quit: async () => undefined,
+  closeWindow: async () => undefined,
+  exit: async () => undefined,
   pong: async (_seq: number) => undefined,
   reportError: async (_message: string) => undefined,
 };

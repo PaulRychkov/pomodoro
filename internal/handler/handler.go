@@ -113,7 +113,16 @@ func serveActivityReport(c *gin.Context, svc *activity.Service) {
 		}
 		loc = parsed
 	}
-	r, err := svc.ReportIn(c.Request.Context(), c.Query("date"), loc)
+	build := svc.ReportIn
+	switch source := c.Query("source"); source {
+	case "":
+	case activity.SourceLaptop:
+		build = svc.LaptopReportIn
+	default:
+		writeError(c, http.StatusBadRequest, "invalid_source", "source must be empty or laptop")
+		return
+	}
+	r, err := build(c.Request.Context(), c.Query("date"), loc)
 	if errors.Is(err, activity.ErrBadDate) {
 		writeError(c, http.StatusBadRequest, "invalid_date", err.Error())
 		return

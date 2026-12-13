@@ -274,7 +274,12 @@ export default function App() {
             <button data-testid="btn-minimise" className="rounded-lg p-1.5 text-muted hover:bg-canvas" onClick={() => void api.minimise()}>
               <Minus size={16} />
             </button>
-            <button data-testid="btn-quit" className="rounded-lg p-1.5 text-muted hover:bg-danger hover:text-white" onClick={() => void api.quit()}>
+            <button
+              data-testid="btn-close"
+              title="Закрыть окно: таймер и учёт активности продолжат работать"
+              className="rounded-lg p-1.5 text-muted hover:bg-danger hover:text-white"
+              onClick={() => void api.closeWindow()}
+            >
               <X size={16} />
             </button>
           </div>

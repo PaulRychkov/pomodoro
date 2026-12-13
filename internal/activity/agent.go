@@ -26,7 +26,15 @@ type AgentConfig struct {
 	Screenshots bool
 }
 
-var ErrAgentUnavailable = errors.New("activity agent unavailable")
+var (
+	ErrAgentUnavailable = errors.New("activity agent unavailable")
+	errUnusableAnswer   = errors.New("agent answer is not json")
+)
+
+const (
+	answerTokens    = 4000
+	answerTokensMax = 8000
+)
 
 type Agent struct {
 	cfg  AgentConfig
@@ -115,12 +123,21 @@ func (a *Agent) Classify(ctx context.Context, in Input) (Verdict, error) {
 	a.lastCall = now
 	a.mu.Unlock()
 
-	v, status, err := a.call(ctx, in)
+	v, status, err := a.call(ctx, in, answerTokens)
+	retried := errors.Is(err, errUnusableAnswer)
+	if retried {
+		v, status, err = a.call(ctx, in, answerTokensMax)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if retried {
+		a.calls++
+	}
 	if err != nil {
 		a.lastError = err.Error()
-		a.pausedTil = a.now().Add(backoffFor(status))
+		if !errors.Is(err, errUnusableAnswer) {
+			a.pausedTil = a.now().Add(backoffFor(status))
+		}
 		return Verdict{}, err
 	}
 	a.lastError = ""
@@ -178,6 +195,7 @@ type chatRequest struct {
 	Messages       []chatMessage     `json:"messages"`
 	Temperature    float64           `json:"temperature"`
 	MaxTokens      int               `json:"max_tokens"`
+	Reasoning      map[string]string `json:"reasoning,omitempty"`
 	ResponseFormat map[string]string `json:"response_format,omitempty"`
 }
 
@@ -186,6 +204,7 @@ type chatResponse struct {
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Error *struct {
 		Message string `json:"message"`
@@ -218,7 +237,7 @@ func treeListing(nodes []Node) string {
 	return b.String()
 }
 
-func (a *Agent) call(ctx context.Context, in Input) (Verdict, int, error) {
+func (a *Agent) call(ctx context.Context, in Input, maxTokens int) (Verdict, int, error) {
 	text := fmt.Sprintf("Процесс: %s\nЗаголовок окна: %s", in.Window.App, truncate(in.Window.Title, 300))
 	if in.Window.AIAgent != "" {
 		text += fmt.Sprintf("\nВ этом приложении запущен ИИ-агент: %s", in.Window.AIAgent)
@@ -237,7 +256,8 @@ func (a *Agent) call(ctx context.Context, in Input) (Verdict, int, error) {
 			{Role: "user", Content: user},
 		},
 		Temperature:    0.1,
-		MaxTokens:      2000,
+		MaxTokens:      maxTokens,
+		Reasoning:      map[string]string{"effort": "low"},
 		ResponseFormat: map[string]string{"type": "json_object"},
 	})
 	if err != nil {
@@ -272,6 +292,9 @@ func (a *Agent) call(ctx context.Context, in Input) (Verdict, int, error) {
 		return Verdict{}, resp.StatusCode, errors.New("agent returned no choices")
 	}
 	v, err := parseAnswer(out.Choices[0].Message.Content)
+	if err != nil {
+		err = fmt.Errorf("%w (finish_reason %q)", err, out.Choices[0].FinishReason)
+	}
 	return v, resp.StatusCode, err
 }
 
@@ -279,11 +302,11 @@ func parseAnswer(content string) (Verdict, error) {
 	start := strings.Index(content, "{")
 	end := strings.LastIndex(content, "}")
 	if start < 0 || end <= start {
-		return Verdict{}, fmt.Errorf("agent answer is not json: %s", truncate(content, 120))
+		return Verdict{}, fmt.Errorf("%w: %s", errUnusableAnswer, truncate(content, 120))
 	}
 	var ans agentAnswer
 	if err := json.Unmarshal([]byte(content[start:end+1]), &ans); err != nil {
-		return Verdict{}, fmt.Errorf("decode agent answer: %w", err)
+		return Verdict{}, fmt.Errorf("%w: %v", errUnusableAnswer, err)
 	}
 	v := Verdict{
 		Kind:        models.ActivityRest,
