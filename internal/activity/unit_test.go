@@ -3,6 +3,7 @@ package activity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -197,6 +198,71 @@ func TestAgentBacksOffOnRejectedKey(t *testing.T) {
 	st := a.Status()
 	if !strings.Contains(st.LastError, "401") || st.PausedTill == "" {
 		t.Fatalf("status %+v", st)
+	}
+}
+
+func TestAgentKeepsThePaceOfTheProvider(t *testing.T) {
+	const allowed = 3
+	clock := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	var served []time.Time
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		recent := 0
+		for _, at := range served {
+			if clock.Sub(at) < time.Minute {
+				recent++
+			}
+		}
+		if recent >= allowed {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":{"message":"Rate limit exceeded: limit of 3 requests per minute reached. Retry after 20s."}}`)
+			return
+		}
+		served = append(served, clock)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"useful\":true,\"category\":\"mail\"}"}}]}`)
+	}))
+	defer srv.Close()
+	a := NewAgent(AgentConfig{URL: srv.URL, Key: "k", MinInterval: time.Second})
+	a.now = func() time.Time { return clock }
+
+	refusals := 0
+	for end := clock.Add(10 * time.Minute); clock.Before(end); clock = clock.Add(time.Second) {
+		if !a.Ready() {
+			continue
+		}
+		if _, err := a.Classify(context.Background(), Input{}); err != nil {
+			if !errors.Is(err, ErrAgentUnavailable) {
+				t.Fatalf("the window must be asked about again: %v", err)
+			}
+			refusals++
+		}
+	}
+	if refusals != 1 {
+		t.Fatalf("one refusal is enough to learn the pace, got %d", refusals)
+	}
+	if len(served) < 9*allowed {
+		t.Fatalf("the agent must keep working at the allowed pace, answered %d", len(served))
+	}
+}
+
+func TestAgentWaitsLongerWhenTheQuotaIsGone(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	clock := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	a := NewAgent(AgentConfig{URL: srv.URL, Key: "k"})
+	a.now = func() time.Time { return clock }
+	if _, err := a.Classify(context.Background(), Input{}); err == nil || errors.Is(err, ErrAgentUnavailable) {
+		t.Fatalf("a lost quota is a failure, got %v", err)
+	}
+	clock = clock.Add(59 * time.Minute)
+	if a.Ready() {
+		t.Fatal("the provider asked to wait an hour")
+	}
+	clock = clock.Add(2 * time.Minute)
+	if !a.Ready() {
+		t.Fatal("the agent must come back after the wait")
 	}
 }
 

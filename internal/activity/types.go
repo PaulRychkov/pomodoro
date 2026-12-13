@@ -96,6 +96,7 @@ type Verdict struct {
 	Detector    string `json:"detector"`
 
 	binding *engine.Binding
+	guess   bool
 }
 
 func (v Verdict) Binding() *engine.Binding {

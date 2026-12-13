@@ -866,6 +866,27 @@ func TestUnknownWindowKeepsTheCurrentWorkUntilTheAgentAnswers(t *testing.T) {
 	}
 }
 
+func TestUnfamiliarVideoIsNotRestUntilTheAgentSaysSo(t *testing.T) {
+	agent := &fakeAgent{verdict: Verdict{Kind: models.ActivityUseful, Category: CategoryScience, NewActivity: "Научпоп", Detector: DetectorAgent}}
+	h := newHarness(agent)
+	h.window("chrome", "Почему чёрные дыры испаряются - YouTube - Google Chrome")
+	h.run(4*time.Second, true)
+	if h.control.published.Kind != models.ActivityUnknown {
+		t.Fatalf("nothing is decided before the answer, got %+v", h.control.published)
+	}
+	h.run(4*time.Second, true)
+	if h.control.published.Kind != models.ActivityUnplanned {
+		t.Fatalf("the agent decides, got %+v", h.control.published)
+	}
+
+	h = newHarness(nil)
+	h.window("chrome", "Подборка приколов - YouTube - Google Chrome")
+	h.run(4*time.Second, true)
+	if h.control.published.Kind != models.ActivityRest {
+		t.Fatalf("without the agent the rules decide, got %+v", h.control.published)
+	}
+}
+
 func TestAutoBreakStartsOnRestWhenBreakIsDue(t *testing.T) {
 	h := newHarness(nil)
 	h.window("code", "main.go - pomodoro - Visual Studio Code")

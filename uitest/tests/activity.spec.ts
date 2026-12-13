@@ -77,7 +77,7 @@ test.describe("активность на ноутбуке", () => {
     await expect(page.getByTestId("inactive-screen")).toContainText("пауз помидора: 1");
 
     const report = await (await request.get("/api/v1/activity/report")).json();
-    expect(report.totals).toEqual({ useful_seconds: 2400, remote_seconds: 1800, rest_seconds: 900, inactive_screen_seconds: 300, unknown_seconds: 0 });
+    expect(report.totals).toEqual({ useful_seconds: 2400, remote_seconds: 1800, unplanned_seconds: 0, rest_seconds: 900, inactive_screen_seconds: 300, unknown_seconds: 0 });
   });
 
   test("кружок помидора: серая часть раскрашена активностями этого помидора, при наведении — помидор и день", async ({ page, request }) => {

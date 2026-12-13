@@ -55,7 +55,6 @@ func (a *App) OpenWindow() {
 	if a.mode == modeMain {
 		a.keepMainPlacementLocked()
 	}
-	a.closed = false
 	p := a.mainPlacement
 	p.minimised = false
 	a.showMainLocked(p, !p.valid, false)

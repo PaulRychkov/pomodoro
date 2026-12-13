@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -132,6 +133,7 @@ func (t *T) Launch(opts AppOpts) *App {
 	for k, v := range opts.Env {
 		env[k] = v
 	}
+	t.waitFreePort(cdpPort)
 	pid := t.spawnApp(dir, env, opts.Args)
 	if t.app != nil && t.app.CDP != nil {
 		t.app.CDP.Close()
@@ -192,6 +194,17 @@ func (t *T) spawnApp(dir string, env map[string]string, args []string) int {
 		t.Fatalf("spawn app: %v", err)
 	}
 	return pid
+}
+
+func (t *T) waitFreePort(port int) {
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	t.Eventually(20*time.Second, "the debugging port is free", func() (bool, string) {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			return false, err.Error()
+		}
+		return l.Close() == nil, ""
+	})
 }
 
 func (a *App) LaunchAgain(args ...string) {

@@ -128,6 +128,8 @@ var educationMarkers = []string{
 	"доклад", "talk", "explained", "объяснени", "lesson", "learn",
 }
 
+var scienceMarkers = []string{"научпоп", "научно-популяр", "popular science", "документальн", "documentary", "postnauka", "постнаука"}
+
 var newsMarkers = []string{
 	"news", "новост", "lenta", "лента.ру", "рбк", "rbc", "риа", "ria.ru", "meduza", "медуза", "тасс", "tass",
 	"bbc", "cnn", "reuters", "tengrinews", "коммерсант", "kommersant", "дзен", "dzen", "interfax", "интерфакс",
@@ -164,10 +166,7 @@ func (Rules) Classify(in Input) Verdict {
 	case readingApps[app]:
 		v.Kind, v.Category, v.Reading = models.ActivityUseful, CategoryReading, true
 	case mediaApps[app]:
-		v.Kind, v.Category, v.Media = models.ActivityRest, CategoryVideo, true
-		if hasAny(title, educationMarkers) {
-			v.Kind, v.Category = models.ActivityUseful, CategoryEducation
-		}
+		classifyVideo(&v, title)
 	case mailApps[app]:
 		v.Kind, v.Category, v.Reading = models.ActivityUseful, CategoryMail, true
 	case messagingApps[app]:
@@ -183,15 +182,22 @@ func (Rules) Classify(in Input) Verdict {
 	return v
 }
 
+func classifyVideo(v *Verdict, title string) {
+	v.Media = true
+	switch {
+	case hasAny(title, educationMarkers):
+		v.Kind, v.Category = models.ActivityUseful, CategoryEducation
+	case hasAny(title, scienceMarkers):
+		v.Kind, v.Category = models.ActivityUseful, CategoryScience
+	default:
+		v.Kind, v.Category, v.guess = models.ActivityRest, CategoryVideo, true
+	}
+}
+
 func classifyPage(v *Verdict, title string) {
 	switch {
 	case strings.Contains(title, "youtube") || strings.Contains(title, "vk видео") || strings.Contains(title, "rutube"):
-		v.Media = true
-		if hasAny(title, educationMarkers) {
-			v.Kind, v.Category = models.ActivityUseful, CategoryEducation
-		} else {
-			v.Kind, v.Category = models.ActivityRest, CategoryVideo
-		}
+		classifyVideo(v, title)
 	case hasAny(title, mailMarkers):
 		v.Kind, v.Category, v.Reading = models.ActivityUseful, CategoryMail, true
 	case hasAny(title, chatMarkers):

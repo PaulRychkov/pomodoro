@@ -79,7 +79,7 @@ func DefaultOptions() Options {
 		Recheck:    2 * time.Minute,
 		CacheTTL:   10 * time.Minute,
 		FailTTL:    2 * time.Minute,
-		CarryFor:   30 * time.Second,
+		CarryFor:   70 * time.Second,
 		LockGrace:  10 * time.Second,
 		RestGrace:  10 * time.Second,
 		StartAfter: time.Minute,
@@ -460,9 +460,12 @@ func (t *Tracker) verdictFor(ctx context.Context, s Sample, now, lastInput time.
 		}
 		return t.judged(now, v)
 	}
-	if t.carries(rules, now) {
-		t.verdictAt = now
-		return t.verdict
+	if t.awaitsAgent(rules, now) {
+		if t.verdict.Productive() {
+			t.verdictAt = now
+			return t.verdict
+		}
+		rules.Kind = models.ActivityUnknown
 	}
 	rules.resolve(nodes)
 	return t.judged(now, rules)
@@ -513,8 +516,9 @@ func (t *Tracker) needsRecheck(c cached, now, lastInput time.Time) bool {
 	return engaged && (t.contentChanged || age >= t.opt.CacheTTL)
 }
 
-func (t *Tracker) carries(rules Verdict, now time.Time) bool {
-	if rules.Kind != models.ActivityUnknown || !t.verdict.Productive() || t.deps.Agent == nil || !t.deps.Agent.Status().Enabled {
+func (t *Tracker) awaitsAgent(rules Verdict, now time.Time) bool {
+	undecided := rules.guess || rules.Kind == models.ActivityUnknown
+	if !undecided || t.deps.Agent == nil || !t.deps.Agent.Status().Enabled {
 		return false
 	}
 	return now.Sub(t.keySince) < t.opt.Settle+t.opt.CarryFor
@@ -560,10 +564,12 @@ func (t *Tracker) classifyAgent(ctx context.Context, key string, in Input, fallb
 				}
 			}
 		}
+		if errors.Is(err, ErrAgentUnavailable) {
+			t.deps.Log.Info("агент активности занят, окно будет оценено позже", zap.Error(err))
+			return
+		}
 		if err != nil {
-			if err != ErrAgentUnavailable {
-				t.deps.Log.Warn("агент активности недоступен, работают правила", zap.Error(err))
-			}
+			t.deps.Log.Warn("агент активности недоступен, работают правила", zap.Error(err))
 			if c, ok := t.cache[key]; ok && !c.failed && now.Before(c.until) {
 				return
 			}

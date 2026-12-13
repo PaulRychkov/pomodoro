@@ -528,6 +528,7 @@ func (a *App) showMainLocked(p windowPlacement, center, belowForeground bool) {
 	})
 	a.log.Info("окно: главное", zap.String("from", a.mode), zap.Bool("saved_geometry", p.valid))
 	a.mode = modeMain
+	a.closed = false
 	a.shownAt = time.Now()
 	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeMain)
 }
