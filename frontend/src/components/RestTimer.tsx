@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { X } from "lucide-react";
 import { api, onActivityStatus } from "../api";
 import { adviceLine, usePlanAdvice } from "../advice";
 
@@ -61,19 +62,33 @@ export default function RestTimer({ since }: { since: string | null }) {
   const unplanned = kind === "unplanned";
   return (
     <div data-testid="rest-timer" className="flex h-screen w-screen select-none items-center justify-center">
-      <span
+      <div
         data-testid="rest-pill"
         data-kind={kind}
-        className="flex items-center gap-1.5 rounded-full bg-surface/85 px-2.5 py-0.5 text-[11px] leading-4 shadow-sm"
-        title={[summary || (unplanned ? "Полезное вне плана" : "Неполезная активность"), planLine].filter(Boolean).join("\n")}
+        className="group flex items-center rounded-full bg-surface/85 text-[11px] leading-4 shadow-sm"
       >
-        <span data-testid="rest-name" className={"max-w-[76px] truncate font-medium " + (unplanned ? "text-primary-dark" : "text-muted")}>
-          {unplanned ? activity || "Вне плана" : restName(category)}
-        </span>
-        <span data-testid="rest-digits" className="font-semibold tabular-nums text-ink">
-          {formatElapsed(elapsed)}
-        </span>
-      </span>
+        <button
+          data-testid="rest-open"
+          className="flex min-w-0 items-center gap-1.5 rounded-l-full py-0.5 pl-2.5 pr-1 hover:text-primary-dark"
+          title={[summary || (unplanned ? "Полезное вне плана" : "Неполезная активность"), planLine, "Нажми, чтобы открыть приложение"].filter(Boolean).join("\n")}
+          onClick={() => void api.openWindow()}
+        >
+          <span data-testid="rest-name" className={"max-w-[76px] truncate font-medium " + (unplanned ? "text-primary-dark" : "text-muted")}>
+            {unplanned ? activity || "Вне плана" : restName(category)}
+          </span>
+          <span data-testid="rest-digits" className="font-semibold tabular-nums text-ink">
+            {formatElapsed(elapsed)}
+          </span>
+        </button>
+        <button
+          data-testid="rest-hide"
+          className="rounded-r-full py-1 pl-1 pr-2 text-muted hover:text-danger"
+          title="Больше не показывать плашку (вернуть можно в настройках)"
+          onClick={() => void api.hidePlaque()}
+        >
+          <X size={12} />
+        </button>
+      </div>
     </div>
   );
 }

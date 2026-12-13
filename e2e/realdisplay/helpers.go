@@ -149,6 +149,20 @@ func (a *App) Attr(id, name string) string {
 	return v
 }
 
+func (a *App) SettingsBecome(what string, cond func(Settings) bool) {
+	a.t.Eventually(3*time.Second, what+" saved", func() (bool, string) {
+		s, err := a.REST.Settings()
+		if err != nil {
+			return false, err.Error()
+		}
+		return cond(s), fmt.Sprintf("%v %s", s, a.Text("settings-error"))
+	})
+}
+
+func withPlaque(on bool) func(Settings) {
+	return func(s Settings) { sub(s, "activity")["plaque"] = on }
+}
+
 func (a *App) Sessions() []Session {
 	list, err := a.REST.SessionsToday()
 	if err != nil {

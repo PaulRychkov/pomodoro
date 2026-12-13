@@ -31,6 +31,7 @@ type Bench struct {
 	Out    string
 	Agent  *Agent
 	Tasks  *FakeTasks
+	Hub    *Hub
 	Scale  float64
 	Screen Rect
 }
@@ -52,8 +53,12 @@ func NewBench(root, out, agentAddr string) (*Bench, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fake tasks: %w", err)
 	}
+	hub, err := OpenHub(filepath.Join(root, "hub.dsn"))
+	if err != nil {
+		return nil, fmt.Errorf("hub: %w", err)
+	}
 	return &Bench{
-		Root: root, Out: out, Agent: ag, Tasks: tasks, Scale: m.Scale,
+		Root: root, Out: out, Agent: ag, Tasks: tasks, Hub: hub, Scale: m.Scale,
 		Screen: Rect{X: m.X, Y: m.Y, W: m.W, H: m.H},
 	}, nil
 }
@@ -65,6 +70,9 @@ type AppOpts struct {
 	Keep     bool
 	NoWait   bool
 	Hidden   bool
+	Closed   bool
+	AsIs     bool
+	HubFrom  string
 	Args     []string
 	Env      map[string]string
 	Settings func(Settings)
@@ -77,6 +85,21 @@ type App struct {
 	REST *REST
 	CDP  *CDP
 	env  map[string]string
+}
+
+func (t *T) hubDatabase(keep bool, from string) string {
+	name := "bench_" + strings.ReplaceAll(t.slug, "-", "_")
+	if keep && t.hubReady {
+		return name
+	}
+	if from == "" {
+		from = hubTemplate
+	}
+	if err := t.b.Hub.create(name, from); err != nil {
+		t.Fatalf("hub database: %v", err)
+	}
+	t.hubReady = true
+	return name
 }
 
 func (t *T) runDir() string { return filepath.Join(t.b.Root, "run", t.slug) }
@@ -97,11 +120,14 @@ func (t *T) Launch(opts AppOpts) *App {
 		tasksURL = b.Tasks.URL()
 	}
 	env := map[string]string{
-		"POMO_HTTP_PORT": strconv.Itoa(appPort), "POMO_DB_DRIVER": "sqlite", "POMO_DB_PATH": filepath.Join(dir, "test.db"),
+		"POMO_HTTP_PORT": strconv.Itoa(appPort), "POMO_SYNC_INTERVAL_SECONDS": "5",
 		"POMO_TASKS_URL": tasksURL, "POMO_KAFKA_BROKERS": "127.0.0.1:1", "POMO_AGENT_URL": deadURL, "POMO_AGENT_KEY": "",
 		"OPENROUTER_API_KEY": "", "POMO_AGENT_SCREENSHOTS": "false", "POMO_LOG_DIR": filepath.Join(dir, "logs"), "POMO_LOG_LEVEL": "debug",
 		"APPDATA": filepath.Join(dir, "appdata"), "LOCALAPPDATA": filepath.Join(dir, "appdata"),
 		"POMO_TEST_WEBVIEW_ARGS": fmt.Sprintf("--remote-debugging-port=%d", cdpPort),
+	}
+	for k, v := range b.Hub.Env(t.hubDatabase(opts.Keep, opts.HubFrom)) {
+		env[k] = v
 	}
 	for k, v := range opts.Env {
 		env[k] = v
@@ -136,6 +162,10 @@ func (t *T) Launch(opts AppOpts) *App {
 		})
 	}
 	app.connectCDP()
+	if opts.AsIs {
+		t.Logf("app pid %d started as it is", pid)
+		return app
+	}
 	_, err := app.REST.Patch(func(s Settings) {
 		s["day_start_minutes"] = 0
 		s["day_end_minutes"] = 1440
@@ -145,6 +175,9 @@ func (t *T) Launch(opts AppOpts) *App {
 	})
 	if err != nil {
 		t.Fatalf("base settings: %v", err)
+	}
+	if opts.Closed {
+		app.CloseMain()
 	}
 	t.Logf("app pid %d started", pid)
 	return app
@@ -166,6 +199,11 @@ func (a *App) LaunchAgain(args ...string) {
 	a.t.Eventually(15*time.Second, "the second process leaves", func() (bool, string) {
 		return !a.t.alive(pid), fmt.Sprint(pid)
 	})
+}
+
+func (a *App) CloseMain() {
+	a.Click("btn-close")
+	a.waitHidden(5 * time.Second)
 }
 
 func (t *T) alive(pid int) bool {
@@ -191,7 +229,7 @@ func (a *App) connectCDP() {
 	a.CDP = cdp
 	t.Eventually(30*time.Second, "page rendered", func() (bool, string) {
 		var ok bool
-		err := cdp.Eval(`!!(document.querySelector('[data-testid="phase-title"]') || document.querySelector('[data-testid="overlay"]') || document.querySelector('[data-testid="rest-timer"]'))`, &ok)
+		err := cdp.Eval(`!!(document.querySelector('[data-testid="nav-timer"]') || document.querySelector('[data-testid="overlay"]') || document.querySelector('[data-testid="rest-timer"]'))`, &ok)
 		return ok, fmt.Sprint(err)
 	})
 }
@@ -249,7 +287,7 @@ func (a *App) State() State {
 
 func (a *App) Mode() string {
 	var mode string
-	if err := a.CDP.Eval(`document.querySelector('[data-testid="overlay"]') ? "overlay" : document.querySelector('[data-testid="rest-timer"]') ? "rest" : document.querySelector('[data-testid="phase-title"]') ? "main" : "loading"`, &mode); err != nil {
+	if err := a.CDP.Eval(`document.querySelector('[data-testid="overlay"]') ? "overlay" : document.querySelector('[data-testid="rest-timer"]') ? "rest" : document.querySelector('[data-testid="nav-timer"]') ? "main" : "loading"`, &mode); err != nil {
 		return "error: " + err.Error()
 	}
 	return mode

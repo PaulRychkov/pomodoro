@@ -190,19 +190,40 @@ export default function App() {
     p.then(() => setError(null)).catch((e) => setError(String(e)));
   }, []);
 
+  const closeDialog = lifecycle.question && (
+    <CloseDialog
+      question={lifecycle.question}
+      onDone={(failure) => {
+        lifecycle.ask(null);
+        if (failure) setError(failure);
+      }}
+    />
+  );
+
   if (!state || !settings) {
     return (
-      <div data-testid="app-loading" className="draggable relative flex h-screen items-center justify-center px-6 text-center text-muted">
+      <div data-testid="app-loading" className="draggable relative flex h-screen flex-col items-center justify-center gap-4 px-6 text-center text-muted">
+        {closeDialog}
         {isDesktop && (
-          <button
-            className="no-drag absolute right-3 top-2 rounded-lg p-1.5 text-muted hover:bg-canvas"
-            title="Свернуть"
-            onClick={() => void api.minimise()}
-          >
-            <Minus size={16} />
-          </button>
+          <div className="no-drag absolute right-3 top-2 flex gap-1">
+            <button className="rounded-lg p-1.5 text-muted hover:bg-canvas" title="Свернуть" onClick={() => void api.minimise()}>
+              <Minus size={16} />
+            </button>
+            <button data-testid="loading-close" className="rounded-lg p-1.5 text-muted hover:bg-danger hover:text-white" title="Закрыть" onClick={lifecycle.close}>
+              <X size={16} />
+            </button>
+          </div>
         )}
         {error ?? "Загрузка..."}
+        {isDesktop && (
+          <button
+            data-testid="loading-exit"
+            className="no-drag rounded-xl border border-danger px-4 py-2 text-sm font-medium text-danger hover:bg-danger hover:text-white"
+            onClick={() => lifecycle.ask("exit")}
+          >
+            Выключить полностью
+          </button>
+        )}
       </div>
     );
   }
@@ -236,15 +257,7 @@ export default function App() {
 
   return (
     <div className="flex h-screen flex-col">
-      {lifecycle.question && (
-        <CloseDialog
-          question={lifecycle.question}
-          onDone={(failure) => {
-            lifecycle.ask(null);
-            if (failure) setError(failure);
-          }}
-        />
-      )}
+      {closeDialog}
       <header className="draggable flex select-none items-center gap-2 border-b border-slate-200 bg-surface px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] sm:gap-3 sm:px-4">
         <Timer size={18} className="shrink-0 text-primary" />
         <span className="hidden text-sm font-semibold sm:inline">Pomodoro</span>

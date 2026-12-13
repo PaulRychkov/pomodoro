@@ -317,8 +317,26 @@ export default function Overlay({ state, remaining, settings, onStart }: Overlay
             </p>
           )}
           <p className="mt-1.5 truncate border-t border-slate-100 pt-1.5 text-[10px] text-muted">
-            {isBreak ? "Перерыв" : active ? taskTitle ?? "Фокус" : "Готов к фокусу"} · двойной клик или F9 — развернуть
+            {isBreak ? "Перерыв" : active ? taskTitle ?? "Фокус" : "Готов к фокусу"}
           </p>
+          <div className="mt-1 flex gap-2">
+            <button
+              data-testid="overlay-open"
+              className="flex-1 rounded-xl border border-primary px-2 py-1 font-medium text-primary-dark hover:bg-primary/10"
+              title="То же делают двойной клик по кругу и F9"
+              onClick={() => void api.openWindow()}
+            >
+              Открыть
+            </button>
+            <button
+              data-testid="overlay-off"
+              className="flex-1 rounded-xl border border-danger/50 px-2 py-1 font-medium text-danger hover:bg-danger hover:text-white"
+              title="Выключить помидоры или всё приложение"
+              onClick={() => void api.askClose()}
+            >
+              Выключить
+            </button>
+          </div>
         </div>
       )}
     </div>

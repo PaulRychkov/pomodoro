@@ -1,4 +1,4 @@
-import type { ActivityReport, ActivityStatus, SessionActivity, Binding, PickerNode, PlanAdvice, PlanSlot, Preset, ScheduleEntry, Session, Settings, SlotPatch, State, StatePush, TaskOption } from "./types";
+import type { ActivityReport, ActivityStatus, SessionActivity, Binding, PickerNode, PlanAdvice, PlanSlot, Preset, ScheduleEntry, Session, Settings, SlotPatch, State, StatePush, SyncStatus, TaskOption } from "./types";
 
 export interface Lifecycle {
   self_restore: boolean;
@@ -43,6 +43,10 @@ interface GoApp {
   BeginOverlayDrag(clientX: number, clientY: number): Promise<void>;
   Minimise(): Promise<void>;
   CloseWindow(): Promise<void>;
+  OpenWindow(): Promise<void>;
+  AskClose(): Promise<void>;
+  HidePlaque(): Promise<Settings>;
+  GetSyncStatus(): Promise<SyncStatus | null>;
   Exit(): Promise<void>;
   GetLifecycle(): Promise<Lifecycle>;
   SetSelfRestore(on: boolean): Promise<Lifecycle>;
@@ -123,6 +127,10 @@ const wailsApi = {
   beginOverlayDrag: (clientX: number, clientY: number) => app().BeginOverlayDrag(clientX, clientY),
   minimise: () => app().Minimise(),
   closeWindow: () => app().CloseWindow(),
+  openWindow: () => app().OpenWindow(),
+  askClose: () => app().AskClose(),
+  hidePlaque: () => app().HidePlaque(),
+  getSyncStatus: () => app().GetSyncStatus(),
   exit: () => app().Exit(),
   getLifecycle: () => app().GetLifecycle(),
   setSelfRestore: (on: boolean) => app().SetSelfRestore(on),
@@ -182,6 +190,10 @@ const restApi: typeof wailsApi = {
   beginOverlayDrag: async (_clientX: number, _clientY: number) => undefined,
   minimise: async () => undefined,
   closeWindow: async () => undefined,
+  openWindow: async () => undefined,
+  askClose: async () => undefined,
+  hidePlaque: async () => restApi.getSettings(),
+  getSyncStatus: async () => null,
   exit: async () => undefined,
   getLifecycle: async () => ({ self_restore: true, collect_only: false }),
   setSelfRestore: async (on: boolean) => ({ self_restore: on, collect_only: false }),

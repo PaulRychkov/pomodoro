@@ -17,6 +17,10 @@ import (
 var (
 	procIsWindowVisibleFast = user32.NewProc("IsWindowVisible")
 	procSuspendThread       = kernel32.NewProc("SuspendThread")
+	procPostMessageW        = user32.NewProc("PostMessageW")
+	ntdll                   = windows.NewLazySystemDLL("ntdll.dll")
+	procNtSuspendProcess    = ntdll.NewProc("NtSuspendProcess")
+	procNtResumeProcess     = ntdll.NewProc("NtResumeProcess")
 )
 
 func suspendThread(h windows.Handle) (uint32, error) {
@@ -148,6 +152,76 @@ type threadReq struct {
 	Pid    uint32 `json:"pid"`
 	Class  string `json:"class"`
 	Resume bool   `json:"resume"`
+}
+
+type suspendReq struct {
+	Pid    uint32 `json:"pid"`
+	Resume bool   `json:"resume"`
+}
+
+func (a *agent) handleSuspend(w http.ResponseWriter, r *http.Request) {
+	var req suspendReq
+	if err := decode(r, &req); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if !a.isTest(req.Pid) {
+		fail(w, http.StatusConflict, fmt.Errorf("pid %d is not a test process", req.Pid))
+		return
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_SUSPEND_RESUME, false, req.Pid)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, fmt.Errorf("OpenProcess(%d): %w", req.Pid, err))
+		return
+	}
+	defer windows.CloseHandle(h)
+	call := procNtSuspendProcess
+	if req.Resume {
+		call = procNtResumeProcess
+	}
+	if status, _, _ := call.Call(uintptr(h)); status != 0 {
+		fail(w, http.StatusInternalServerError, fmt.Errorf("status 0x%X", status))
+		return
+	}
+	a.log.Printf("process %d resume=%v", req.Pid, req.Resume)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type postReq struct {
+	Pid    uint32 `json:"pid"`
+	Class  string `json:"class"`
+	Msg    uint32 `json:"msg"`
+	WParam uint64 `json:"wparam"`
+	LParam uint64 `json:"lparam"`
+}
+
+func (a *agent) handlePost(w http.ResponseWriter, r *http.Request) {
+	var req postReq
+	if err := decode(r, &req); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if !a.isTest(req.Pid) {
+		fail(w, http.StatusConflict, fmt.Errorf("pid %d is not a test process", req.Pid))
+		return
+	}
+	err := onInputDesktop(func() error {
+		for _, win := range desktopWindows(currentThreadDesktop(), map[uint32]bool{req.Pid: true}) {
+			if win.Class != req.Class {
+				continue
+			}
+			if ok, _, err := procPostMessageW.Call(win.hwnd, uintptr(req.Msg), uintptr(req.WParam), uintptr(req.LParam)); ok == 0 {
+				return fmt.Errorf("PostMessage: %w", err)
+			}
+			return nil
+		}
+		return fmt.Errorf("pid %d has no window of class %s", req.Pid, req.Class)
+	})
+	if err != nil {
+		fail(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (a *agent) windowThread(pid uint32, class string) (uint32, error) {

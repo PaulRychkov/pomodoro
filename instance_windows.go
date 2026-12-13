@@ -15,12 +15,16 @@ const (
 	errorAlreadyExists   = syscall.Errno(183)
 	instanceMutexPrefix  = `Local\`
 	instanceMutexPostfix = "-alive"
+	sightGrid            = 6
+	gaRoot               = 2
 )
 
 var (
 	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
 	procCreateMutexW             = kernel32.NewProc("CreateMutexW")
 	procAllowSetForegroundWindow = user32.NewProc("AllowSetForegroundWindow")
+	procWindowFromPoint          = user32.NewProc("WindowFromPoint")
+	procGetAncestor              = user32.NewProc("GetAncestor")
 )
 
 func claimInstance(id string) (running bool) {
@@ -47,7 +51,31 @@ func windowShown() bool {
 
 func windowInSight() bool {
 	hwnd := ownWindow()
-	return hwnd != 0 && windowShown() && !isIconic(hwnd)
+	if hwnd == 0 || !windowShown() || isIconic(hwnd) {
+		return false
+	}
+	r, ok := windowRect(hwnd)
+	if !ok {
+		return true
+	}
+	stepX, stepY := (r.Right-r.Left)/sightGrid, (r.Bottom-r.Top)/sightGrid
+	for i := int32(0); i < sightGrid; i++ {
+		for j := int32(0); j < sightGrid; j++ {
+			if rootWindowAt(winPoint{X: r.Left + stepX*i + stepX/2, Y: r.Top + stepY*j + stepY/2}) == hwnd {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rootWindowAt(p winPoint) uintptr {
+	hit, _, _ := procWindowFromPoint.Call(uintptr(uint32(p.X)) | uintptr(uint32(p.Y))<<32)
+	if hit == 0 {
+		return 0
+	}
+	root, _, _ := procGetAncestor.Call(hit, gaRoot)
+	return root
 }
 
 func hideWindow() {

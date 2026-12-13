@@ -54,6 +54,10 @@ const (
 	wmChar             = 0x0102
 	wmTimer            = 0x0113
 	wmLButtonDown      = 0x0201
+	wmCopyData         = 0x004A
+	trayData           = 1
+	trayAdd            = 0
+	trayDelete         = 2
 	swShow             = 5
 	dtWordBreak        = 0x0010
 	transparentBk      = 1
@@ -99,6 +103,24 @@ type paintStruct struct {
 
 type winRect struct{ Left, Top, Right, Bottom int32 }
 
+type copyData struct {
+	Kind uintptr
+	Size uint32
+	Data unsafe.Pointer
+}
+
+type trayIcon struct {
+	Signature uint32
+	Action    uint32
+	Size      uint32
+	Hwnd      uint32
+	ID        uint32
+	Flags     uint32
+	Callback  uint32
+	Icon      uint32
+	Tip       [128]uint16
+}
+
 type state struct {
 	colors  []uint32
 	current int
@@ -134,6 +156,8 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		_, _, _ = procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&ptr[0])), uintptr(len(ptr)-1), uintptr(unsafe.Pointer(&rc)), dtWordBreak)
 		_, _, _ = procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		return 0
+	case wmCopyData:
+		return noteTrayIcon(hwnd, lParam)
 	case wmChar:
 		app.typed = append(app.typed, rune(wParam))
 		if len(app.typed) > 400 {
@@ -160,6 +184,26 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	}
 	r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(message), wParam, lParam)
 	return r
+}
+
+func noteTrayIcon(hwnd, lParam uintptr) uintptr {
+	cd := *(**copyData)(unsafe.Pointer(&lParam))
+	if cd == nil || cd.Kind != trayData || uintptr(cd.Size) < unsafe.Sizeof(trayIcon{}) {
+		return 0
+	}
+	icon := (*trayIcon)(cd.Data)
+	text := ""
+	switch icon.Action {
+	case trayAdd:
+		text = fmt.Sprintf("tray id=%d callback=%d icon=%v tip=%s", icon.ID, icon.Callback, icon.Icon != 0, windows.UTF16ToString(icon.Tip[:]))
+	case trayDelete:
+		text = "tray empty"
+	default:
+		return 1
+	}
+	ptr, _ := windows.UTF16PtrFromString(text)
+	_, _, _ = procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(ptr)))
+	return 1
 }
 
 func main() {

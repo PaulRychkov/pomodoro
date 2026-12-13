@@ -198,6 +198,8 @@ func (a *agent) routes() http.Handler {
 	mux.HandleFunc("POST /kill", a.handleKill)
 	mux.HandleFunc("POST /observe", a.handleObserve)
 	mux.HandleFunc("POST /thread", a.handleThread)
+	mux.HandleFunc("POST /post", a.handlePost)
+	mux.HandleFunc("POST /suspend", a.handleSuspend)
 	mux.HandleFunc("GET /processes", a.handleProcesses)
 	mux.HandleFunc("GET /stacks", func(w http.ResponseWriter, _ *http.Request) {
 		buf := make([]byte, 1<<20)

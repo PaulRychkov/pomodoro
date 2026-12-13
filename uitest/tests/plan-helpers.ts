@@ -184,8 +184,7 @@ export function planSlots(page: Page): Locator {
 }
 
 export async function saveSettings(page: Page): Promise<void> {
-  await page.getByTestId("settings-save").click();
-  await expect(page.getByTestId("settings-status")).toHaveText("Сохранено");
+  await expect(page.getByTestId("settings-status")).toHaveAttribute("data-state", /^(saved|idle)$/);
   await expect(page.getByTestId("settings-error")).toHaveCount(0);
 }
 

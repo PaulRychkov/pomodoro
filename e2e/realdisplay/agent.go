@@ -179,6 +179,14 @@ func (a *Agent) Thread(pid int, class string, resume bool) error {
 	return a.do(http.MethodPost, "/thread", map[string]any{"pid": pid, "class": class, "resume": resume}, nil)
 }
 
+func (a *Agent) Post(pid int, class string, msg uint32, wparam, lparam uint64) error {
+	return a.do(http.MethodPost, "/post", map[string]any{"pid": pid, "class": class, "msg": msg, "wparam": wparam, "lparam": lparam}, nil)
+}
+
+func (a *Agent) Suspend(pid int, resume bool) error {
+	return a.do(http.MethodPost, "/suspend", map[string]any{"pid": pid, "resume": resume}, nil)
+}
+
 type TestProcess struct {
 	Pid  int    `json:"pid"`
 	Path string `json:"path"`

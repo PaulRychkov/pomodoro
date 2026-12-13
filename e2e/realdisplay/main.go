@@ -39,6 +39,8 @@ type T struct {
 	app     *App
 	fakes   []*FakeWin
 	shots   int
+
+	hubReady bool
 }
 
 type failNow struct{}
@@ -185,6 +187,7 @@ func (b *Bench) runCase(c Case, pass int) CaseResult {
 	_ = os.MkdirAll(t.dir, 0o755)
 	b.cleanup()
 	b.Tasks.Reset()
+	b.Hub.Link.Mend()
 	fmt.Printf("[pass %d] %s — %s\n", pass, c.ID, c.Title)
 	func() {
 		defer func() {
@@ -205,6 +208,9 @@ func (b *Bench) runCase(c Case, pass int) CaseResult {
 		}
 	}
 	b.cleanup()
+	if t.hubReady {
+		b.Hub.Drop(t.hubDatabase(true, ""))
+	}
 	res := CaseResult{ID: c.ID, Title: c.Title, Status: "pass", Seconds: time.Since(t.start).Seconds(), Failures: t.fails, Notes: t.notes, Metrics: t.metrics, Dir: t.dir}
 	if len(t.fails) > 0 {
 		res.Status = "fail"

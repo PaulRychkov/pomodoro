@@ -75,6 +75,13 @@ export interface ActivityConfig {
   auto_focus: boolean;
   auto_break: boolean;
   browser_history?: boolean;
+  plaque?: boolean;
+}
+
+export interface SyncStatus {
+  url: string;
+  last_ok: string;
+  last_error: string;
 }
 
 export type ActivityKind = "useful" | "unplanned" | "rest" | "idle" | "remote" | "unknown";

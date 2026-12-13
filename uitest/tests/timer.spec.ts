@@ -323,10 +323,6 @@ test.describe("настройки", () => {
       .or(page.locator("section").filter({ has: page.getByRole("heading", { name: "Длительности" }) }).locator("input[type=number]").first());
     await expect(focus).toHaveValue("25");
     await focus.fill("20");
-    await page
-      .getByTestId("settings-save")
-      .or(page.getByRole("button", { name: "Сохранить настройки" }))
-      .click();
     await expect(page.getByText("Сохранено")).toBeVisible();
     expect((await getSettings(request)).focus_duration_seconds).toBe(1200);
 

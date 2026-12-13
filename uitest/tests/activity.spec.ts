@@ -21,20 +21,34 @@ test.describe("активность на ноутбуке", () => {
 
     await page.getByTestId("set-activity-autofocus").click();
     await expect(page.getByTestId("set-activity-track")).toHaveAttribute("data-checked", "true");
+    await expect(page.getByTestId("set-activity-plaque")).toHaveAttribute("data-checked", "true");
     await page.getByTestId("set-activity-autobreak").click();
-    await page.getByTestId("settings-save").click();
     await expect.poll(async () => (await getSettings(request)).activity).toEqual({ track: true, auto_focus: true, auto_break: true, browser_history: true });
 
     await page.getByTestId("set-activity-track").click();
     await expect(page.getByTestId("set-activity-autofocus")).toHaveAttribute("data-checked", "false");
     await expect(page.getByTestId("set-activity-autobreak")).toHaveAttribute("data-checked", "false");
-    await page.getByTestId("settings-save").click();
     await expect.poll(async () => (await getSettings(request)).activity).toEqual({ track: false, auto_focus: false, auto_break: false, browser_history: true });
 
     await page.getByTestId("set-activity-browser-history").click();
     await expect(page.getByTestId("set-activity-browser-history")).toHaveAttribute("data-checked", "false");
-    await page.getByTestId("settings-save").click();
     await expect.poll(async () => (await getSettings(request)).activity).toEqual({ track: false, auto_focus: false, auto_break: false, browser_history: false });
+  });
+
+  test("плашка выключается отдельно, при выключенных автостартах приложение только собирает данные", async ({ page, request }) => {
+    await reset(request, { now: "10:00", settings: { activity: { track: true, auto_focus: true, auto_break: true, browser_history: true } } });
+    const ui = new PomodoroPage(page);
+    await ui.open();
+    await ui.navSettings.click();
+    const plaque = page.getByTestId("set-activity-plaque");
+    await expect(plaque).toHaveAttribute("data-checked", "true");
+    await plaque.click();
+    await expect.poll(async () => (await getSettings(request)).activity).toEqual({ track: true, auto_focus: true, auto_break: true, browser_history: true, plaque: false });
+    await expect(page.getByTestId("only-collects")).toHaveCount(0);
+    await page.getByTestId("set-activity-autofocus").click();
+    await page.getByTestId("set-activity-autobreak").click();
+    await expect(page.getByTestId("only-collects")).toBeVisible();
+    await expect.poll(async () => (await getSettings(request)).activity).toEqual({ track: true, auto_focus: false, auto_break: false, browser_history: true, plaque: false });
   });
 
   test("отчёт дня: полезное, отдых и неактивный экран с паузой помидора", async ({ page, request }) => {

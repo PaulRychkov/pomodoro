@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Music, Play, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { api, isDesktop, playChime } from "../api";
 import { androidHost, type LifecycleControl } from "../lifecycle";
+import { useSettingsForm, type SaveState } from "../settingsForm";
 import AppSection from "./AppSection";
-import { fmtClock, parseClock } from "../time";
-import type { ActivityConfig, Preset, ScheduleEntry, Settings } from "../types";
+import { NumberInput, NumberRow, SliderRow, TimeInput, Toggle } from "./Fields";
+import type { ActivityConfig, OverlayConfig, Preset, ScheduleEntry, Settings } from "../types";
 
 const DEFAULT_DAY_START = 360;
 const DEFAULT_DAY_END = 1200;
@@ -134,211 +135,166 @@ interface SettingsViewProps {
   onSaved: (s: Settings) => void;
 }
 
-function Toggle({
-  checked,
-  onChange,
-  label,
-  testid,
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  label: string;
-  testid: string;
-}) {
-  return (
-    <label className="flex cursor-pointer items-center justify-between gap-4 py-1">
-      <span className="text-sm">{label}</span>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        data-testid={testid}
-        data-checked={checked}
-        onClick={() => onChange(!checked)}
-        className={
-          "relative h-6 w-11 rounded-full transition " + (checked ? "bg-primary" : "bg-slate-300")
-        }
-      >
-        <span
-          className={
-            "absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all " +
-            (checked ? "left-[22px]" : "left-0.5")
-          }
-        />
-      </button>
-    </label>
-  );
-}
-
-function MinutesInput({
-  value,
-  onChange,
-  label,
-  testid,
-}: {
-  value: number;
-  onChange: (seconds: number) => void;
-  label: string;
-  testid: string;
-}) {
-  return (
-    <label className="flex items-center justify-between gap-4 py-1">
-      <span className="text-sm">{label}</span>
-      <div className="flex items-center gap-2">
-        <input
-          type="number"
-          data-testid={testid}
-          min={1}
-          max={180}
-          className="w-20 rounded-xl border border-slate-200 px-3 py-1.5 text-right text-sm outline-none focus:border-primary"
-          value={Math.round(value / 60)}
-          onChange={(e) => onChange(Math.min(180, Math.max(1, Number(e.target.value) || 1)) * 60)}
-        />
-        <span className="w-8 text-xs text-muted">мин</span>
-      </div>
-    </label>
-  );
-}
-
-function TimeInput({
-  value,
-  onChange,
-  label,
-  testid,
-  invalid,
-}: {
-  value: number;
-  onChange: (minutes: number) => void;
-  label: string;
-  testid: string;
-  invalid?: boolean;
-}) {
-  const shown = fmtClock(Math.min(value, 1439));
-  const [text, setText] = useState(shown);
-
-  useEffect(() => {
-    setText((t) => (parseClock(t) === Math.min(value, 1439) ? t : shown));
-  }, [value, shown]);
-
-  return (
-    <label className="flex items-center justify-between gap-4 py-1">
-      <span className="text-sm">{label}</span>
-      <input
-        type="time"
-        data-testid={testid}
-        aria-invalid={invalid ? true : undefined}
-        className={
-          "w-36 rounded-xl border px-2.5 py-1.5 text-right text-sm outline-none focus:border-primary " +
-          (invalid ? "border-danger" : "border-slate-200")
-        }
-        value={text}
-        onChange={(e) => {
-          setText(e.target.value);
-          const m = parseClock(e.target.value);
-          if (m != null) onChange(m);
-        }}
-      />
-    </label>
-  );
-}
+const card = "rounded-2xl bg-surface p-4 shadow-sm sm:p-5";
+const heading = "text-sm font-semibold uppercase tracking-wide text-muted";
+const numberBox =
+  "w-20 rounded-xl border border-slate-200 px-3 py-1.5 text-right text-sm outline-none focus:border-primary aria-[invalid]:border-danger";
 
 function activityOf(s: Settings): ActivityConfig {
   return s.activity ?? { track: false, auto_focus: false, auto_break: false, browser_history: true };
 }
 
-export default function SettingsView({ settings, lifecycle, onSaved }: SettingsViewProps) {
-  const [form, setForm] = useState<Settings>(settings);
-  const [status, setStatus] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+function showsPlaque(a: ActivityConfig): boolean {
+  return a.track && (a.plaque ?? (a.auto_focus || a.auto_break));
+}
 
-  const knownSettings = useRef(JSON.stringify(settings));
-  useEffect(() => {
-    const key = JSON.stringify(settings);
-    if (key !== knownSettings.current) {
-      knownSettings.current = key;
-      setForm(settings);
+function SaveStatus({ save }: { save: SaveState }) {
+  if (save.kind === "failed") {
+    return (
+      <p data-testid="settings-error" role="alert" className="text-sm text-danger lg:col-span-2" title={save.error}>
+        Не сохранилось: {save.error}
+      </p>
+    );
+  }
+  const text = { idle: "Изменения применяются сразу", saving: "Сохраняю…", saved: "Сохранено" }[save.kind];
+  return (
+    <p data-testid="settings-status" data-state={save.kind} className={"text-sm lg:col-span-2 " + (save.kind === "saved" ? "text-success" : "text-muted")}>
+      {text}
+    </p>
+  );
+}
+
+function DayBounds({ start, end, onChange }: { start: number; end: number; onChange: (start: number, end: number) => void }) {
+  const [draft, setDraft] = useState<{ start: number; end: number } | null>(null);
+  const shown = draft ?? { start, end };
+  const error = shown.end - shown.start < MIN_DAY_MINUTES ? "Конец дня должен быть минимум на 30 минут позже начала" : null;
+  const edit = (next: { start: number; end: number }) => {
+    if (next.end - next.start < MIN_DAY_MINUTES) {
+      setDraft(next);
+      return;
     }
-  }, [settings]);
-
-  const patch = (p: Partial<Settings>) => setForm((f) => ({ ...f, ...p }));
-
-  const dayStart = form.day_start_minutes ?? DEFAULT_DAY_START;
-  const dayEnd = form.day_end_minutes ?? DEFAULT_DAY_END;
-  const dayError =
-    dayEnd - dayStart < MIN_DAY_MINUTES ? "Конец дня должен быть минимум на 30 минут позже начала" : null;
-
-  const save = () => {
-    if (dayError) return;
-    api
-      .saveSettings(form)
-      .then((saved) => {
-        onSaved(saved);
-        setError(null);
-        setStatus("Сохранено");
-        window.setTimeout(() => setStatus(null), 1500);
-      })
-      .catch((e) => {
-        setStatus(null);
-        setError(String(e));
-      });
+    setDraft(null);
+    onChange(next.start, next.end);
   };
+  return (
+    <>
+      <TimeInput testid="set-day-start" label="Начало дня" value={shown.start} invalid={error != null} onChange={(v) => edit({ ...shown, start: v })} />
+      <TimeInput testid="set-day-end" label="Конец дня" value={shown.end} invalid={error != null} onChange={(v) => edit({ ...shown, end: v })} />
+      {error && (
+        <p data-testid="settings-day-error" role="alert" className="mt-1 text-xs text-danger">
+          {error}. Пока сохранены прежние границы.
+        </p>
+      )}
+    </>
+  );
+}
 
-  const setBlock = (i: number, v: number) => {
-    const blocks = [...form.day_blocks];
-    blocks[i] = Math.min(16, Math.max(1, v || 1));
-    patch({ day_blocks: blocks });
-  };
+export default function SettingsView({ settings, lifecycle, onSaved }: SettingsViewProps) {
+  const { form, change, save } = useSettingsForm(settings, onSaved);
+
+  const patch = (p: Partial<Settings>, typing = false) => change((s) => ({ ...s, ...p }), typing);
+  const patchActivity = (edit: (a: ActivityConfig) => Partial<ActivityConfig>) =>
+    change((s) => ({ ...s, activity: { ...activityOf(s), ...edit(activityOf(s)) } }));
+  const patchOverlay = (p: Partial<OverlayConfig>, typing = false) =>
+    change((s) => ({ ...s, overlay: { ...s.overlay, ...p } }), typing);
+  const setBlock = (i: number, v: number) =>
+    change((s) => ({ ...s, day_blocks: s.day_blocks.map((b, j) => (j === i ? v : b)) }), true);
+
+  const activity = activityOf(form);
+  const plaque = showsPlaque(activity);
+  const onlyCollects = activity.track && !activity.auto_focus && !activity.auto_break && !plaque;
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <SaveStatus save={save} />
       {androidHost && <AppSection lifecycle={lifecycle} />}
-      <section className="rounded-2xl bg-surface p-4 shadow-sm sm:p-5">
-        <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">Длительности</h2>
-        <MinutesInput testid="set-focus" label="Фокус" value={form.focus_duration_seconds} onChange={(v) => patch({ focus_duration_seconds: v })} />
-        <MinutesInput testid="set-short" label="Короткий перерыв" value={form.short_break_seconds} onChange={(v) => patch({ short_break_seconds: v })} />
-        <MinutesInput testid="set-long" label="Длинный перерыв" value={form.long_break_seconds} onChange={(v) => patch({ long_break_seconds: v })} />
+      <section className={card}>
+        <h2 className={"mb-3 " + heading}>Длительности</h2>
+        {(
+          [
+            ["set-focus", "Фокус", "focus_duration_seconds"],
+            ["set-short", "Короткий перерыв", "short_break_seconds"],
+            ["set-long", "Длинный перерыв", "long_break_seconds"],
+          ] as const
+        ).map(([testid, label, field]) => (
+          <NumberRow key={field} label={label} unit="мин">
+            <NumberInput
+              testid={testid}
+              className={numberBox}
+              min={1}
+              max={180}
+              value={Math.round(form[field] / 60)}
+              onChange={(v) => patch({ [field]: v * 60 }, true)}
+            />
+          </NumberRow>
+        ))}
         <div className="mt-3 border-t border-slate-100 pt-3">
-          <Toggle testid="set-autostart-break" label="Автостарт перерыва" checked={form.auto_start_break} onChange={(v) => patch({ auto_start_break: v })} />
-          <Toggle testid="set-autostart-focus" label="Автостарт фокуса" checked={form.auto_start_focus} onChange={(v) => patch({ auto_start_focus: v })} />
+          <Toggle
+            testid="set-autostart-break"
+            label="Автостарт перерыва"
+            hint="после завершённого помидора"
+            checked={form.auto_start_break}
+            onChange={(v) => patch({ auto_start_break: v })}
+          />
+          <Toggle
+            testid="set-autostart-focus"
+            label="Автостарт фокуса"
+            hint="сразу после перерыва"
+            checked={form.auto_start_focus}
+            onChange={(v) => patch({ auto_start_focus: v })}
+          />
         </div>
       </section>
 
-      <section data-testid="activity-section" className="rounded-2xl bg-surface p-4 shadow-sm sm:p-5">
-        <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-muted">Активность на ноутбуке</h2>
+      <section data-testid="activity-section" className={card}>
+        <h2 className={"mb-1 " + heading}>Активность на ноутбуке</h2>
         <p className="mb-2 text-xs text-muted">
           Агент смотрит активное окно и экран, понимает, чем вы заняты, и ведёт статистику. Удалённый рабочий стол считается
-          работой и не снимается. Без действий мышью и клавиатурой помидор встаёт на паузу.
+          работой и не снимается.
         </p>
         <Toggle
           testid="set-activity-track"
           label="Следить за активностью"
-          checked={Boolean(form.activity?.track)}
-          onChange={(v) =>
-            patch({ activity: v ? { ...activityOf(form), track: true } : { ...activityOf(form), track: false, auto_focus: false, auto_break: false } })
-          }
+          checked={activity.track}
+          onChange={(v) => patchActivity(() => (v ? { track: true } : { track: false, auto_focus: false, auto_break: false }))}
         />
         <Toggle
           testid="set-activity-autofocus"
           label="Автостарт помидоров по активности"
-          checked={Boolean(form.activity?.auto_focus)}
-          onChange={(v) => patch({ activity: { ...activityOf(form), auto_focus: v, track: v || Boolean(form.activity?.track) } })}
+          hint="после минуты полезной работы по плану"
+          checked={activity.auto_focus}
+          onChange={(v) => patchActivity((a) => ({ auto_focus: v, track: v || a.track }))}
         />
         <Toggle
           testid="set-activity-autobreak"
           label="Автостарт перерывов по активности"
-          checked={Boolean(form.activity?.auto_break)}
-          onChange={(v) => patch({ activity: { ...activityOf(form), auto_break: v, track: v || Boolean(form.activity?.track) } })}
+          hint="когда во время помидора начался отдых или нет действий"
+          checked={activity.auto_break}
+          onChange={(v) => patchActivity((a) => ({ auto_break: v, track: v || a.track }))}
+        />
+        <Toggle
+          testid="set-activity-plaque"
+          label="Показывать плашку отдыха"
+          hint="маленький счётчик поверх окон, когда идёт отдых"
+          checked={plaque}
+          onChange={(v) => patchActivity((a) => ({ plaque: v, track: v || a.track }))}
         />
         <Toggle
           testid="set-activity-browser-history"
-          label="Собирать историю браузера (Google-аккаунт, YouTube)"
-          checked={form.activity?.browser_history !== false}
-          onChange={(v) => patch({ activity: { ...activityOf(form), browser_history: v } })}
+          label="Собирать историю браузера"
+          hint="Google-аккаунт и YouTube"
+          checked={activity.browser_history !== false}
+          onChange={(v) => patchActivity(() => ({ browser_history: v }))}
         />
+        {onlyCollects && (
+          <p data-testid="only-collects" className="mt-2 rounded-xl bg-canvas px-3 py-2 text-xs text-muted">
+            Сейчас приложение только собирает данные: само ничего не запускает, не ставит на паузу и не показывает.
+          </p>
+        )}
       </section>
 
-      <section className="rounded-2xl bg-surface p-4 shadow-sm sm:p-5">
-        <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-muted">Блоки дня</h2>
+      <section className={card}>
+        <h2 className={"mb-1 " + heading}>Блоки дня</h2>
         <p className="mb-3 text-xs text-muted">
           Блоки задают ритм длинных перерывов: внутри блока — короткие перерывы, после каждого блока — длинный. Сколько
           помидоров будет в дне, определяют границы дня (раздел «План дня»), а не блоки.
@@ -351,15 +307,14 @@ export default function SettingsView({ settings, lifecycle, onSaved }: SettingsV
               data-index={i}
               className="flex items-center gap-1 rounded-xl border border-slate-200 px-2 py-1"
             >
-              <input
-                data-testid="set-block"
-                data-index={i}
-                type="number"
+              <NumberInput
+                testid="set-block"
+                index={i}
+                className="w-12 text-center text-sm outline-none"
                 min={1}
                 max={16}
-                className="w-12 text-center text-sm outline-none"
                 value={b}
-                onChange={(e) => setBlock(i, Number(e.target.value))}
+                onChange={(v) => setBlock(i, v)}
               />
               <button
                 data-testid="set-block-remove"
@@ -367,7 +322,7 @@ export default function SettingsView({ settings, lifecycle, onSaved }: SettingsV
                 className="text-muted hover:text-danger disabled:opacity-30"
                 title="Удалить блок"
                 disabled={form.day_blocks.length <= 1}
-                onClick={() => patch({ day_blocks: form.day_blocks.filter((_, j) => j !== i) })}
+                onClick={() => change((s) => ({ ...s, day_blocks: s.day_blocks.filter((_, j) => j !== i) }))}
               >
                 <Trash2 size={14} />
               </button>
@@ -377,49 +332,39 @@ export default function SettingsView({ settings, lifecycle, onSaved }: SettingsV
             data-testid="set-block-add"
             className="flex items-center gap-1 rounded-xl border border-dashed border-slate-300 px-3 py-1.5 text-sm text-muted hover:border-primary hover:text-primary-dark disabled:opacity-30"
             disabled={form.day_blocks.length >= 24}
-            onClick={() => patch({ day_blocks: [...form.day_blocks, 4] })}
+            onClick={() => change((s) => ({ ...s, day_blocks: [...s.day_blocks, 4] }))}
           >
             <Plus size={14} /> блок
           </button>
         </div>
       </section>
 
-      <section className="rounded-2xl bg-surface p-4 shadow-sm sm:p-5">
-        <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-muted">План дня</h2>
+      <section className={card}>
+        <h2 className={"mb-1 " + heading}>План дня</h2>
         <p className="mb-3 text-xs text-muted">
-          Активный день: все помидоры плана раскладываются только внутри этих границ. Задачи с фиксированным временем и
-          помидорами — окна (например, «Работа»); другие задачи могут занять лишь оставшуюся долю помидоров окна,
-          равномерно. События без помидоров (обед, спортзал) вырезаются из дня.
+          Активный день: все помидоры плана раскладываются только внутри этих границ, и сами помидоры запускаются только в них.
+          Задачи с фиксированным временем и помидорами — окна (например, «Работа»); другие задачи могут занять лишь оставшуюся
+          долю помидоров окна, равномерно. События без помидоров (обед, спортзал) вырезаются из дня.
         </p>
-        <TimeInput testid="set-day-start" label="Начало дня" value={dayStart} invalid={dayError != null} onChange={(v) => patch({ day_start_minutes: v })} />
-        <TimeInput testid="set-day-end" label="Конец дня" value={dayEnd} invalid={dayError != null} onChange={(v) => patch({ day_end_minutes: v })} />
-        {dayError && (
-          <p data-testid="settings-day-error" role="alert" className="mt-1 text-xs text-danger">
-            {dayError}
-          </p>
-        )}
-        <label className="mt-1 flex items-center justify-between gap-4 py-1">
-          <span className="min-w-0">
-            <span className="block text-sm">Доля помидоров задаче окна</span>
-            <span className="block text-xs text-muted">остальное — другим задачам, равномерно</span>
-          </span>
-          <div className="flex shrink-0 items-center gap-2">
-            <input
-              type="number"
-              data-testid="set-share"
-              min={0}
-              max={100}
-              className="w-20 rounded-xl border border-slate-200 px-3 py-1.5 text-right text-sm outline-none focus:border-primary"
-              value={form.window_share_percent}
-              onChange={(e) => patch({ window_share_percent: Math.min(100, Math.max(0, Number(e.target.value) || 0)) })}
-            />
-            <span className="w-8 text-xs text-muted">%</span>
-          </div>
-        </label>
+        <DayBounds
+          start={form.day_start_minutes ?? DEFAULT_DAY_START}
+          end={form.day_end_minutes ?? DEFAULT_DAY_END}
+          onChange={(start, end) => patch({ day_start_minutes: start, day_end_minutes: end }, true)}
+        />
+        <NumberRow label="Доля помидоров задаче окна" hint="остальное — другим задачам, равномерно" unit="%">
+          <NumberInput
+            testid="set-share"
+            className={numberBox}
+            min={0}
+            max={100}
+            value={form.window_share_percent}
+            onChange={(v) => patch({ window_share_percent: v }, true)}
+          />
+        </NumberRow>
       </section>
 
-      <section className="rounded-2xl bg-surface p-4 shadow-sm sm:p-5">
-        <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">Звук</h2>
+      <section className={card}>
+        <h2 className={"mb-3 " + heading}>Звук</h2>
         <Toggle testid="set-sound" label="Звук окончания" checked={form.sound_enabled} onChange={(v) => patch({ sound_enabled: v })} />
         <div className="mt-2 flex items-center gap-2 text-sm">
           <Music size={15} className="text-muted" />
@@ -439,9 +384,7 @@ export default function SettingsView({ settings, lifecycle, onSaved }: SettingsV
               api
                 .chooseSoundFile()
                 .then((path) => {
-                  if (path) {
-                    patch({ sound_file: path });
-                  }
+                  if (path) patch({ sound_file: path });
                 })
                 .catch(() => undefined);
             }}
@@ -459,129 +402,65 @@ export default function SettingsView({ settings, lifecycle, onSaved }: SettingsV
           <button
             data-testid="set-sound-test"
             className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-sm hover:border-primary"
-            onClick={() => playChime(settings.sound_file)}
+            onClick={() => playChime(form.sound_file)}
           >
             <Play size={14} /> Проверить
           </button>
         </div>
-        <p className="mt-2 text-xs text-muted">Свой файл начнёт играть после сохранения настроек.</p>
       </section>
 
-      <section data-testid="overlay-section" className={"rounded-2xl bg-surface p-4 shadow-sm sm:p-5 " + (isDesktop ? "" : "hidden")}>
-        <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">Оверлей</h2>
-        <label className="block py-1">
-          <div className="mb-1 flex justify-between text-sm">
-            <span>Размер круга</span>
-            <span className="text-muted">{form.overlay.size}px</span>
-          </div>
-          <input
-            type="range"
-            min={60}
-            max={600}
-            step={10}
-            className="w-full accent-[#00ADD8]"
-            data-testid="set-overlay-size"
-            value={form.overlay.size}
-            onChange={(e) => patch({ overlay: { ...form.overlay, size: Number(e.target.value) } })}
-          />
-        </label>
-        <label className="block py-1">
-          <div className="mb-1 flex justify-between text-sm">
-            <span>Размер цифр</span>
-            <span className="text-muted">{form.overlay.digits_size}px</span>
-          </div>
-          <input
-            type="range"
-            min={12}
-            max={160}
-            step={2}
-            className="w-full accent-[#00ADD8]"
-            data-testid="set-overlay-digits-size"
-            value={form.overlay.digits_size}
-            onChange={(e) => patch({ overlay: { ...form.overlay, digits_size: Number(e.target.value) } })}
-          />
-        </label>
-        <label className="block py-1">
-          <div className="mb-1 flex justify-between text-sm">
-            <span>Прозрачность круга</span>
-            <span className="text-muted">{Math.round(form.overlay.circle_opacity * 100)}%</span>
-          </div>
-          <input
-            type="range"
+      <section data-testid="overlay-section" className={card + (isDesktop ? "" : " hidden")}>
+        <h2 className={"mb-3 " + heading}>Оверлей</h2>
+        <SliderRow
+          testid="set-overlay-size"
+          label="Размер круга"
+          shown={`${form.overlay.size}px`}
+          min={60}
+          max={600}
+          step={10}
+          value={form.overlay.size}
+          onChange={(v) => patchOverlay({ size: v }, true)}
+        />
+        <SliderRow
+          testid="set-overlay-digits-size"
+          label="Размер цифр"
+          shown={`${form.overlay.digits_size}px`}
+          min={12}
+          max={160}
+          step={2}
+          value={form.overlay.digits_size}
+          onChange={(v) => patchOverlay({ digits_size: v }, true)}
+        />
+        {(
+          [
+            ["set-overlay-circle-opacity", "Прозрачность круга", "circle_opacity"],
+            ["set-overlay-digits-opacity", "Прозрачность цифр", "digits_opacity"],
+            ["set-overlay-buttons-opacity", "Прозрачность кнопок", "buttons_opacity"],
+          ] as const
+        ).map(([testid, label, field]) => (
+          <SliderRow
+            key={field}
+            testid={testid}
+            label={label}
+            shown={`${Math.round(form.overlay[field] * 100)}%`}
             min={0.05}
             max={1}
             step={0.05}
-            className="w-full accent-[#00ADD8]"
-            data-testid="set-overlay-circle-opacity"
-            value={form.overlay.circle_opacity}
-            onChange={(e) => patch({ overlay: { ...form.overlay, circle_opacity: Number(e.target.value) } })}
+            value={form.overlay[field]}
+            onChange={(v) => patchOverlay({ [field]: v }, true)}
           />
-        </label>
-        <label className="block py-1">
-          <div className="mb-1 flex justify-between text-sm">
-            <span>Прозрачность цифр</span>
-            <span className="text-muted">{Math.round(form.overlay.digits_opacity * 100)}%</span>
-          </div>
-          <input
-            type="range"
-            min={0.05}
-            max={1}
-            step={0.05}
-            className="w-full accent-[#00ADD8]"
-            data-testid="set-overlay-digits-opacity"
-            value={form.overlay.digits_opacity}
-            onChange={(e) => patch({ overlay: { ...form.overlay, digits_opacity: Number(e.target.value) } })}
-          />
-        </label>
-        <label className="block py-1">
-          <div className="mb-1 flex justify-between text-sm">
-            <span>Прозрачность кнопок</span>
-            <span className="text-muted">{Math.round(form.overlay.buttons_opacity * 100)}%</span>
-          </div>
-          <input
-            type="range"
-            min={0.05}
-            max={1}
-            step={0.05}
-            className="w-full accent-[#00ADD8]"
-            data-testid="set-overlay-buttons-opacity"
-            value={form.overlay.buttons_opacity}
-            onChange={(e) => patch({ overlay: { ...form.overlay, buttons_opacity: Number(e.target.value) } })}
-          />
-        </label>
+        ))}
         <Toggle
           testid="set-overlay-show-time"
           label="Показывать цифры остатка"
           checked={form.overlay.show_time}
-          onChange={(v) => patch({ overlay: { ...form.overlay, show_time: v } })}
+          onChange={(v) => patchOverlay({ show_time: v })}
         />
       </section>
 
       <PresetsSection />
 
       {!androidHost && <AppSection lifecycle={lifecycle} />}
-
-      <div className="flex items-center gap-3 lg:col-span-2">
-        <button
-          data-testid="settings-save"
-          className="rounded-xl bg-primary px-6 py-2.5 text-sm font-medium text-white shadow hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-40"
-          disabled={dayError != null}
-          title={dayError ?? undefined}
-          onClick={save}
-        >
-          Сохранить настройки
-        </button>
-        {status && (
-          <span data-testid="settings-status" className="text-sm text-success">
-            {status}
-          </span>
-        )}
-        {error && (
-          <span data-testid="settings-error" className="max-w-md truncate text-sm text-danger" title={error}>
-            {error}
-          </span>
-        )}
-      </div>
     </div>
   );
 }

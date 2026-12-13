@@ -1,5 +1,8 @@
+import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, HelpCircle, XCircle } from "lucide-react";
+import { api, isDesktop } from "../api";
 import { androidHost, hasLifecycle, useChecks, type LifecycleControl, type PhoneCheck } from "../lifecycle";
+import type { SyncStatus } from "../types";
 
 const card = "rounded-2xl bg-surface p-4 shadow-sm sm:p-5 lg:col-span-2";
 const heading = "mb-3 text-sm font-semibold uppercase tracking-wide text-muted";
@@ -39,6 +42,34 @@ function PhoneChecks() {
         ))}
       </div>
     </section>
+  );
+}
+
+const SYNC_POLL_MS = 5000;
+
+function syncLine(s: SyncStatus): string {
+  const at = new Date(s.last_ok);
+  const last = at.getFullYear() > 2000 ? at.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+  if (s.last_error) {
+    return `Нет связи с сервером${last && `, последний обмен ${last}`}. Всё работает и сохраняется на ноутбуке, отправится само.`;
+  }
+  return last ? `Обмен с сервером: ${last}` : "Первый обмен с сервером ещё не закончился";
+}
+
+function SyncState() {
+  const [status, setStatus] = useState<SyncStatus | null>(null);
+  useEffect(() => {
+    if (!isDesktop) return;
+    const read = () => void api.getSyncStatus().then(setStatus).catch(() => undefined);
+    read();
+    const id = window.setInterval(read, SYNC_POLL_MS);
+    return () => window.clearInterval(id);
+  }, []);
+  if (!status) return null;
+  return (
+    <p data-testid="sync-state" data-ok={!status.last_error} className="mt-3 text-xs text-muted" title={status.last_error || status.url}>
+      {syncLine(status)}
+    </p>
   );
 }
 
@@ -86,6 +117,7 @@ export default function AppSection({ lifecycle }: { lifecycle: LifecycleControl 
             Выключить полностью
           </button>
         </div>
+        <SyncState />
       </section>
     </>
   );

@@ -280,9 +280,11 @@ type Report struct {
 	Raw json.RawMessage `json:"-"`
 }
 
-func (r *REST) Report() (Report, error) {
+func (r *REST) Report() (Report, error) { return r.ReportOf("") }
+
+func (r *REST) ReportOf(date string) (Report, error) {
 	var raw json.RawMessage
-	if err := r.do(http.MethodGet, "/api/v1/activity/report", nil, &raw); err != nil {
+	if err := r.do(http.MethodGet, "/api/v1/activity/report?date="+url.QueryEscape(date), nil, &raw); err != nil {
 		return Report{}, err
 	}
 	var out Report

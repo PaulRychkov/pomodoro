@@ -47,4 +47,9 @@ func TestCollectOnlyTracksWithoutPomodoros(t *testing.T) {
 	if got.AutoFocus || got.AutoBreak || !got.Track || !got.BrowserHistory {
 		t.Fatalf("collect only: %+v", got)
 	}
+	shown := true
+	cfg.Plaque = &shown
+	if got := (Lifecycle{CollectOnly: true}).tracking(cfg); got.ShowsPlaque() || !*cfg.Plaque {
+		t.Fatalf("the plaque in the collect-only mode: %+v, settings %v", got, *cfg.Plaque)
+	}
 }

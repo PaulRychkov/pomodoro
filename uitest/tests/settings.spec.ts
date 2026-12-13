@@ -68,30 +68,31 @@ test.describe("границы дня", () => {
     expectPlanValid(await readPlan(page), { dayStart: 7 * 60, dayEnd: 18 * 60, noAdjacentOthers: true });
   });
 
-  test("конец дня раньше начала + 30 минут: ошибка и заблокированное сохранение", async ({ page, request }, info) => {
+  test("конец дня раньше начала + 30 минут: ошибка, сохранённые границы не меняются", async ({ page, request }, info) => {
     const ui = await boot(request, page);
     await ui.gotoSettings();
-    const save = page.getByTestId("settings-save");
     const error = page.getByTestId("settings-day-error");
 
     await page.getByTestId("set-day-start").fill("07:00");
     await page.getByTestId("set-day-end").fill("07:20");
     await expect(error).toBeVisible();
     await expect(error).toContainText("минимум на 30 минут");
-    await expect(save).toBeDisabled();
     await expect(page.getByTestId("set-day-start")).toHaveAttribute("aria-invalid", "true");
     await expect(page.getByTestId("set-day-end")).toHaveAttribute("aria-invalid", "true");
     await expectNoHorizontalScroll(page, info);
+    await saveSettings(page);
     const stored = await getSettings(request);
-    expect(stored.day_start_minutes).toBe(6 * 60);
+    expect(stored.day_start_minutes).toBe(7 * 60);
     expect(stored.day_end_minutes).toBe(20 * 60);
 
     await page.getByTestId("set-day-end").fill("07:30");
     await expect(error).toHaveCount(0);
-    await expect(save).toBeEnabled();
+    await saveSettings(page);
+    expect((await getSettings(request)).day_end_minutes).toBe(7 * 60 + 30);
     await page.getByTestId("set-day-end").fill("06:00");
     await expect(error).toBeVisible();
-    await expect(save).toBeDisabled();
+    await saveSettings(page);
+    expect((await getSettings(request)).day_end_minutes).toBe(7 * 60 + 30);
 
     await page.getByTestId("set-day-end").fill("19:00");
     await expect(error).toHaveCount(0);

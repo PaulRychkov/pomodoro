@@ -53,24 +53,44 @@ func (t *T) hangFiles(app *App) []string {
 }
 
 func init() {
-	register("startup.db-later", "Startup without the database: the window shows at once, the core reconnects with backoff and comes alive when the database appears", func(t *T) {
-		dbDir := filepath.Join(t.runDir(), "later")
+	register("startup.local-db-busy", "Startup when the local database cannot be opened: the window shows at once, the app can be switched off from the loading screen, the core comes alive when the file is available", func(t *T) {
+		blocked := filepath.Join(t.runDir(), "blocked")
+		broken := map[string]string{"POMO_LOCAL_DB": filepath.Join(blocked, "local.db")}
+		block := func() {
+			if err := os.MkdirAll(t.runDir(), 0o755); err != nil {
+				t.Fatalf("run dir: %v", err)
+			}
+			if err := os.WriteFile(blocked, []byte("not a folder"), 0o644); err != nil {
+				t.Fatalf("blocked file: %v", err)
+			}
+		}
+		_ = os.RemoveAll(t.runDir())
+		block()
 		began := time.Now()
-		app := t.Launch(AppOpts{NoWait: true, Env: map[string]string{"POMO_DB_PATH": filepath.Join(dbDir, "test.db")}})
+		app := t.Launch(AppOpts{NoWait: true, Keep: true, Env: broken})
 		t.Metric("window_seconds", time.Since(began).Seconds())
 		t.Check(time.Since(began) < 15*time.Second, "window took %.1fs without a database", time.Since(began).Seconds())
-		t.Eventually(15*time.Second, "loading screen", func() (bool, string) {
-			var txt string
-			_ = app.CDP.Eval(`document.body.innerText`, &txt)
-			return strings.Contains(txt, "Ядро приложения запускается"), txt
-		})
+		loading := func() {
+			t.Eventually(15*time.Second, "loading screen", func() (bool, string) {
+				var txt string
+				_ = app.CDP.Eval(`document.body.innerText`, &txt)
+				return strings.Contains(txt, "Ядро приложения запускается") && app.Has("loading-exit"), txt
+			})
+		}
+		loading()
+		app.Click("loading-exit")
+		app.waitQuestion("exit")
+		app.Click("close-exit")
+		t.Eventually(15*time.Second, "process gone from the loading screen", func() (bool, string) { return !t.alive(app.Pid), "" })
+		app = t.Launch(AppOpts{NoWait: true, Keep: true, Env: broken})
+		loading()
 		t.Eventually(25*time.Second, "two failed attempts in the log", func() (bool, string) {
 			n := strings.Count(app.Log(), "backend init failed")
 			return n >= 2, fmt.Sprint(n)
 		})
 		t.Check(!app.REST.Healthy(), "REST answers without a database")
-		if err := os.MkdirAll(dbDir, 0o755); err != nil {
-			t.Fatalf("db dir: %v", err)
+		if err := os.Remove(blocked); err != nil {
+			t.Fatalf("unblock: %v", err)
 		}
 		t.Eventually(25*time.Second, "core ready after the database appears", func() (bool, string) {
 			_, err := app.REST.State()
@@ -113,9 +133,7 @@ func init() {
 	})
 
 	register("startup.rest-keeps-closed", "The rest timer shows over a closed window and leaves it closed", func(t *T) {
-		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, false, false)})
-		app.Click("btn-close")
-		app.waitHidden(5 * time.Second)
+		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: combine(withActivity(true, false, false), withPlaque(true))})
 		game := t.Spawn("steam", "Steam", workArea)
 		game.Focus()
 		game.WorkUntil(40*time.Second, func() bool { return app.Mode() == "rest" })
@@ -163,7 +181,10 @@ func init() {
 		app.Click("nav-settings")
 		t.Eventually(5*time.Second, "settings view", func() (bool, string) { return app.Has("no-self-restore"), "" })
 		app.Click("no-self-restore")
-		t.Sleep(time.Second)
+		t.Eventually(3*time.Second, "the choice is kept", func() (bool, string) {
+			raw, err := os.ReadFile(filepath.Join(app.Dir, "appdata", "pomodoro", "lifecycle.json"))
+			return err == nil && strings.Contains(string(raw), `"self_restore":false`), string(raw)
+		})
 		app.Click("btn-close")
 		app.waitQuestion("close")
 		app.Click("close-cancel")
@@ -172,8 +193,7 @@ func init() {
 
 		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
 		code.Focus()
-		app.WaitAutoFocus(code, 40*time.Second)
-		app.ToMain()
+		app.WaitAutoFocus(code, autoFocusWait)
 		app.Click("btn-close")
 		app.waitQuestion("close")
 		app.Click("close-turn-off")
@@ -186,7 +206,7 @@ func init() {
 				t.Fatalf("report: %v", err)
 			}
 			code.Focus()
-			code.WorkFor(35 * time.Second)
+			code.WorkFor(75 * time.Second)
 			s := app.State()
 			t.Check(s.SessionID == nil, "%s: a pomodoro started: %+v", what, s)
 			w, ok := app.Window()
@@ -210,53 +230,28 @@ func init() {
 			w, ok := app.Window()
 			return ok && w.Visible, fmt.Sprintf("%+v", w)
 		})
+		app.Click("nav-settings")
+		t.Eventually(5*time.Second, "settings view", func() (bool, string) { return app.Has("no-self-restore"), "" })
+		app.Click("no-self-restore")
+		app.CloseMain()
 		code.Focus()
-		app.WaitAutoFocus(code, 60*time.Second)
+		app.WaitAutoFocus(code, autoFocusWait)
 		app.WaitMode("overlay", 8*time.Second)
 	})
 
-	register("startup.keep-alive", "After a crash the keep-alive brings the app back in the background without taking the focus, and the work gets its pomodoro again", func(t *T) {
+	register("startup.keep-alive", "After a crash the keep-alive brings the app back in the background without taking the focus, and the same pomodoro goes on", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, true, true)})
 		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
 		code.Focus()
-		app.WaitAutoFocus(code, 40*time.Second)
+		before := app.WaitAutoFocus(code, autoFocusWait)
 		app.Kill()
 		code.Focus()
 		app = t.Launch(AppOpts{Tasks: true, Keep: true, Hidden: true, Args: []string{argKeepAlive}, Settings: withActivity(true, true, true)})
 		t.Sleep(2 * time.Second)
 		t.Check(code.IsForeground(), "the background start took the focus: %+v", t.Foreground())
-		app.WaitAutoFocus(code, 60*time.Second)
+		after := app.WaitAutoFocus(code, 20*time.Second)
+		t.Check(after.Session() == before.Session(), "another pomodoro after the crash: %s -> %s", before.Session(), after.Session())
 		app.WaitMode("overlay", 8*time.Second)
-	})
-
-	register("activity.no-database", "Without the database the activity is written to disk and reaches the report when the database appears", func(t *T) {
-		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, false, false)})
-		t.Sleep(6 * time.Second)
-		app.Kill()
-		dbDir := filepath.Join(t.runDir(), "later")
-		app = t.Launch(AppOpts{Tasks: true, Keep: true, NoWait: true, Env: map[string]string{"POMO_DB_PATH": filepath.Join(dbDir, "test.db")}})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
-		code.Focus()
-		code.WorkFor(25 * time.Second)
-		t.Check(!app.REST.Healthy(), "REST answers without a database")
-		if err := os.MkdirAll(dbDir, 0o755); err != nil {
-			t.Fatalf("db dir: %v", err)
-		}
-		t.Eventually(30*time.Second, "core ready", func() (bool, string) {
-			_, err := app.REST.State()
-			return err == nil, fmt.Sprint(err)
-		})
-		t.Eventually(30*time.Second, "the time without the database in the report", func() (bool, string) {
-			r, err := app.REST.Report()
-			if err != nil {
-				return false, err.Error()
-			}
-			return r.Totals.Useful >= 18, fmt.Sprintf("%+v", r.Totals)
-		})
-		t.Eventually(30*time.Second, "everything is delivered", func() (bool, string) {
-			_, err := os.Stat(filepath.Join(app.Dir, "appdata", "pomodoro", "activity-spool.json"))
-			return os.IsNotExist(err), fmt.Sprint(err)
-		})
 	})
 
 	register("window.minimise-restore", "Minimise; an external focus start shows the overlay from the minimised state; stop keeps the overlay, a double click returns the normal main window", func(t *T) {
@@ -462,15 +457,9 @@ func init() {
 		app.TypeText("7")
 		before := app.Attr("set-autostart-break", "data-checked")
 		app.Click("set-autostart-break")
-		app.Click("settings-save")
-		t.Eventually(5*time.Second, "saved", func() (bool, string) { return app.Has("settings-status"), app.Text("settings-error") })
-		s, err := app.REST.Settings()
-		if err != nil {
-			t.Fatalf("settings: %v", err)
-		}
-		t.Check(s["focus_duration_seconds"] == float64(1800), "focus %v", s["focus_duration_seconds"])
-		t.Check(s["short_break_seconds"] == float64(420), "short break %v", s["short_break_seconds"])
-		t.Check(fmt.Sprint(s["auto_start_break"]) != before, "auto_start_break %v, was %s", s["auto_start_break"], before)
+		app.SettingsBecome("durations and the switch", func(s Settings) bool {
+			return s["focus_duration_seconds"] == float64(1800) && s["short_break_seconds"] == float64(420) && fmt.Sprint(s["auto_start_break"]) != before
+		})
 	})
 
 	register("settings.overlay-ui", "Circle size and digits change in settings and apply to the overlay", func(t *T) {
@@ -486,11 +475,10 @@ func init() {
 			t.Fatalf("slider keys: %v", err)
 		}
 		app.Click("set-overlay-show-time")
-		app.Click("settings-save")
-		t.Eventually(5*time.Second, "saved", func() (bool, string) { return app.Has("settings-status"), app.Text("settings-error") })
-		s, _ := app.REST.Settings()
-		o := sub(s, "overlay")
-		t.Check(o["size"] == float64(240) && o["show_time"] == false, "overlay settings %v", o)
+		app.SettingsBecome("overlay settings", func(s Settings) bool {
+			o := sub(s, "overlay")
+			return o["size"] == float64(240) && o["show_time"] == false
+		})
 		app.Click("nav-timer")
 		t.Eventually(5*time.Second, "timer view", func() (bool, string) { return app.Has("btn-focus"), "" })
 		app.Click("btn-focus")
