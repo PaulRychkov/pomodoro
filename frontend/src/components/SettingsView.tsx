@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Music, Play, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { api, isDesktop, playChime } from "../api";
+import { androidHost, type LifecycleControl } from "../lifecycle";
+import AppSection from "./AppSection";
 import { fmtClock, parseClock } from "../time";
 import type { ActivityConfig, Preset, ScheduleEntry, Settings } from "../types";
 
@@ -128,6 +130,7 @@ function PresetsSection() {
 
 interface SettingsViewProps {
   settings: Settings;
+  lifecycle: LifecycleControl;
   onSaved: (s: Settings) => void;
 }
 
@@ -243,7 +246,7 @@ function activityOf(s: Settings): ActivityConfig {
   return s.activity ?? { track: false, auto_focus: false, auto_break: false, browser_history: true };
 }
 
-export default function SettingsView({ settings, onSaved }: SettingsViewProps) {
+export default function SettingsView({ settings, lifecycle, onSaved }: SettingsViewProps) {
   const [form, setForm] = useState<Settings>(settings);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -288,6 +291,7 @@ export default function SettingsView({ settings, onSaved }: SettingsViewProps) {
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {androidHost && <AppSection lifecycle={lifecycle} />}
       <section className="rounded-2xl bg-surface p-4 shadow-sm sm:p-5">
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">Длительности</h2>
         <MinutesInput testid="set-focus" label="Фокус" value={form.focus_duration_seconds} onChange={(v) => patch({ focus_duration_seconds: v })} />
@@ -428,9 +432,8 @@ export default function SettingsView({ settings, onSaved }: SettingsViewProps) {
             data-testid="set-sound-pick"
             className="rounded-xl border border-slate-200 px-3 py-1.5 text-sm hover:border-primary"
             onClick={() => {
-              const host = (window as unknown as { AndroidHost?: { pickSound: () => void } }).AndroidHost;
-              if (host?.pickSound) {
-                host.pickSound();
+              if (androidHost) {
+                androidHost.pickSound();
                 return;
               }
               api
@@ -556,22 +559,7 @@ export default function SettingsView({ settings, onSaved }: SettingsViewProps) {
 
       <PresetsSection />
 
-      <section data-testid="app-section" className={"rounded-2xl bg-surface p-4 shadow-sm sm:p-5 lg:col-span-2 " + (isDesktop ? "" : "hidden")}>
-        <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-muted">Приложение</h2>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="min-w-0 flex-1 text-xs text-muted">
-            Крестик только убирает окно, таймер и учёт активности работают дальше. После полного выхода учёта не будет до
-            следующего запуска.
-          </p>
-          <button
-            data-testid="app-exit"
-            className="shrink-0 rounded-xl border border-danger px-4 py-2 text-sm font-medium text-danger hover:bg-danger hover:text-white"
-            onClick={() => void api.exit()}
-          >
-            Выйти полностью
-          </button>
-        </div>
-      </section>
+      {!androidHost && <AppSection lifecycle={lifecycle} />}
 
       <div className="flex items-center gap-3 lg:col-span-2">
         <button

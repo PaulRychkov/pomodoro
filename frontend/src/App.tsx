@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCheck, Coffee, Minus, Pause, PictureInPicture2, Play, RefreshCw, Settings as SettingsIcon, SkipForward, Square, Timer, X } from "lucide-react";
 import { api, isDesktop, onModeChange, onRestStart, onStatePush, playChime } from "./api";
+import { androidHost, useLifecycle } from "./lifecycle";
+import CloseDialog from "./components/CloseDialog";
+import ElsewhereNow from "./components/ElsewhereNow";
 import type { WindowMode } from "./api";
 import { creditLabel, creditTwelfths, formatCreditSum } from "./credit";
 import TimerRing from "./components/TimerRing";
@@ -21,7 +24,7 @@ function slotTitle(slot: PlanSlot | undefined): string | null {
   return slot.label ?? null;
 }
 
-const SESSION_REASONS = new Set(["completed", "stopped", "relabeled", "started", "paused", "resumed", "day_rolled"]);
+const SESSION_REASONS = new Set(["completed", "stopped", "relabeled", "started", "paused", "resumed", "day_rolled", "recounted"]);
 
 function fmt(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -69,8 +72,6 @@ function useCountdown(state: State | null): number {
   return remaining;
 }
 
-const androidHost = (window as unknown as { AndroidHost?: { openSync: () => void } }).AndroidHost
-
 export default function App() {
   const [state, setState] = useState<State | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -85,6 +86,7 @@ export default function App() {
   const stampRef = useRef<string>("");
 
   const remaining = useCountdown(state);
+  const lifecycle = useLifecycle();
 
   useEffect(() => {
     let cancelled = false;
@@ -234,6 +236,15 @@ export default function App() {
 
   return (
     <div className="flex h-screen flex-col">
+      {lifecycle.question && (
+        <CloseDialog
+          question={lifecycle.question}
+          onDone={(failure) => {
+            lifecycle.ask(null);
+            if (failure) setError(failure);
+          }}
+        />
+      )}
       <header className="draggable flex select-none items-center gap-2 border-b border-slate-200 bg-surface px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] sm:gap-3 sm:px-4">
         <Timer size={18} className="shrink-0 text-primary" />
         <span className="hidden text-sm font-semibold sm:inline">Pomodoro</span>
@@ -264,7 +275,7 @@ export default function App() {
             data-testid="btn-sync"
             className="no-drag ml-auto rounded-lg p-1.5 text-muted hover:bg-canvas"
             title="Синхронизация"
-            onClick={() => androidHost.openSync()}
+            onClick={() => androidHost?.openSync()}
           >
             <RefreshCw size={16} />
           </button>
@@ -276,9 +287,9 @@ export default function App() {
             </button>
             <button
               data-testid="btn-close"
-              title="Закрыть окно: таймер и учёт активности продолжат работать"
+              title={lifecycle.selfRestore ? "Закрыть окно: таймер и учёт активности продолжат работать" : "Закрыть"}
               className="rounded-lg p-1.5 text-muted hover:bg-danger hover:text-white"
-              onClick={() => void api.closeWindow()}
+              onClick={lifecycle.close}
             >
               <X size={16} />
             </button>
@@ -296,6 +307,7 @@ export default function App() {
           <div className="mx-auto max-w-3xl">
             <SettingsView
               settings={settings}
+              lifecycle={lifecycle}
               onSaved={(s) => {
                 setSettings(s);
                 setSessionsVersion((v) => v + 1);
@@ -308,6 +320,7 @@ export default function App() {
               <p data-testid="phase-title" data-phase={state.phase} className="text-sm font-medium text-muted">
                 {phaseTitle(state)}
               </p>
+              {state.elsewhere && <ElsewhereNow run={state.elsewhere} />}
               {(() => {
                 const focusing = state.phase === "focus";
                 const nowTitle = focusing

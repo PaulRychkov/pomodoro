@@ -18,13 +18,15 @@ func (l launchArgs) redundant(running, stopped bool) bool {
 		return !running
 	case l.keepAlive:
 		return running || stopped
+	case l.login:
+		return stopped
 	default:
 		return false
 	}
 }
 
 func (l launchArgs) byUser() bool {
-	return !l.exit && !l.keepAlive && l.afterPID == 0
+	return !l.exit && !l.keepAlive && !l.login && l.afterPID == 0
 }
 
 func (l launchArgs) quiet() bool {

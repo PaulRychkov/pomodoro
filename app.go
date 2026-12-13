@@ -81,6 +81,7 @@ type App struct {
 	closed        bool
 	exiting       atomic.Bool
 	gaveUp        atomic.Bool
+	lifecycle     *lifecycleStore
 
 	sampler       activity.Sampler
 	agent         *activity.Agent
@@ -112,7 +113,7 @@ type StatePush struct {
 	Reason string       `json:"reason"`
 }
 
-func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs) *App {
+func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs, life *lifecycleStore) *App {
 	path := windowPrefsPath()
 	prefs := loadWindowPrefs(path)
 	var main windowPlacement
@@ -141,6 +142,7 @@ func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs) *App {
 		restarted:     launch.afterPID > 0,
 		quiet:         launch.quiet(),
 		closed:        launch.closed,
+		lifecycle:     life,
 		spool:         activity.NewSpool(appDataFile("activity-spool.json"), log.Named("activity")),
 		memory:        memory,
 		agent: activity.NewAgent(activity.AgentConfig{
@@ -227,6 +229,7 @@ func (a *App) attachNotifier() {
 				a.refreshPlan(false)
 			}()
 		case "started":
+			a.turnOnPomodoros("запущен помидор")
 			if st.Phase == engine.PhaseFocus {
 				go func() {
 					if err := a.EnterOverlay(); err != nil {
@@ -240,7 +243,7 @@ func (a *App) attachNotifier() {
 				}
 				a.refreshPlan(false)
 			}()
-		case "day_rolled", "stopped":
+		case "day_rolled", "stopped", "recounted":
 			go a.refreshPlan(false)
 		case "settings":
 			go func() {

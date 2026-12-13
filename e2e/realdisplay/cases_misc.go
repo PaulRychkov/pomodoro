@@ -14,12 +14,20 @@ const (
 	vkEnter      = 0x0D
 	argKeepAlive = "--keep-alive"
 	argExit      = "--exit"
+	argLogin     = "--login"
 )
 
 func (a *App) waitHidden(timeout time.Duration) {
 	a.t.Eventually(timeout, "window hidden", func() (bool, string) {
 		w, ok := a.Window()
 		return ok && !w.Visible, fmt.Sprintf("%+v", w)
+	})
+}
+
+func (a *App) waitQuestion(want string) {
+	a.t.Eventually(5*time.Second, "the question about "+want, func() (bool, string) {
+		got := a.Attr("close-dialog", "data-question")
+		return got == want, got
 	})
 }
 
@@ -125,16 +133,86 @@ func init() {
 		app.Click("nav-settings")
 		t.Eventually(5*time.Second, "settings view", func() (bool, string) { return app.Has("app-exit"), "" })
 		app.Click("app-exit")
+		app.waitQuestion("exit")
+		app.Click("close-cancel")
+		t.Sleep(time.Second)
+		t.Check(t.alive(app.Pid) && !app.Has("close-dialog"), "the cancelled exit must leave the app running")
+		app.Click("app-exit")
+		app.waitQuestion("exit")
+		app.Click("close-exit")
 		t.Eventually(15*time.Second, "process gone", func() (bool, string) {
 			return !t.alive(app.Pid) && !app.REST.Healthy(), ""
 		})
-		app.LaunchAgain(argKeepAlive)
-		t.Check(!app.REST.Healthy(), "the keep-alive must not undo a full exit")
+		for _, arg := range []string{argKeepAlive, argLogin} {
+			app.LaunchAgain(arg)
+			t.Check(!app.REST.Healthy(), "%s must not undo a full exit", arg)
+		}
 		app = t.Launch(AppOpts{Keep: true})
 		app.LaunchAgain(argExit)
 		t.Eventually(15*time.Second, "process gone after the exit command", func() (bool, string) {
 			return !t.alive(app.Pid) && !app.REST.Healthy(), ""
 		})
+	})
+
+	register("startup.collect-only", "Without the self-restore the close button asks; after the confirmation there are no pomodoros and no overlay, also after a kill and at login, but the activity is still recorded; opening the app brings the pomodoros back", func(t *T) {
+		opts := func(o AppOpts) AppOpts {
+			o.Tasks, o.Settings = true, withActivity(true, true, true)
+			return o
+		}
+		app := t.Launch(opts(AppOpts{}))
+		app.Click("nav-settings")
+		t.Eventually(5*time.Second, "settings view", func() (bool, string) { return app.Has("no-self-restore"), "" })
+		app.Click("no-self-restore")
+		t.Sleep(time.Second)
+		app.Click("btn-close")
+		app.waitQuestion("close")
+		app.Click("close-cancel")
+		w, _ := app.Window()
+		t.Check(w.Visible, "the cancelled question must leave the window")
+
+		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code.Focus()
+		app.WaitAutoFocus(code, 40*time.Second)
+		app.ToMain()
+		app.Click("btn-close")
+		app.waitQuestion("close")
+		app.Click("close-turn-off")
+		app.waitHidden(5 * time.Second)
+		app.WaitState(5*time.Second, "no pomodoro", func(s State) bool { return s.SessionID == nil })
+
+		quiet := func(what string) {
+			before, err := app.REST.Report()
+			if err != nil {
+				t.Fatalf("report: %v", err)
+			}
+			code.Focus()
+			code.WorkFor(35 * time.Second)
+			s := app.State()
+			t.Check(s.SessionID == nil, "%s: a pomodoro started: %+v", what, s)
+			w, ok := app.Window()
+			t.Check(!ok || !w.Visible, "%s: something is on the screen: %+v", what, w)
+			after, err := app.REST.Report()
+			if err != nil {
+				t.Fatalf("report: %v", err)
+			}
+			t.Check(after.Totals.Useful >= before.Totals.Useful+20, "%s: the activity is not recorded: %v, before %v", what, after.Totals.Useful, before.Totals.Useful)
+		}
+		quiet("after the confirmation")
+		for _, arg := range []string{argKeepAlive, argLogin} {
+			app.Kill()
+			code.Focus()
+			app = t.Launch(opts(AppOpts{Keep: true, Hidden: true, Args: []string{arg}}))
+			quiet("after a kill and " + arg)
+		}
+
+		app.LaunchAgain()
+		t.Eventually(8*time.Second, "the window again", func() (bool, string) {
+			w, ok := app.Window()
+			return ok && w.Visible, fmt.Sprintf("%+v", w)
+		})
+		code.Focus()
+		app.WaitAutoFocus(code, 60*time.Second)
+		app.WaitMode("overlay", 8*time.Second)
 	})
 
 	register("startup.keep-alive", "After a crash the keep-alive brings the app back in the background without taking the focus, and the work gets its pomodoro again", func(t *T) {

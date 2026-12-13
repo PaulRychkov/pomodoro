@@ -36,7 +36,7 @@ Copy-Item "$repo\frontend\dist\*" $webdist -Recurse -Force
 Write-Host "== gomobile bind =="
 Push-Location $repo
 New-Item -ItemType Directory -Force "$repo\android\app\libs" | Out-Null
-gomobile bind "-target=android/arm64,android/amd64" -androidapi 24 -o "$repo\android\app\libs\pomodoro.aar" ./mobile
+gomobile bind "-target=android/arm64,android/amd64" -androidapi 26 -ldflags "-s -w" -o "$repo\android\app\libs\pomodoro.aar" ./mobile
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "gomobile bind failed" }
 Pop-Location
 

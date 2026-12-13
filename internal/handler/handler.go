@@ -428,6 +428,8 @@ func (h *Handler) writeEngineError(c *gin.Context, err error) {
 		writeError(c, http.StatusBadRequest, "invalid_input", err.Error())
 	case errors.Is(err, engine.ErrSessionActive):
 		writeError(c, http.StatusConflict, "session_active", err.Error())
+	case errors.Is(err, engine.ErrRunsElsewhere):
+		writeError(c, http.StatusConflict, "runs_elsewhere", err.Error())
 	case errors.Is(err, engine.ErrNoActiveSession):
 		writeError(c, http.StatusConflict, "no_active_session", err.Error())
 	case errors.Is(err, engine.ErrAlreadyPaused):

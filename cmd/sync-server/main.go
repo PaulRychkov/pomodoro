@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -70,7 +71,8 @@ func main() {
 			}
 			since = parsed
 		}
-		changes, cerr := svc.Collect(c.Request.Context(), since)
+		limit, _ := strconv.Atoi(c.Query("limit"))
+		changes, cerr := svc.Collect(c.Request.Context(), since, limit)
 		if cerr != nil {
 			c.JSON(http.StatusInternalServerError, errBody("internal", cerr.Error()))
 			return

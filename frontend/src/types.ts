@@ -33,6 +33,7 @@ export interface State {
   day_total: number;
   day_complete: boolean;
   sound_enabled: boolean;
+  elsewhere?: { device: string; kind: string; label: string | null; task: TaskRef | null; remaining_seconds: number; planned_seconds: number };
   settings_stamp: string;
   resumes_focus?: boolean;
 }

@@ -142,11 +142,14 @@ type Session struct {
 	RelabeledAt            *time.Time `json:"relabeled_at"`
 	FocusSeconds           *int       `json:"focus_seconds"`
 	CreditTwelfths         *int       `json:"credit_twelfths"`
+	Device                 string     `gorm:"not null;default:''" json:"device"`
 	CreatedAt              time.Time  `json:"created_at"`
 	UpdatedAt              time.Time  `json:"updated_at"`
 }
 
 func (Session) TableName() string { return "sessions" }
+
+const DevicePhone = "phone"
 
 const FullCreditTwelfths = 12
 

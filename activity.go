@@ -40,7 +40,7 @@ func (a *App) startActivity(ctx context.Context, st store.Store) {
 		Settings: func() models.ActivityConfig {
 			cfg := eng.Settings().Activity
 			a.memory.KeepConfig(cfg)
-			return cfg
+			return a.lifecycle.get().tracking(cfg)
 		},
 		Log: a.log.Named("activity"),
 	})
@@ -119,6 +119,9 @@ func collectingDeviceID() string {
 }
 
 func (a *App) showRest(since time.Time) {
+	if a.lifecycle.get().CollectOnly {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.restSince = since

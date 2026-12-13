@@ -29,6 +29,7 @@ const (
 	argWindowClosed  = "--window-closed"
 	argKeepAlive     = "--keep-alive"
 	argExit          = "--exit"
+	argLogin         = "--login"
 	waitOldProcess   = 30 * time.Second
 	waitPortReleased = 30 * time.Second
 )
@@ -111,6 +112,7 @@ type launchArgs struct {
 	closed    bool
 	keepAlive bool
 	exit      bool
+	login     bool
 	oldExited bool
 }
 
@@ -128,6 +130,8 @@ func parseLaunchArgs(args []string) launchArgs {
 			out.keepAlive, out.closed = true, true
 		case a == argExit:
 			out.exit = true
+		case a == argLogin:
+			out.login = true
 		}
 	}
 	return out

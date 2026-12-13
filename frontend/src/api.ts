@@ -1,5 +1,10 @@
 import type { ActivityReport, ActivityStatus, SessionActivity, Binding, PickerNode, PlanAdvice, PlanSlot, Preset, ScheduleEntry, Session, Settings, SlotPatch, State, StatePush, TaskOption } from "./types";
 
+export interface Lifecycle {
+  self_restore: boolean;
+  collect_only: boolean;
+}
+
 interface GoApp {
   GetState(): Promise<State>;
   StartFocus(b: Binding): Promise<State>;
@@ -39,6 +44,9 @@ interface GoApp {
   Minimise(): Promise<void>;
   CloseWindow(): Promise<void>;
   Exit(): Promise<void>;
+  GetLifecycle(): Promise<Lifecycle>;
+  SetSelfRestore(on: boolean): Promise<Lifecycle>;
+  TurnOffPomodoros(): Promise<void>;
   Pong(seq: number): Promise<void>;
   ReportFrontendError(message: string): Promise<void>;
 }
@@ -116,6 +124,9 @@ const wailsApi = {
   minimise: () => app().Minimise(),
   closeWindow: () => app().CloseWindow(),
   exit: () => app().Exit(),
+  getLifecycle: () => app().GetLifecycle(),
+  setSelfRestore: (on: boolean) => app().SetSelfRestore(on),
+  turnOffPomodoros: () => app().TurnOffPomodoros(),
   pong: (seq: number) => app().Pong(seq),
   reportError: (message: string) => app().ReportFrontendError(message),
 };
@@ -172,6 +183,9 @@ const restApi: typeof wailsApi = {
   minimise: async () => undefined,
   closeWindow: async () => undefined,
   exit: async () => undefined,
+  getLifecycle: async () => ({ self_restore: true, collect_only: false }),
+  setSelfRestore: async (on: boolean) => ({ self_restore: on, collect_only: false }),
+  turnOffPomodoros: async () => undefined,
   pong: async (_seq: number) => undefined,
   reportError: async (_message: string) => undefined,
 };

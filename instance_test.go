@@ -17,6 +17,8 @@ func TestWhichLaunchIsRedundant(t *testing.T) {
 		{"keep-alive with the app running", []string{argKeepAlive}, true, false, true},
 		{"keep-alive after a crash", []string{argKeepAlive}, false, false, false},
 		{"keep-alive after a full exit", []string{argKeepAlive}, false, true, true},
+		{"login after a full exit", []string{argLogin}, false, true, true},
+		{"login as usual", []string{argLogin}, false, false, false},
 		{"exit with the app running", []string{argExit}, true, false, false},
 		{"exit with nothing to stop", []string{argExit}, false, false, true},
 	}
@@ -33,6 +35,9 @@ func TestKeepAliveStartsHidden(t *testing.T) {
 	l := parseLaunchArgs([]string{argKeepAlive})
 	if !l.quiet() || !l.closed || l.byUser() {
 		t.Fatalf("%+v", l)
+	}
+	if login := parseLaunchArgs([]string{argLogin}); login.quiet() || login.closed || login.byUser() {
+		t.Fatalf("%+v", login)
 	}
 	if plain := parseLaunchArgs(nil); plain.quiet() || plain.closed || !plain.byUser() {
 		t.Fatalf("%+v", plain)

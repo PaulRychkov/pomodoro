@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,7 +37,8 @@ func (h *Handler) syncChanges(c *gin.Context) {
 		}
 		since = parsed
 	}
-	changes, err := h.sync.Collect(c.Request.Context(), since)
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	changes, err := h.sync.Collect(c.Request.Context(), since, limit)
 	if err != nil {
 		writeError(c, http.StatusInternalServerError, "internal", err.Error())
 		return

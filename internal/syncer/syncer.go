@@ -15,6 +15,7 @@ import (
 
 type Changes struct {
 	ServerTime time.Time                 `json:"server_time"`
+	More       bool                      `json:"more"`
 	Sessions   []models.Session          `json:"sessions"`
 	Settings   []SettingsPayload         `json:"settings"`
 	Presets    []models.Preset           `json:"presets"`
@@ -34,6 +35,24 @@ func (p SettingsPayload) settings() models.Settings {
 	return s
 }
 
+func (all Changes) upTo(limit int) Changes {
+	rows := all.Sessions
+	if limit <= 0 || len(rows) <= limit {
+		return all
+	}
+	end := limit
+	for end < len(rows) && rows[end].UpdatedAt.Equal(rows[end-1].UpdatedAt) {
+		end++
+	}
+	if end == len(rows) {
+		return all
+	}
+	all.Sessions = rows[:end]
+	all.ServerTime = rows[end-1].UpdatedAt
+	all.More = true
+	return all
+}
+
 type ApplyResult struct {
 	Upserted int `json:"upserted"`
 	Deleted  int `json:"deleted"`
@@ -45,7 +64,7 @@ type Service struct {
 	Log *zap.Logger
 }
 
-func (s *Service) Collect(ctx context.Context, since time.Time) (Changes, error) {
+func (s *Service) Collect(ctx context.Context, since time.Time, limit int) (Changes, error) {
 	out := Changes{ServerTime: time.Now().UTC()}
 	db := s.DB.WithContext(ctx)
 	if err := db.Where("updated_at > ?", since).Order("updated_at").Find(&out.Sessions).Error; err != nil {
@@ -67,7 +86,7 @@ func (s *Service) Collect(ctx context.Context, since time.Time) (Changes, error)
 	if err := db.Where("deleted_at > ?", since).Order("deleted_at").Find(&out.Tombstones).Error; err != nil {
 		return out, fmt.Errorf("collect tombstones: %w", err)
 	}
-	return out, nil
+	return out.upTo(limit), nil
 }
 
 func (s *Service) Apply(ctx context.Context, in Changes, recordTombstones bool) (ApplyResult, error) {
@@ -143,6 +162,14 @@ func (s *Service) applySettings(db *gorm.DB, in models.Settings, res *ApplyResul
 		in.Activity = local.Activity
 	}
 	s.upsertByKey(db, &models.Settings{}, "id = ?", 1, in.UpdatedAt, &in, res)
+}
+
+func (s *Service) YieldSettings(ctx context.Context) error {
+	err := s.DB.WithContext(ctx).Model(&models.Settings{}).Where("id = ?", 1).UpdateColumn("updated_at", time.Unix(0, 0).UTC()).Error
+	if err != nil {
+		return fmt.Errorf("yield settings to the server: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) applyTombstone(db *gorm.DB, ts models.SyncTombstone, record bool, res *ApplyResult) {

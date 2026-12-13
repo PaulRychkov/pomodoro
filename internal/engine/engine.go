@@ -24,9 +24,13 @@ var (
 	ErrInvalidInput    = errors.New("invalid input")
 	ErrNothingToBreak  = errors.New("no focus to take a break from")
 	ErrNoBreakToUndo   = errors.New("no fresh running break to undo")
+	ErrRunsElsewhere   = errors.New("the session is running on another device")
 )
 
-const tickInterval = 300 * time.Millisecond
+const (
+	tickInterval    = 300 * time.Millisecond
+	recountInterval = time.Minute
+)
 
 type Clock interface {
 	Now() time.Time
@@ -89,6 +93,7 @@ type State struct {
 	SoundEnabled       bool            `json:"sound_enabled"`
 	SettingsStamp      string          `json:"settings_stamp"`
 	ResumesFocus       bool            `json:"resumes_focus"`
+	Elsewhere          *Elsewhere      `json:"elsewhere,omitempty"`
 }
 
 type Notifier func(state State, reason string)
@@ -116,6 +121,17 @@ type Engine struct {
 	cycleStart     time.Time
 	interrupted    uuid.UUID
 	workSince      time.Time
+	device         string
+	elsewhere      *models.Session
+}
+
+type Elsewhere struct {
+	Device           string          `json:"device"`
+	Kind             string          `json:"kind"`
+	Label            *string         `json:"label"`
+	Task             *models.TaskRef `json:"task"`
+	RemainingSeconds int             `json:"remaining_seconds"`
+	PlannedSeconds   int             `json:"planned_seconds"`
 }
 
 const maxBreakUndo = 2 * time.Minute
@@ -136,6 +152,12 @@ func (e *Engine) SetNotifier(n Notifier) {
 	if n != nil {
 		e.notify = n
 	}
+}
+
+func (e *Engine) SetDevice(name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.device = name
 }
 
 func (e *Engine) SetDurationProvider(p DurationProvider) {
@@ -186,6 +208,9 @@ func (e *Engine) init(ctx context.Context, adoptRunning bool) error {
 	if err := e.recountDayLocked(ctx, now); err != nil {
 		return err
 	}
+	if e.elsewhere, err = e.runningElsewhereLocked(ctx); err != nil {
+		return err
+	}
 
 	last, err := e.store.Sessions().LastStarted(ctx)
 	if err != nil {
@@ -204,7 +229,7 @@ func (e *Engine) init(ctx context.Context, adoptRunning bool) error {
 }
 
 func (e *Engine) runningTodayLocked(ctx context.Context, now time.Time) (*models.Session, error) {
-	hanging, err := e.store.Sessions().ListHanging(ctx)
+	hanging, err := e.ownHangingLocked(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -318,8 +343,61 @@ func isParkedToday(now time.Time) func(models.Session) bool {
 	}
 }
 
-func (e *Engine) interruptHangingLocked(ctx context.Context, keep func(models.Session) bool) error {
+func (e *Engine) ownHangingLocked(ctx context.Context) ([]models.Session, error) {
 	hanging, err := e.store.Sessions().ListHanging(ctx)
+	if err != nil {
+		return nil, err
+	}
+	own := hanging[:0]
+	for _, s := range hanging {
+		if s.Device == e.device {
+			own = append(own, s)
+		}
+	}
+	return own, nil
+}
+
+func (e *Engine) runningElsewhereLocked(ctx context.Context) (*models.Session, error) {
+	hanging, err := e.store.Sessions().ListHanging(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range hanging {
+		if hanging[i].Device != e.device && hanging[i].PausedAt == nil {
+			return &hanging[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func sameRun(a, b *models.Session) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.ID == b.ID && a.UpdatedAt.Equal(b.UpdatedAt)
+}
+
+func (e *Engine) elsewhereLocked(now time.Time) *Elsewhere {
+	s := e.elsewhere
+	if s == nil {
+		return nil
+	}
+	left := s.RemainingSeconds(now)
+	if left <= 0 {
+		return nil
+	}
+	return &Elsewhere{
+		Device:           s.Device,
+		Kind:             s.Kind,
+		Label:            s.Label,
+		Task:             s.TaskRef(),
+		RemainingSeconds: left,
+		PlannedSeconds:   s.PlannedDurationSeconds,
+	}
+}
+
+func (e *Engine) interruptHangingLocked(ctx context.Context, keep func(models.Session) bool) error {
+	hanging, err := e.ownHangingLocked(ctx)
 	if err != nil {
 		return err
 	}
@@ -352,14 +430,41 @@ func (e *Engine) interruptHangingLocked(ctx context.Context, keep func(models.Se
 func (e *Engine) Run(ctx context.Context) {
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
+	counters := time.NewTicker(recountInterval)
+	defer counters.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			_ = e.Tick(ctx)
+		case <-counters.C:
+			_ = e.RefreshDay(ctx)
 		}
 	}
+}
+
+func (e *Engine) RefreshDay(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := e.clock.Now()
+	if e.dayKey != localDayKey(now) {
+		return nil
+	}
+	completed, credit, err := e.countDayLocked(ctx, now)
+	if err != nil {
+		return err
+	}
+	elsewhere, err := e.runningElsewhereLocked(ctx)
+	if err != nil {
+		return err
+	}
+	same := completed == e.completedToday && credit == e.creditToday && sameRun(elsewhere, e.elsewhere)
+	e.completedToday, e.creditToday, e.elsewhere = completed, credit, elsewhere
+	if !same {
+		e.notifyLocked("recounted")
+	}
+	return nil
 }
 
 func (e *Engine) Tick(ctx context.Context) error {
@@ -444,6 +549,7 @@ func (e *Engine) startFocusForLocked(ctx context.Context, b Binding, plannedSeco
 		StartedAt:              start,
 		PlannedDurationSeconds: plannedSeconds,
 		Label:                  b.Label,
+		Device:                 e.device,
 	}
 	if b.Task != nil {
 		s.TaskSource = &b.Task.Source
@@ -539,6 +645,7 @@ func (e *Engine) beginBreakLocked(ctx context.Context, at time.Time, anyParked b
 		Kind:                   models.KindBreak,
 		StartedAt:              at,
 		PlannedDurationSeconds: e.plannedBreakLocked(phase),
+		Device:                 e.device,
 	}
 	if err := e.store.Sessions().Create(ctx, s); err != nil {
 		return fmt.Errorf("start break: %w", err)
@@ -576,7 +683,7 @@ func (e *Engine) breakPhaseOfLocked(s *models.Session) Phase {
 }
 
 func (e *Engine) parkedBreakLocked(ctx context.Context, now time.Time) (*models.Session, error) {
-	hanging, err := e.store.Sessions().ListHanging(ctx)
+	hanging, err := e.ownHangingLocked(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load parked breaks: %w", err)
 	}
@@ -762,6 +869,12 @@ func (e *Engine) parkedFocusLocked(ctx context.Context, id *uuid.UUID, now time.
 	}
 	if s == nil || !s.IsOpenFocus() || !sameLocalDay(s.StartedAt, now) {
 		return nil, nil
+	}
+	if s.Device != e.device {
+		if s.PausedAt == nil {
+			return nil, ErrRunsElsewhere
+		}
+		s.Device = e.device
 	}
 	return s, nil
 }
@@ -1182,6 +1295,7 @@ func (e *Engine) snapshotLocked() State {
 		DayTotal:       sum(blocks),
 		SoundEnabled:   e.settings.SoundEnabled,
 		SettingsStamp:  e.settings.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		Elsewhere:      e.elsewhereLocked(now),
 	}
 	block, pos := blockPos(blocks, e.completedToday)
 	st.BlockIndex = block
@@ -1220,23 +1334,30 @@ func (e *Engine) notifyLocked(reason string) {
 	e.notify(e.snapshotLocked(), reason)
 }
 
-func (e *Engine) recountDayLocked(ctx context.Context, now time.Time) error {
+func (e *Engine) countDayLocked(ctx context.Context, now time.Time) (completed, credit int, err error) {
 	from, to := LocalDayBounds(now)
-	n, err := e.store.Sessions().CountCompletedFocusBetween(ctx, from, to)
+	completed, err = e.store.Sessions().CountCompletedFocusBetween(ctx, from, to)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	sessions, err := e.store.Sessions().ListRange(ctx, from, to)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
-	credit := 0
 	for _, s := range sessions {
 		if s.Kind == models.KindFocus && s.EndedAt != nil {
 			credit += s.Credit()
 		}
 	}
-	e.completedToday = n
+	return completed, credit, nil
+}
+
+func (e *Engine) recountDayLocked(ctx context.Context, now time.Time) error {
+	completed, credit, err := e.countDayLocked(ctx, now)
+	if err != nil {
+		return err
+	}
+	e.completedToday = completed
 	e.creditToday = credit
 	e.dayKey = localDayKey(now)
 	if e.active == nil {

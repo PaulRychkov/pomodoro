@@ -15,6 +15,10 @@ val versionPropsFile = rootProject.file("version.properties")
 val versionProps = Properties().apply {
     if (versionPropsFile.exists()) FileInputStream(versionPropsFile).use { load(it) }
 }
+val syncPropsFile = rootProject.file("sync.properties")
+val syncProps = Properties().apply {
+    if (syncPropsFile.exists()) FileInputStream(syncPropsFile).use { load(it) }
+}
 val buildNumber = (versionProps.getProperty("build") ?: "1").trim().toInt()
 val datedVersionCodeCeiling = 26072921
 
@@ -24,10 +28,12 @@ android {
 
     defaultConfig {
         applicationId = "dev.rychkov.pomodoro"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 36
         versionCode = datedVersionCodeCeiling + buildNumber
         versionName = "1.0.$buildNumber"
+        buildConfigField("String", "SYNC_URL", "\"${syncProps.getProperty("url", "")}\"")
+        buildConfigField("String", "SYNC_TOKEN", "\"${syncProps.getProperty("token", "")}\"")
     }
 
     signingConfigs {
@@ -49,6 +55,14 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    packaging {
+        jniLibs.useLegacyPackaging = true
     }
 
     compileOptions {

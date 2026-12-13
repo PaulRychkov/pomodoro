@@ -36,6 +36,10 @@ func main() {
 		os.Exit(1)
 	}
 	launch := parseLaunchArgs(os.Args[1:])
+	life := openLifecycle(appDataFile(lifecycleFile))
+	if launch.login && life.get().CollectOnly {
+		launch.keepAlive, launch.closed = true, true
+	}
 	if launch.afterPID > 0 {
 		launch.oldExited = waitProcessExit(launch.afterPID, waitOldProcess)
 	}
@@ -65,10 +69,13 @@ func main() {
 		if err := markStopped(false); err != nil {
 			log.Warn("отметка об остановке", zap.Error(err))
 		}
+		if _, err := life.update(func(l *Lifecycle) { l.CollectOnly = false }); err != nil {
+			log.Warn("включение помидоров", zap.Error(err))
+		}
 	}
 	log.Info("start", zap.Int("pid", os.Getpid()), zap.String("log_dir", cfg.LogDir), zap.Strings("args", os.Args[1:]))
 
-	app := NewApp(cfg, log, launch)
+	app := NewApp(cfg, log, launch, life)
 
 	err = wails.Run(&options.App{
 		Title:       "Pomodoro",

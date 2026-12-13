@@ -13,7 +13,11 @@ func (a *App) beforeClose(context.Context) bool {
 	if a.exiting.Load() {
 		return false
 	}
-	go a.CloseWindow()
+	if a.lifecycle.get().SelfRestore {
+		go a.CloseWindow()
+	} else {
+		go a.askClose()
+	}
 	return true
 }
 
@@ -43,6 +47,7 @@ func (a *App) hideMainLocked() {
 }
 
 func (a *App) OpenWindow() {
+	a.turnOnPomodoros("приложение открыто")
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.mode == modeMain {
@@ -76,6 +81,9 @@ func (a *App) secondLaunch(data options.SecondInstanceData) {
 		}
 		if launch.exit {
 			a.Exit()
+			return
+		}
+		if launch.login {
 			return
 		}
 		a.log.Info("повторный запуск, показываю окно")

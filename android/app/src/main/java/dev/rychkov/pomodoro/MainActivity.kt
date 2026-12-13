@@ -10,36 +10,39 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
+import android.os.Process
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
+import android.window.OnBackInvokedDispatcher
 import mobile.Mobile
+import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
 
     private lateinit var web: WebView
 
+    @Volatile
+    private var loading = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestNotificationsIfNeeded()
-        TimerService.start(this)
-        startServer()
-        actionBar?.hide()
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.textZoom = 100
-            webViewClient = WebViewClient()
+            webViewClient = Page()
             webChromeClient = WebChromeClient()
             addJavascriptInterface(JsHost(), "AndroidHost")
-            loadUrl(Mobile.baseURL())
         }
         val root = FrameLayout(this).apply { fitsSystemWindows = true }
         root.addView(
@@ -50,30 +53,123 @@ class MainActivity : Activity() {
             ),
         )
         setContentView(root)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { close() }
+        }
+        loadWhenReady()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (Lifecycle.mode(this) == RunMode.ON && Core.serviceRunning) return
+        Lifecycle.turnOn(applicationContext)
+        loadWhenReady()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        thread { Mobile.syncSoon() }
+        send("app-resumed")
+    }
+
+    override fun onDestroy() {
+        web.destroy()
+        super.onDestroy()
+    }
+
+    @Deprecated("Android до 13 сообщает о кнопке «Назад» только так")
+    override fun onBackPressed() = close()
+
+    private fun close() {
+        if (Lifecycle.selfRestore(this)) moveTaskToBack(true) else send("app-ask-close")
+    }
+
+    private fun send(event: String) = web.evaluateJavascript("window.dispatchEvent(new Event('$event'))", null)
+
+    private fun loadWhenReady() {
+        if (loading) return
+        loading = true
+        thread {
+            var told = ""
+            while (!isDestroyed && !Core.healthy()) {
+                val error = Core.start(applicationContext)
+                if (error.isNotEmpty() && error != told) {
+                    told = error
+                    runOnUiThread { Toast.makeText(this, error, Toast.LENGTH_LONG).show() }
+                }
+                Thread.sleep(300)
+            }
+            loading = false
+            runOnUiThread { if (!isDestroyed) web.loadUrl(Mobile.baseURL()) }
+        }
+    }
+
+    private inner class Page : WebViewClient() {
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame) loadWhenReady()
+        }
+
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            recreate()
+            return true
+        }
     }
 
     inner class JsHost {
         @JavascriptInterface
-        fun openSync() {
-            runOnUiThread { showSettingsDialog() }
+        fun openSync() = runOnUiThread { showSettingsDialog() }
+
+        @JavascriptInterface
+        fun selfRestore(): Boolean = Lifecycle.selfRestore(this@MainActivity)
+
+        @JavascriptInterface
+        fun setSelfRestore(on: Boolean) = Lifecycle.setSelfRestore(this@MainActivity, on)
+
+        @JavascriptInterface
+        fun closeApp() = runOnUiThread { moveTaskToBack(true) }
+
+        @JavascriptInterface
+        fun turnOff() {
+            Lifecycle.turnOff(applicationContext)
+            runOnUiThread { finishAndRemoveTask() }
         }
 
         @JavascriptInterface
-        fun pickSound() {
-            runOnUiThread {
-                val current = prefs().getString("sound_uri", "") ?: ""
-                val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                    putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
-                    putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Сигнал окончания помидора")
-                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
-                    if (current.isNotEmpty()) {
-                        putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(current))
-                    }
-                }
-                startActivityForResult(intent, REQ_PICK_SOUND)
-            }
+        fun exitApp() {
+            Lifecycle.exit(applicationContext) { Process.killProcess(Process.myPid()) }
+            runOnUiThread { finishAndRemoveTask() }
         }
+
+        @JavascriptInterface
+        fun checks(): String = Checks.json(this@MainActivity)
+
+        @JavascriptInterface
+        fun openCheck(id: String) = runOnUiThread { fix(id) }
+
+        @JavascriptInterface
+        fun pickSound() = runOnUiThread {
+            val current = prefs().getString("sound_uri", "") ?: ""
+            val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+                putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Сигнал окончания помидора")
+                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                if (current.isNotEmpty()) {
+                    putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(current))
+                }
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_PICK_SOUND)
+        }
+    }
+
+    private fun fix(id: String) {
+        if (id == "sync") {
+            showSettingsDialog()
+            return
+        }
+        val first = Checks.intents(this, id).firstOrNull { runCatching { startActivity(it) }.isSuccess }
+        if (first == null) Toast.makeText(this, R.string.settings_unavailable, Toast.LENGTH_LONG).show()
     }
 
     @Deprecated("Activity без AndroidX — иного колбэка выбора мелодии здесь нет")
@@ -81,6 +177,7 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQ_PICK_SOUND || resultCode != RESULT_OK) return
+        @Suppress("DEPRECATION")
         val uri: Uri? = data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
         prefs().edit().putString("sound_uri", uri?.toString() ?: "").apply()
         val title = if (uri == null) {
@@ -103,46 +200,13 @@ class MainActivity : Activity() {
         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS)
     }
 
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, MENU_SETTINGS, 0, getString(R.string.menu_sync))
-        return true
-    }
-
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == MENU_SETTINGS) {
-            showSettingsDialog()
-            return true
-        }
-        return super.onOptionsItemSelected(item)
-    }
-
     private fun prefs() = getSharedPreferences("sync", Context.MODE_PRIVATE)
 
-    private fun startServer() {
-        val err = Mobile.start(
-            filesDir.absolutePath,
-            prefs().getString("tasks_url", "") ?: "",
-            prefs().getString("url", "") ?: "",
-            prefs().getString("token", "") ?: "",
-        )
-        if (err.isNotEmpty()) {
-            Toast.makeText(this, err, Toast.LENGTH_LONG).show()
-        }
-    }
-
     private fun showSettingsDialog() {
-        val tasksInput = EditText(this).apply {
-            hint = getString(R.string.tasks_url_hint)
-            setText(prefs().getString("tasks_url", ""))
-        }
-        val urlInput = EditText(this).apply {
-            hint = getString(R.string.sync_url_hint)
-            setText(prefs().getString("url", ""))
-        }
-        val tokenInput = EditText(this).apply {
-            hint = getString(R.string.sync_token_hint)
-            setText(prefs().getString("token", ""))
-        }
+        val server = Core.server(this)
+        val tasksInput = field(R.string.tasks_url_hint, server.tasksUrl)
+        val urlInput = field(R.string.sync_url_hint, server.url)
+        val tokenInput = field(R.string.sync_token_hint, server.token)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 24, 48, 0)
@@ -151,24 +215,28 @@ class MainActivity : Activity() {
             addView(tokenInput)
         }
         AlertDialog.Builder(this)
-            .setTitle(getString(R.string.menu_sync))
+            .setTitle(R.string.menu_sync)
             .setView(box)
-            .setPositiveButton(getString(R.string.sync_save)) { _, _ ->
-                prefs().edit()
-                    .putString("tasks_url", tasksInput.text.toString().trim().trimEnd('/'))
-                    .putString("url", urlInput.text.toString().trim().trimEnd('/'))
-                    .putString("token", tokenInput.text.toString().trim())
-                    .apply()
-                Mobile.stop()
-                startServer()
-                web.reload()
+            .setPositiveButton(R.string.sync_save) { _, _ ->
+                Core.setServer(
+                    this,
+                    Core.Server(urlInput.text.toString(), tokenInput.text.toString(), tasksInput.text.toString()),
+                )
+                thread {
+                    Core.restart(applicationContext)
+                    loadWhenReady()
+                }
             }
-            .setNegativeButton(getString(R.string.sync_cancel), null)
+            .setNegativeButton(R.string.sync_cancel, null)
             .show()
     }
 
+    private fun field(hint: Int, value: String) = EditText(this).apply {
+        setHint(hint)
+        setText(value)
+    }
+
     private companion object {
-        const val MENU_SETTINGS = 1
         const val REQ_NOTIFICATIONS = 100
         const val REQ_PICK_SOUND = 101
     }
