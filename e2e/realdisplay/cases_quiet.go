@@ -271,29 +271,33 @@ func init() {
 		})
 	})
 
-	register("quiet.sleep", "The laptop sleeps during a pomodoro: the pomodoro does not finish by itself, the rest before the sleep is forgotten", func(t *T) {
-		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
-		code.Focus()
-		before := app.WaitAutoFocus(code, autoFocusWait)
-		if err := t.b.Agent.Suspend(app.Pid, false); err != nil {
-			t.Fatalf("suspend: %v", err)
+	asleep := func(autoBreak bool, phase string) func(t *T) {
+		return func(t *T) {
+			app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, autoBreak)})
+			code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+			code.Focus()
+			before := app.WaitAutoFocus(code, autoFocusWait)
+			if err := t.b.Agent.Suspend(app.Pid, false); err != nil {
+				t.Fatalf("suspend: %v", err)
+			}
+			t.Sleep(150 * time.Second)
+			if err := t.b.Agent.Suspend(app.Pid, true); err != nil {
+				t.Fatalf("resume: %v", err)
+			}
+			t.Eventually(20*time.Second, "answers after the sleep", func() (bool, string) { return app.REST.Healthy(), "" })
+			t.Sleep(5 * time.Second)
+			t.Check(t.alive(app.Pid), "the app was restarted after the sleep")
+			st := app.State()
+			t.Check(st.CompletedToday == 0, "the pomodoro finished during the sleep: %+v", st)
+			t.Check(st.Phase == phase && (phase == "short_break" || st.Paused), "after the sleep: phase %s paused %v", st.Phase, st.Paused)
+			after := app.WaitAutoFocus(code, 40*time.Second)
+			t.Check(after.Session() == before.Session(), "another pomodoro after the sleep")
+			passed := t.Elapsed(after) - t.Elapsed(before)
+			t.Check(passed >= 0 && passed < 45, "%d s of the sleep counted", passed)
 		}
-		t.Sleep(200 * time.Second)
-		if err := t.b.Agent.Suspend(app.Pid, true); err != nil {
-			t.Fatalf("resume: %v", err)
-		}
-		t.Eventually(20*time.Second, "answers after the sleep", func() (bool, string) { return app.REST.Healthy(), "" })
-		t.Sleep(5 * time.Second)
-		t.Check(t.alive(app.Pid), "the app was restarted after the sleep")
-		st := app.State()
-		t.Check(st.CompletedToday == 0, "the pomodoro finished during the sleep: %+v", st)
-		t.Check(st.Session() == before.Session() && st.Paused, "after the sleep: phase %s paused %v", st.Phase, st.Paused)
-		passed := t.Elapsed(st) - t.Elapsed(before)
-		t.Check(passed < 60, "%d s of the sleep counted", passed)
-		after := app.WaitAutoFocus(code, 40*time.Second)
-		t.Check(after.Session() == before.Session(), "another pomodoro after the sleep")
-	})
+	}
+	register("quiet.sleep", "The laptop sleeps during a pomodoro: the sleep is a break since the last input, the same pomodoro goes on after the return", asleep(true, "short_break"))
+	register("quiet.sleep-no-breaks", "The laptop sleeps during a pomodoro with the automatic breaks off: the pomodoro waits on pause and goes on after the return", asleep(false, "focus"))
 
 	register("settings.apply-at-once", "Settings are saved the moment they change, also with a dead network, when the window closes right after typing, and after a kill", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, true, true)})
