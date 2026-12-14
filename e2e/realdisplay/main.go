@@ -37,7 +37,6 @@ type T struct {
 	notes   []string
 	metrics map[string]any
 	app     *App
-	fakes   []*FakeWin
 	shots   int
 
 	hubReady bool

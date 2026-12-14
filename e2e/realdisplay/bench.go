@@ -19,7 +19,6 @@ const (
 	tasksAddr     = "127.0.0.1:18096"
 	deadURL       = "http://127.0.0.1:1"
 	mainClass     = "wailsWindow"
-	fakeClass     = "PomoFakeWindow"
 	s4uUser       = "pavel"
 	vkA           = 0x41
 	vkEscape      = 0x1B
@@ -28,13 +27,15 @@ const (
 )
 
 type Bench struct {
-	Root   string
-	Out    string
-	Agent  *Agent
-	Tasks  *FakeTasks
-	Hub    *Hub
-	Scale  float64
-	Screen Rect
+	Root  string
+	Out   string
+	Agent *Agent
+	Tasks *FakeTasks
+	Hub   *Hub
+	Scale float64
+
+	nextProfile int
+	Screen      Rect
 }
 
 func NewBench(root, out, agentAddr string) (*Bench, error) {
@@ -416,92 +417,6 @@ func (b *Bench) OverlayRect(size int) Rect {
 	x := b.Screen.X + (b.Screen.W-w)/2
 	y := b.Screen.Y - int32(math.Round(float64(w)*overlayTopCut))
 	return Rect{X: x, Y: y, W: w, H: w}
-}
-
-type FakeWin struct {
-	t     *T
-	Pid   int
-	App   string
-	Title string
-	Rect  Rect
-}
-
-func (t *T) Spawn(app, title string, r Rect, extra ...string) *FakeWin {
-	b := t.b
-	args := append([]string{"-title", title, "-x", fmt.Sprint(r.X), "-y", fmt.Sprint(r.Y), "-w", fmt.Sprint(r.W), "-h", fmt.Sprint(r.H)}, extra...)
-	pid, err := b.Agent.Spawn(SpawnReq{AsPid: os.Getpid(), S4UUser: s4uUser, Exe: filepath.Join(b.Root, "bin", "fake", app+".exe"), Args: args})
-	if err != nil {
-		t.Fatalf("spawn %s: %v", app, err)
-	}
-	w := &FakeWin{t: t, Pid: pid, App: app, Title: title, Rect: r}
-	t.Eventually(10*time.Second, app+" window", func() (bool, string) {
-		list, err := b.Agent.Windows(strconv.Itoa(pid))
-		if err != nil {
-			return false, err.Error()
-		}
-		for _, x := range list {
-			if x.Visible && x.W > 50 {
-				w.Rect = x.Rect()
-				return true, ""
-			}
-		}
-		return false, fmt.Sprint(len(list))
-	})
-	t.fakes = append(t.fakes, w)
-	return w
-}
-
-func (w *FakeWin) Point() (int32, int32) {
-	return w.Rect.X + w.Rect.W/2, w.Rect.Y + w.Rect.H*3/4
-}
-
-func (w *FakeWin) Focus() {
-	x, y := w.Point()
-	if err := w.t.b.Agent.Click(x, y, 1); err != nil {
-		w.t.Fatalf("focus %s: %v", w.App, err)
-	}
-}
-
-func (w *FakeWin) IsForeground() bool {
-	info, err := w.t.b.Agent.Info()
-	return err == nil && int(info.Foreground.Pid) == w.Pid
-}
-
-func (w *FakeWin) Type(n int) {
-	if !w.IsForeground() {
-		w.Focus()
-	}
-	keys := make([]uint16, n)
-	for i := range keys {
-		keys[i] = uint16(vkA + i%26)
-	}
-	if err := w.t.b.Agent.Keys(keys...); err != nil {
-		w.t.Logf("type into %s: %v", w.App, err)
-	}
-}
-
-func (w *FakeWin) WorkFor(d time.Duration) {
-	end := time.Now().Add(d)
-	for time.Now().Before(end) {
-		w.Type(2)
-		time.Sleep(800 * time.Millisecond)
-	}
-}
-
-func (w *FakeWin) WorkUntil(timeout time.Duration, cond func() bool) bool {
-	end := time.Now().Add(timeout)
-	for time.Now().Before(end) {
-		if cond() {
-			return true
-		}
-		w.Type(2)
-		time.Sleep(800 * time.Millisecond)
-	}
-	return cond()
-}
-
-func (w *FakeWin) Close() {
-	_ = w.t.b.Agent.Kill(w.Pid)
 }
 
 func (a *App) PlannedFocusSeconds(settingsSeconds int) int {

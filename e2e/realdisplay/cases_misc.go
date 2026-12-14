@@ -134,11 +134,11 @@ func init() {
 
 	register("startup.rest-keeps-closed", "The rest timer shows over a closed window and leaves it closed", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: combine(withActivity(true, false, false), withPlaque(true))})
-		game := t.Spawn("steam", "Steam", workArea)
+		game := t.Page(gamePage, workArea)
 		game.Focus()
 		game.WorkUntil(40*time.Second, func() bool { return app.Mode() == "rest" })
 		app.WaitMode("rest", 5*time.Second)
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		code.WorkUntil(40*time.Second, func() bool { return app.Mode() == "main" })
 		app.waitHidden(5 * time.Second)
@@ -191,7 +191,7 @@ func init() {
 		w, _ := app.Window()
 		t.Check(w.Visible, "the cancelled question must leave the window")
 
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		app.WaitAutoFocus(code, autoFocusWait)
 		app.Click("btn-close")
@@ -241,7 +241,7 @@ func init() {
 
 	register("startup.keep-alive", "After a crash the keep-alive brings the app back in the background without taking the focus, and the same pomodoro goes on", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		before := app.WaitAutoFocus(code, autoFocusWait)
 		app.Kill()
@@ -525,7 +525,7 @@ func init() {
 
 	register("watchdog.ui-freeze", "UI thread hang: dump after 15 s, restart after 60 s, back to the overlay with the same pomodoro without stealing focus", func(t *T) {
 		app := t.Launch(AppOpts{})
-		bg := t.Spawn("notepad", "Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
+		bg := t.Page("Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
 		bg.Focus()
 		st := t.StartedFocus(app, "Зависание")
 		t.ExpectOverlayFrame(app, 180)

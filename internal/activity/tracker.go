@@ -172,6 +172,8 @@ type Tracker struct {
 	inputSeen       time.Time
 	work            effort
 	here            effort
+	atWork          bool
+	hands           int
 	workAt          time.Time
 	offPlanAt       time.Time
 	breakDue        time.Time
@@ -337,6 +339,7 @@ func (t *Tracker) forgetRun() {
 func (t *Tracker) forgetWork() {
 	t.productiveSince = time.Time{}
 	t.work, t.here = effort{}, effort{}
+	t.hands = 0
 }
 
 func (t *Tracker) treeNodes(ctx context.Context, now time.Time) []Node {
@@ -463,6 +466,7 @@ func (t *Tracker) verdictFor(ctx context.Context, s Sample, now, lastInput time.
 	if t.awaitsAgent(rules, now) {
 		if t.verdict.Productive() {
 			t.verdictAt = now
+			t.atWork = false
 			return t.verdict
 		}
 		rules.Kind = models.ActivityUnknown
@@ -487,10 +491,12 @@ func asideWindow(s Sample) (string, bool) {
 
 func (t *Tracker) judged(now time.Time, v Verdict) Verdict {
 	t.verdict, t.verdictAt = v, now
+	t.atWork = v.Productive()
 	return v
 }
 
 func (t *Tracker) aside(now time.Time, s Sample, v Verdict) Verdict {
+	t.atWork = false
 	if t.verdict.Kind != "" && (s.Call != "" || now.Sub(t.verdictAt) < t.opt.AsideFor) {
 		return t.verdict
 	}
@@ -604,6 +610,22 @@ func (t *Tracker) remoteVerdict(ctx context.Context, now time.Time) Verdict {
 	return t.judged(now, *t.remote)
 }
 
+func (t *Tracker) count(step time.Duration, input bool) {
+	if !t.atWork {
+		t.hands = 0
+		return
+	}
+	t.work.add(step, input)
+	t.here.add(step, input)
+	if input {
+		t.hands++
+	}
+}
+
+func (t *Tracker) handsOn() bool {
+	return t.atWork && t.hands >= t.opt.ResumeInputs
+}
+
 func (t *Tracker) observe(now time.Time, kind string, v Verdict, lastInput time.Time) {
 	step := time.Duration(0)
 	if !t.tickAt.IsZero() {
@@ -630,8 +652,7 @@ func (t *Tracker) observe(now time.Time, kind string, v Verdict, lastInput time.
 			step = 0
 		}
 		t.workAt = now
-		t.work.add(step, input)
-		t.here.add(step, input)
+		t.count(step, input)
 		if v.Activity != "" {
 			t.lastUseful = v.Activity
 		}
@@ -814,12 +835,15 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 		t.restShown = *t.restSince
 	}
 
+	starts := cfg.AutoFocus && t.active(now)
+	if !starts {
+		t.work = effort{}
+	}
 	if !cfg.ManagesPomodoros() || now.Before(t.holdUntil) {
 		return
 	}
 	productive := kind == models.ActivityUseful || kind == models.ActivityRemote
 	returned := productive && present && t.here.reaches(t.opt.ResumeAfter, t.opt.ResumeInputs)
-	starts := cfg.AutoFocus && t.active(now)
 	b := t.startBinding(v)
 	focus := st.SessionID != nil && st.Phase == engine.PhaseFocus
 	onBreak := st.SessionID != nil && (st.Phase == engine.PhaseShortBreak || st.Phase == engine.PhaseLongBreak)
@@ -862,7 +886,7 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 	case st.SessionID == nil:
 		breaks := cfg.AutoBreak && now.Before(t.breakDue)
 		switch {
-		case starts && productive && present && b != nil && t.work.reaches(t.opt.StartAfter, t.opt.StartInputs) && t.startAllowed(now):
+		case starts && productive && present && t.handsOn() && b != nil && t.work.reaches(t.opt.StartAfter, t.opt.StartInputs) && t.startAllowed(now):
 			t.start(ctx, now, *b, min(t.work.spent, t.opt.StartAfter))
 		case kind == models.ActivityIdle && breaks:
 			t.away(ctx, now, cfg, nil, lastInput)

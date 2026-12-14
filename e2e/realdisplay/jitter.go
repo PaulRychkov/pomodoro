@@ -208,9 +208,9 @@ func (t *T) expectSteadyCircle(name string, rep JitterReport) {
 	t.Check(!rep.ForegroundLost, "%s: overlay took the foreground", name)
 }
 
-func (t *T) overlayWithFocus(opts AppOpts) (*App, *FakeWin) {
+func (t *T) overlayWithFocus(opts AppOpts) (*App, *UserWindow) {
 	app := t.Launch(opts)
-	bg := t.Spawn("notepad", "Заметки — тест", Rect{X: 40, Y: 560, W: 520, H: 420})
+	bg := t.Page("Заметки — тест", Rect{X: 40, Y: 560, W: 520, H: 420})
 	bg.Focus()
 	if _, err := app.REST.StartFocus("Проверка наведения"); err != nil {
 		t.Fatalf("start focus: %v", err)

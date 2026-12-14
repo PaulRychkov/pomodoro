@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func (t *T) clickThrough(name string, bg, under *FakeWin, x, y int32) {
+func (t *T) clickThrough(name string, bg, under *UserWindow, x, y int32) {
 	bg.Focus()
 	t.Eventually(4*time.Second, "background window in front before "+name, func() (bool, string) {
 		return int(t.Foreground().Pid) == bg.Pid, ""
@@ -43,7 +43,7 @@ func (t *T) expectCircleVisible(app *App, what string) {
 func init() {
 	register("overlay.appears-without-focus", "The overlay appears on an external focus start and does not take focus from the user's window", func(t *T) {
 		app := t.Launch(AppOpts{})
-		bg := t.Spawn("notepad", "Заметки — работа", Rect{X: 40, Y: 560, W: 520, H: 420})
+		bg := t.Page("Заметки — работа", Rect{X: 40, Y: 560, W: 520, H: 420})
 		bg.Focus()
 		t.StartedFocus(app, "Снаружи")
 		t.ExpectOverlayFrame(app, 180)
@@ -56,8 +56,8 @@ func init() {
 	register("overlay.click-through", "Clicks on the transparent strips and the hidden card area pass through to the window below", func(t *T) {
 		app := t.Launch(AppOpts{})
 		f := t.b.overlayFrame(180)
-		under := t.Spawn("notepad", "Под оверлеем", Rect{X: f.X - 150, Y: 0, W: f.W + 300, H: 860}, "-popup")
-		bg := t.Spawn("notepad", "Фон", Rect{X: 30, Y: 760, W: 320, H: 260})
+		under := t.Page("Под оверлеем", Rect{X: f.X - 150, Y: 0, W: f.W + 300, H: 860})
+		bg := t.Page("Фон", Rect{X: 30, Y: 760, W: 320, H: 260})
 		bg.Focus()
 		t.StartedFocus(app, "Сквозные клики")
 		t.ExpectOverlayFrame(app, 180)
@@ -118,7 +118,7 @@ func init() {
 
 	register("overlay.complete-skip-stop", "From the circle: Complete with a fraction, New pomodoro during a break, Stop keeps the idle circle, Start from the idle circle", func(t *T) {
 		app := t.Launch(AppOpts{Settings: shortDay(60)})
-		bg := t.Spawn("notepad", "Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
+		bg := t.Page("Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
 		bg.Focus()
 		first := t.StartedFocus(app, "Кнопки круга")
 		t.expectCircleAtTop(app, 180)
@@ -247,7 +247,7 @@ func init() {
 
 	register("overlay.above-remote-fullscreen", "The circle stays above a full-screen remote desktop, also after a click into it", func(t *T) {
 		app := t.Launch(AppOpts{})
-		rdp := t.Spawn("mstsc", "pc - Подключение к удалённому рабочему столу", t.b.Screen, "-class", "TscShellContainerClass", "-popup", "-bg", "1E293B")
+		rdp := t.Page(remotePage, t.b.Screen, FullScreen)
 		rdp.Focus()
 		t.StartedFocus(app, "Удалённая работа")
 		t.expectCircleAtTop(app, 180)
@@ -263,11 +263,11 @@ func init() {
 
 	register("overlay.above-topmost-fullscreen", "The circle stays above a full-screen topmost window (pinned remote desktop)", func(t *T) {
 		app := t.Launch(AppOpts{})
-		bg := t.Spawn("notepad", "Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
+		bg := t.Page("Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
 		bg.Focus()
 		t.StartedFocus(app, "Удалённая работа")
 		t.expectCircleAtTop(app, 180)
-		rdp := t.Spawn("mstsc", "pc - Подключение к удалённому рабочему столу", t.b.Screen, "-class", "TscShellContainerClass", "-popup", "-topmost", "-bg", "1E293B")
+		rdp := t.Page(remotePage, t.b.Screen, FullScreen, Topmost)
 		rdp.Focus()
 		t.Sleep(1500 * time.Millisecond)
 		t.expectCircleVisible(app, "circle above a topmost remote desktop opened after the overlay")

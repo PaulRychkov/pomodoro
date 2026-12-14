@@ -153,7 +153,7 @@ func init() {
 
 	register("timer.focus-expires", "Focus expires by itself: credit 1, chime, break in the overlay; after the break only the overlay stays and the user keeps the focus", func(t *T) {
 		app := t.Launch(AppOpts{Settings: shortDay(60)})
-		bg := t.Spawn("notepad", "Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
+		bg := t.Page("Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
 		bg.Focus()
 		app.InstallAudioProbe()
 		st := t.StartedFocus(app, "Истечение")
@@ -179,8 +179,8 @@ func init() {
 	})
 
 	register("timer.auto-start-focus", "Focus auto-starts after a break: focus by itself, overlay without stealing focus", func(t *T) {
-		app := t.Launch(AppOpts{Settings: combine(shortDay(60), func(s Settings) { s["auto_start_focus"] = true })})
-		bg := t.Spawn("notepad", "Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
+		app := t.Launch(AppOpts{Closed: true, Settings: combine(shortDay(60), func(s Settings) { s["auto_start_focus"] = true })})
+		bg := t.Page("Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
 		bg.Focus()
 		if _, err := app.REST.StartBreak(); err != nil {
 			t.Fatalf("start break: %v", err)
@@ -197,8 +197,10 @@ func init() {
 		app.Click("btn-break")
 		st := app.WaitState(5*time.Second, "break", func(s State) bool { return s.Break() })
 		t.Check(app.Mode() == "main", "break moved to the overlay: %s", app.Mode())
-		title := app.Attr("btn-stop", "title")
-		t.Check(title == "Закончить перерыв", "stop title %q", title)
+		t.Eventually(3*time.Second, "the stop button ends the break", func() (bool, string) {
+			title := app.Attr("btn-stop", "title")
+			return title == "Закончить перерыв", title
+		})
 		app.Click("btn-stop")
 		app.WaitState(5*time.Second, "idle", func(s State) bool { return s.Phase == "idle" })
 		s, ok := app.SessionByID(st.Session())

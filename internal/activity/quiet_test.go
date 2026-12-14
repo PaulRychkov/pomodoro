@@ -146,6 +146,10 @@ func TestWorkInterruptedByASystemWindowStillCounts(t *testing.T) {
 	h.run(50*time.Second, true)
 	h.window("code", "a.go - pomodoro - Visual Studio Code")
 	h.run(10*time.Second, true)
+	if h.control.count("start") != 0 {
+		t.Fatalf("the file manager itself is not the work, got %v", h.control.names())
+	}
+	h.run(14*time.Second, true)
 	if h.control.count("start") != 1 {
 		t.Fatalf("a minute in the file manager does not cancel the work before it, got %v", h.control.names())
 	}
@@ -170,6 +174,56 @@ func TestSystemWindowsAreNeutral(t *testing.T) {
 		if len(h.control.calls) != 0 || agent.calls != 0 {
 			t.Errorf("%s: calls %v, asked the agent %d times", w.App, h.control.names(), agent.calls)
 		}
+	}
+}
+
+func TestWorkBeforeTheSwitchStartsNothing(t *testing.T) {
+	h := newHarness(nil)
+	h.cfg.AutoFocus = false
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	h.run(5*time.Minute, true)
+	h.cfg.AutoFocus = true
+	h.run(50*time.Second, true)
+	if len(h.control.calls) != 0 {
+		t.Fatalf("the work done with the switch off must not start a pomodoro, got %v", h.control.names())
+	}
+	h.run(15*time.Second, true)
+	if _, ok := h.control.find("start"); !ok {
+		t.Fatalf("a minute of work after the switch starts it, got %v", h.control.names())
+	}
+}
+
+func TestTimeInSystemWindowsIsNotTheMinuteOfWork(t *testing.T) {
+	h := newHarness(nil)
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	h.run(20*time.Second, true)
+	h.window("winver", "Windows")
+	h.run(80*time.Second, true)
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	h.run(20*time.Second, false)
+	if len(h.control.calls) != 0 {
+		t.Fatalf("nobody works in the editor, got %v", h.control.names())
+	}
+	h.run(10*time.Second, true)
+	if len(h.control.calls) != 0 {
+		t.Fatalf("less than a minute of work, got %v", h.control.names())
+	}
+	h.run(20*time.Second, true)
+	if _, ok := h.control.find("start"); !ok {
+		t.Fatalf("a minute of work starts a pomodoro, got %v", h.control.names())
+	}
+}
+
+func TestReturnWithoutInputStartsNothing(t *testing.T) {
+	h := newHarness(nil)
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	h.run(54*time.Second, true)
+	h.window("winver", "Windows")
+	h.run(10*time.Second, true)
+	h.window("code", "main.go - pomodoro - Visual Studio Code")
+	h.run(24*time.Second, false)
+	if len(h.control.calls) != 0 {
+		t.Fatalf("the window came back by itself, got %v", h.control.names())
 	}
 }
 

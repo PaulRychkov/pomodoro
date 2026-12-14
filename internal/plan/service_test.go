@@ -305,6 +305,42 @@ func TestServicePicksUpWindowsWhenTasksComeBack(t *testing.T) {
 	}
 }
 
+func (f *serviceFixture) withoutTasks() {
+	f.svc.Due = func(context.Context, time.Time, bool) ([]tasksclient.DueTask, bool) { return nil, false }
+}
+
+func TestNewSettingsReachThePlanWithoutTheTasksApp(t *testing.T) {
+	f := newFixture(t, "05:30")
+	f.withoutTasks()
+	f.settings = settingsDay(360, 1200, 4)
+	f.day(t, false)
+	if b := f.svc.Blocks(); len(b) == 0 || b[0] != 4 {
+		t.Fatalf("blocks before the change: %v", b)
+	}
+	f.settings = settingsDay(360, 1200, 3)
+	built, err := f.svc.Rebuild(context.Background())
+	if err != nil || !built {
+		t.Fatalf("a plan without tasks must follow the settings: %v %v", built, err)
+	}
+	if b := f.svc.Blocks(); len(b) == 0 || b[0] != 3 {
+		t.Fatalf("blocks after the change: %v", b)
+	}
+}
+
+func TestPlanWithTasksWaitsForTheTasksApp(t *testing.T) {
+	f := newFixture(t, "05:30")
+	before := countViews(f.day(t, false), "w")
+	f.withoutTasks()
+	f.settings = settingsDay(360, 1200, 4)
+	built, err := f.svc.Rebuild(context.Background())
+	if err != nil || built {
+		t.Fatalf("tasks must not disappear from the plan while their app is away: %v %v", built, err)
+	}
+	if after := countViews(f.day(t, false), "w"); after != before || after == 0 {
+		t.Fatalf("slots of the task: %d before, %d after", before, after)
+	}
+}
+
 func TestSlotFocusNeverExceedsShorterSettings(t *testing.T) {
 	f := newFixture(t, "05:30")
 	f.day(t, false)

@@ -183,6 +183,10 @@ func (a *Agent) Post(pid int, class string, msg uint32, wparam, lparam uint64) e
 	return a.do(http.MethodPost, "/post", map[string]any{"pid": pid, "class": class, "msg": msg, "wparam": wparam, "lparam": lparam}, nil)
 }
 
+func (a *Agent) Topmost(pid int) error {
+	return a.do(http.MethodPost, "/topmost", map[string]any{"pid": pid}, nil)
+}
+
 func (a *Agent) Suspend(pid int, resume bool) error {
 	return a.do(http.MethodPost, "/suspend", map[string]any{"pid": pid, "resume": resume}, nil)
 }

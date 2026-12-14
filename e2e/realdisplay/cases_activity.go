@@ -20,7 +20,7 @@ func (a *App) Status() ActivityStatus {
 	return st
 }
 
-func (a *App) WaitActivity(timeout time.Duration, what string, w *FakeWin, cond func(ActivityStatus) bool) ActivityStatus {
+func (a *App) WaitActivity(timeout time.Duration, what string, w *UserWindow, cond func(ActivityStatus) bool) ActivityStatus {
 	var st ActivityStatus
 	end := time.Now().Add(timeout)
 	for {
@@ -39,7 +39,7 @@ func (a *App) WaitActivity(timeout time.Duration, what string, w *FakeWin, cond 
 	}
 }
 
-func (a *App) WaitAutoFocus(w *FakeWin, timeout time.Duration) State {
+func (a *App) WaitAutoFocus(w *UserWindow, timeout time.Duration) State {
 	t := a.t
 	var st State
 	started := w.WorkUntil(timeout, func() bool {
@@ -80,33 +80,35 @@ func init() {
 		t.Eventually(5*time.Second, "timer view", func() (bool, string) { return app.Has("btn-focus"), "" })
 	})
 
-	register("activity.classify", "Rule-based window classification: code, news, messenger, mail, game, remote desktop; Explorer continues work; report and the Now line", func(t *T) {
+	register("activity.classify", "Rule-based window classification: an AI assistant, news, messenger, mail, game, remote desktop; a system window continues work; report and the Now line", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, false, false)})
 		type step struct {
-			app, title  string
-			extra       []string
+			name        string
+			open        func() *UserWindow
 			kind, categ string
 		}
+		page := func(title string) func() *UserWindow { return func() *UserWindow { return t.Page(title, workArea) } }
+		program := func(name string) func() *UserWindow { return func() *UserWindow { return t.Program(name) } }
 		steps := []step{
-			{"code", "main.go — pomodoro — Visual Studio Code", nil, "useful", "programming"},
-			{"explorer", "Загрузки", nil, "useful", "programming"},
-			{"chrome", "Lenta.ru — новости дня — Google Chrome", nil, "rest", "news"},
-			{"telegram", "Telegram", nil, "unplanned", "messaging"},
-			{"outlook", "Входящие - pavel@example.com - Outlook", nil, "unplanned", "mail"},
-			{"steam", "Steam", nil, "rest", "games"},
-			{"mstsc", "pc - Подключение к удалённому рабочему столу", []string{"-class", "TscShellContainerClass"}, "remote", "work"},
+			{"assistant", page(workPage), "useful", "ai_projects"},
+			{"system window", program(systemProgram), "useful", "ai_projects"},
+			{"news", page(newsPage), "rest", "news"},
+			{"messenger", page(chatPage), "unplanned", "messaging"},
+			{"mail", page(mailPage), "unplanned", "mail"},
+			{"game", page(gamePage), "rest", "games"},
+			{"remote desktop", program(remoteProgram), "remote", "work"},
 		}
-		var prev *FakeWin
+		var prev *UserWindow
 		for _, s := range steps {
-			w := t.Spawn(s.app, s.title, workArea, s.extra...)
+			w := s.open()
 			if prev != nil {
 				prev.Close()
 			}
 			w.Focus()
-			st := app.WaitActivity(15*time.Second, s.app+" verdict", w, func(a ActivityStatus) bool {
+			st := app.WaitActivity(15*time.Second, s.name+" verdict", w, func(a ActivityStatus) bool {
 				return a.Kind == s.kind && a.Category == s.categ
 			})
-			t.Logf("%s: kind=%s category=%s activity=%q summary=%q detector=%s", s.app, st.Kind, st.Category, st.Activity, st.Summary, st.Detector)
+			t.Logf("%s: kind=%s category=%s activity=%q summary=%q detector=%s", s.name, st.Kind, st.Category, st.Activity, st.Summary, st.Detector)
 			w.WorkFor(3 * time.Second)
 			prev = w
 		}
@@ -127,7 +129,7 @@ func init() {
 
 	register("activity.autostart-tree", "Focus auto-starts after a minute of useful work, bound to a task tree node, and the minute counts; overlay appears without stealing focus", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		began := time.Now()
 		st := app.WaitAutoFocus(code, autoFocusWait)
@@ -144,10 +146,10 @@ func init() {
 
 	register("activity.autostart-no-tree", "Auto-start without the task tree: the pomodoro is named after the activity", func(t *T) {
 		app := t.Launch(AppOpts{Closed: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		st := app.WaitAutoFocus(code, autoFocusWait)
-		t.Check(st.Title() == "Программирование", "title %q, want Программирование", st.Title())
+		t.Check(st.Title() == "Работа над пет-проектами с ИИ", "title %q, want the name of the work with an assistant", st.Title())
 		app.WaitMode("overlay", 8*time.Second)
 		t.KeepsForeground(code.Pid, 3*time.Second, "editor keeps the focus")
 	})
@@ -158,7 +160,7 @@ func init() {
 			st := app.Status()
 			return st.IdleSeconds >= 35, fmt.Sprint(st.IdleSeconds)
 		})
-		code := t.Spawn("code", "agent.go — pomodoro — Visual Studio Code", workArea, "-animate", "700")
+		code := t.Page(workPage, workArea, Animated)
 		t.Holds(40*time.Second, "no pomodoro without input", func() (bool, string) {
 			st, err := app.REST.State()
 			return err == nil && st.SessionID == nil, fmt.Sprintf("phase %s session %s", st.Phase, st.Session())
@@ -170,13 +172,13 @@ func init() {
 
 	register("activity.one-pomodoro-retitle", "One pomodoro for different useful activities, named after the dominant one", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		st := app.WaitAutoFocus(code, autoFocusWait)
 		id := st.Session()
 		t.Check(st.Title() == "ИИ", "first title %q", st.Title())
 		code.WorkFor(5 * time.Second)
-		rdp := t.Spawn("mstsc", "pc - Подключение к удалённому рабочему столу", workArea, "-class", "TscShellContainerClass")
+		rdp := t.Program(remoteProgram)
 		code.Close()
 		rdp.Focus()
 		ok := rdp.WorkUntil(150*time.Second, func() bool {
@@ -206,7 +208,7 @@ func init() {
 
 	register("activity.idle-break-backdated", "30 s without input: a backdated break; input during the break continues the same pomodoro; a new absence continues the same break", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		focus := app.WaitAutoFocus(code, autoFocusWait)
 		code.WorkFor(4 * time.Second)
@@ -239,7 +241,7 @@ func init() {
 
 	register("activity.work-through-break", "Work going on when the break starts undoes the break: no break stays and the next pomodoro starts where the break did", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Settings: combine(withActivity(true, true, true), shortDay(60), func(s Settings) { s["auto_start_break"] = true })})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		first := app.WaitAutoFocus(code, autoFocusWait)
 		var next State
@@ -280,7 +282,7 @@ func init() {
 
 	register("activity.technical-input-ignored", "Lone technical mouse signals without a human do not hold the pomodoro: the idle break starts and they do not end it", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, true, true)})
-		rdp := t.Spawn("mstsc", "pc - Подключение к удалённому рабочему столу", workArea, "-class", "TscShellContainerClass")
+		rdp := t.Program(remoteProgram)
 		rdp.Focus()
 		focus := app.WaitAutoFocus(rdp, autoFocusWait)
 		rdp.WorkFor(3 * time.Second)
@@ -320,7 +322,7 @@ func init() {
 
 	register("activity.rest-pill", "Rest pauses focus and shows the rest pill without stealing focus; useful work resumes", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, true)})
-		steam := t.Spawn("steam", "Steam", workArea)
+		steam := t.Page(gamePage, workArea)
 		steam.Focus()
 		st := t.StartedFocus(app, "Работа")
 		app.WaitState(40*time.Second, "focus paused by rest", func(s State) bool {
@@ -338,7 +340,7 @@ func init() {
 		t.Check(name != "", "rest pill without a name")
 		t.Logf("rest pill %q %q", name, app.Text("rest-digits"))
 		t.KeepsForeground(steam.Pid, 2*time.Second, "game keeps the focus under the rest pill")
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		steam.Close()
 		code.Focus()
 		res := app.WaitAutoFocus(code, 30*time.Second)
@@ -348,7 +350,7 @@ func init() {
 
 	register("activity.manual-pause-kept", "A manual pause is not lifted by the tracker", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		t.StartedFocus(app, "ИИ")
 		if _, err := app.REST.Pause(); err != nil {
@@ -361,7 +363,7 @@ func init() {
 
 	register("activity.manual-stop-blocks", "A manual stop blocks auto-start until the activity changes", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		app.WaitAutoFocus(code, autoFocusWait)
 		if _, err := app.REST.Stop(""); err != nil {
@@ -376,7 +378,7 @@ func init() {
 				break
 			}
 		}
-		eng := t.Spawn("chrome", "Duolingo — английский — Google Chrome", workArea)
+		eng := t.Page("Duolingo — английский", workArea)
 		code.Close()
 		eng.Focus()
 		st := app.WaitAutoFocus(eng, autoFocusWait)
@@ -385,10 +387,10 @@ func init() {
 
 	register("activity.utility-continues", "System utilities continue the current work and do not pause the pomodoro", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		st := app.WaitAutoFocus(code, autoFocusWait)
-		exp := t.Spawn("explorer", "Проводник", workArea)
+		exp := t.Program(systemProgram)
 		exp.Focus()
 		end := time.Now().Add(16 * time.Second)
 		for time.Now().Before(end) {
@@ -407,7 +409,7 @@ func init() {
 
 	register("activity.unplanned-pill", "Useful work without a tree node shows a pill with its time, starts no pomodoro, is not rest and adds no node; the report keeps its subtype and detail", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, true)})
-		w := t.Spawn("chrome", "Monkeytype — typing test — Google Chrome", workArea)
+		w := t.Page("Monkeytype — typing test", workArea)
 		w.Focus()
 		st := app.WaitActivity(30*time.Second, "unplanned verdict", w, func(a ActivityStatus) bool {
 			return a.Kind == "unplanned" && a.Activity == "Слепая печать"
@@ -440,7 +442,7 @@ func init() {
 			ok := r.Totals.Unplanned >= 30 && r.Totals.Rest == 0 && entry.Category == "typing" && len(entry.Details) > 0
 			return ok, fmt.Sprintf("totals %+v entry %+v", r.Totals, entry)
 		})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		w.Close()
 		code.Focus()
 		app.WaitAutoFocus(code, autoFocusWait)
@@ -449,7 +451,7 @@ func init() {
 
 	register("activity.overlay-card", "Circle card: time of this pomodoro and of the day by activity, the Now line, plan advice", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		app.WaitAutoFocus(code, autoFocusWait)
 		code.WorkFor(20 * time.Second)

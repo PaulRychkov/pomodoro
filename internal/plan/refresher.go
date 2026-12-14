@@ -71,8 +71,8 @@ func (r *Refresher) bring(ctx context.Context, rebuild bool) error {
 		_, err := r.Plan.Day(ctx, false)
 		return err
 	}
-	complete, err := r.Plan.Rebuild(ctx)
-	if err != nil || !complete {
+	built, err := r.Plan.Rebuild(ctx)
+	if err != nil || !built {
 		r.mu.Lock()
 		r.rebuild = true
 		r.mu.Unlock()

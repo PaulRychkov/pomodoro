@@ -200,6 +200,7 @@ func (a *agent) routes() http.Handler {
 	mux.HandleFunc("POST /thread", a.handleThread)
 	mux.HandleFunc("POST /post", a.handlePost)
 	mux.HandleFunc("POST /suspend", a.handleSuspend)
+	mux.HandleFunc("POST /topmost", a.handleTopmost)
 	mux.HandleFunc("GET /processes", a.handleProcesses)
 	mux.HandleFunc("GET /stacks", func(w http.ResponseWriter, _ *http.Request) {
 		buf := make([]byte, 1<<20)
@@ -547,6 +548,25 @@ func (a *agent) checkPath(p string) (string, error) {
 	return abs, nil
 }
 
+func (a *agent) program(name string, args []string) (string, error) {
+	switch name {
+	case "msedge":
+		const profile = "--user-data-dir="
+		for _, arg := range args {
+			if dir, ok := strings.CutPrefix(arg, profile); ok {
+				if _, err := a.checkPath(dir); err != nil {
+					return "", err
+				}
+				return filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"), nil
+			}
+		}
+		return "", errors.New("a browser needs its own profile folder")
+	case "winver", "mstsc":
+		return filepath.Join(os.Getenv("SystemRoot"), "System32", name+".exe"), nil
+	}
+	return a.checkPath(name)
+}
+
 func (a *agent) region(r region) region {
 	if r.W > 0 && r.H > 0 {
 		return r
@@ -720,7 +740,7 @@ func (a *agent) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	exe, err := a.checkPath(req.Exe)
+	exe, err := a.program(req.Exe, req.Args)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return

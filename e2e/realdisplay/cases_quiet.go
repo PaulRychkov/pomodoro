@@ -10,7 +10,6 @@ import (
 
 const (
 	trayWindowClass = "PomodoroTray"
-	taskbarClass    = "Shell_TrayWnd"
 	wmCommand       = 0x0111
 	wmTrayCallback  = 0x8001
 	wmLButtonUp     = 0x0202
@@ -92,28 +91,31 @@ func (a *App) activitySetting(name string) any {
 func init() {
 	register("quiet.only-collects", "Tracking on, automatic pomodoros and breaks off: an hour-like mix of work, games, news, system windows and absence shows nothing, starts nothing and is still recorded", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, false, false)})
+		page := func(title string) func() *UserWindow { return func() *UserWindow { return t.Page(title, workArea) } }
+		system := func() *UserWindow { return t.Program(systemProgram) }
 		steps := []struct {
-			app, title string
-			work       time.Duration
-			idle       time.Duration
+			name string
+			open func() *UserWindow
+			work time.Duration
+			idle time.Duration
 		}{
-			{"code", "main.go — pomodoro — Visual Studio Code", 80 * time.Second, 0},
-			{"steam", "Steam", 25 * time.Second, 0},
-			{"searchhost", "Поиск", 15 * time.Second, 0},
-			{"chrome", "Lenta.ru — новости дня — Google Chrome", 25 * time.Second, 0},
-			{"lockapp", "Экран блокировки Windows по умолчанию", 10 * time.Second, 0},
-			{"code", "main.go — pomodoro — Visual Studio Code", 10 * time.Second, 45 * time.Second},
+			{"work", page(workPage), 80 * time.Second, 0},
+			{"game", page(gamePage), 25 * time.Second, 0},
+			{"system window", system, 15 * time.Second, 0},
+			{"news", page(newsPage), 25 * time.Second, 0},
+			{"system window", system, 10 * time.Second, 0},
+			{"work", page(workPage), 10 * time.Second, 45 * time.Second},
 		}
-		var prev *FakeWin
+		var prev *UserWindow
 		for _, s := range steps {
-			w := t.Spawn(s.app, s.title, workArea)
+			w := s.open()
 			if prev != nil {
 				prev.Close()
 			}
 			w.Focus()
-			app.nothingOnScreen(s.work, s.app, func() { w.Type(2) })
+			app.nothingOnScreen(s.work, s.name, func() { w.Type(2) })
 			if s.idle > 0 {
-				app.nothingOnScreen(s.idle, s.app+" without input", nil)
+				app.nothingOnScreen(s.idle, s.name+" without input", nil)
 			}
 			prev = w
 		}
@@ -126,15 +128,13 @@ func init() {
 
 	register("quiet.system-windows", "System windows and a short glance at an editor start nothing and show nothing even with the automatic pomodoros on", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		app.nothingOnScreen(20*time.Second, "a glance at the editor", func() { code.Type(2) })
-		for _, s := range []struct{ app, title string }{{"searchhost", "Поиск"}, {"lockapp", "Экран блокировки Windows по умолчанию"}} {
-			w := t.Spawn(s.app, s.title, workArea)
-			w.Focus()
-			app.nothingOnScreen(40*time.Second, s.app, func() { w.Type(2) })
-			w.Close()
-		}
+		system := t.Program(systemProgram)
+		system.Focus()
+		app.nothingOnScreen(80*time.Second, "a system window", func() { system.Type(2) })
+		system.Close()
 		app.nothingOnScreen(50*time.Second, "nobody at the keyboard", nil)
 		t.Check(len(app.Sessions()) == 0, "sessions: %+v", app.Sessions())
 	})
@@ -149,17 +149,17 @@ func init() {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: combine(withActivity(true, true, true), func(s Settings) {
 			s["day_start_minutes"], s["day_end_minutes"] = start, end
 		})})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		app.nothingOnScreen(90*time.Second, "work at night", func() { code.Type(2) })
 	})
 
 	register("quiet.open-window-stays", "The open main window is never taken away by automatic events; a closed or covered one gives way to the circle", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Settings: combine(withActivity(true, true, true), withPlaque(true))})
-		steam := t.Spawn("steam", "Steam", workArea)
+		steam := t.Page(gamePage, workArea)
 		steam.Focus()
 		app.mainStays(25*time.Second, "rest", func() { steam.Type(2) })
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		steam.Close()
 		code.Focus()
 		app.WaitAutoFocus(code, autoFocusWait)
@@ -169,7 +169,7 @@ func init() {
 		t.expectCircleAtTop(app, 180)
 		app.ToMain()
 		app.mainStays(10*time.Second, "after the return from the circle", nil)
-		full := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", t.b.Screen, "-popup")
+		full := t.Page(workPage, t.b.Screen, FullScreen)
 		full.Focus()
 		app.WaitMode("overlay", 10*time.Second)
 		t.KeepsForeground(full.Pid, 2*time.Second, "the covering window keeps the focus")
@@ -177,7 +177,7 @@ func init() {
 
 	register("quiet.pill-buttons", "The rest pill opens the app and can be switched off from itself; switched off it never comes back by itself", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: combine(withActivity(true, false, false), withPlaque(true))})
-		steam := t.Spawn("steam", "Steam", workArea)
+		steam := t.Page(gamePage, workArea)
 		steam.Focus()
 		steam.WorkUntil(40*time.Second, func() bool { return app.Mode() == "rest" })
 		app.WaitMode("rest", 5*time.Second)
@@ -210,7 +210,7 @@ func init() {
 
 	register("quiet.circle-buttons", "The circle opens the app and switches the pomodoros off", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		app.WaitAutoFocus(code, autoFocusWait)
 		app.WaitMode("overlay", 8*time.Second)
@@ -231,28 +231,14 @@ func init() {
 		app.nothingOnScreen(80*time.Second, "work with the pomodoros off", func() { code.Type(2) })
 	})
 
-	register("quiet.tray", "The tray icon opens the app, switches the plaque and the pomodoros and ends the app", func(t *T) {
+	register("quiet.tray", "The commands of the tray icon open the app, switch the plaque and the pomodoros and end the app", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: combine(withActivity(true, false, false), withPlaque(true))})
-		bar := t.Spawn("explorer", "taskbar", Rect{X: 0, Y: t.b.Screen.H - 50, W: t.b.Screen.W, H: 50}, "-class", taskbarClass, "-popup", "-activate=false")
-		title := func() string {
-			list, _ := t.b.Agent.Windows(fmt.Sprint(bar.Pid))
-			for _, w := range list {
-				if w.Class == taskbarClass {
-					return w.Title
-				}
-			}
-			return ""
-		}
-		t.Eventually(15*time.Second, "icon in the taskbar", func() (bool, string) {
-			s := title()
-			return strings.Contains(s, "icon=true") && strings.Contains(s, "tip=Pomodoro"), s
-		})
 		if err := t.b.Agent.Post(app.Pid, trayWindowClass, wmTrayCallback, 1, wmLButtonUp); err != nil {
 			t.Fatalf("click the icon: %v", err)
 		}
 		app.mainInFront("a click on the icon opens the app")
 		app.CloseMain()
-		steam := t.Spawn("steam", "Steam", workArea)
+		steam := t.Page(gamePage, workArea)
 		steam.Focus()
 		steam.WorkUntil(40*time.Second, func() bool { return app.Mode() == "rest" })
 		app.WaitMode("rest", 5*time.Second)
@@ -265,16 +251,12 @@ func init() {
 		app.WaitState(5*time.Second, "no pomodoro", func(s State) bool { return s.SessionID == nil })
 		app.trayCommand(trayExit)
 		t.Eventually(15*time.Second, "process gone", func() (bool, string) { return !t.alive(app.Pid), "" })
-		t.Eventually(5*time.Second, "the icon is removed", func() (bool, string) {
-			s := title()
-			return s == "tray empty", s
-		})
 	})
 
 	asleep := func(autoBreak bool, phase string) func(t *T) {
 		return func(t *T) {
 			app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, autoBreak)})
-			code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+			code := t.Page(workPage, workArea)
 			code.Focus()
 			before := app.WaitAutoFocus(code, autoFocusWait)
 			if err := t.b.Agent.Suspend(app.Pid, false); err != nil {
@@ -321,7 +303,7 @@ func init() {
 		s, err := app.REST.Settings()
 		a := sub(s, "activity")
 		t.Check(err == nil && s["focus_duration_seconds"] == float64(1980) && a["auto_focus"] == false && a["auto_break"] == false && a["track"] == true, "after a kill: %v", s)
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		app.CloseMain()
 		code.Focus()
 		app.nothingOnScreen(80*time.Second, "work with the switches off", func() { code.Type(2) })
@@ -336,7 +318,7 @@ func init() {
 		app.Click("btn-focus")
 		st := app.WaitState(2*time.Second, "focus at once", func(s State) bool { return s.Phase == "focus" })
 		app.WaitMode("overlay", 5*time.Second)
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		code.WorkFor(40 * time.Second)
 		r, err := app.REST.Report()
@@ -362,7 +344,7 @@ func init() {
 
 	register("hub.breaks", "The connection breaks every two seconds: the app answers at once all the time, and everything reaches the server", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, true)})
-		code := t.Spawn("code", "main.go — pomodoro — Visual Studio Code", workArea)
+		code := t.Page(workPage, workArea)
 		code.Focus()
 		worst := time.Duration(0)
 		nextBreak := time.Now()

@@ -18,6 +18,7 @@ var (
 	procIsWindowVisibleFast = user32.NewProc("IsWindowVisible")
 	procSuspendThread       = kernel32.NewProc("SuspendThread")
 	procPostMessageW        = user32.NewProc("PostMessageW")
+	procSetWindowPos        = user32.NewProc("SetWindowPos")
 	ntdll                   = windows.NewLazySystemDLL("ntdll.dll")
 	procNtSuspendProcess    = ntdll.NewProc("NtSuspendProcess")
 	procNtResumeProcess     = ntdll.NewProc("NtResumeProcess")
@@ -184,6 +185,42 @@ func (a *agent) handleSuspend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.log.Printf("process %d resume=%v", req.Pid, req.Resume)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+const (
+	hwndTopmost     = ^uintptr(0)
+	keepBoundsFlags = 0x0001 | 0x0002 | 0x0010
+)
+
+func (a *agent) handleTopmost(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Pid uint32 `json:"pid"`
+	}
+	if err := decode(r, &req); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if !a.isTest(req.Pid) {
+		fail(w, http.StatusConflict, fmt.Errorf("pid %d is not a test process", req.Pid))
+		return
+	}
+	err := onInputDesktop(func() error {
+		for _, win := range desktopWindows(currentThreadDesktop(), map[uint32]bool{req.Pid: true}) {
+			if !win.Visible || win.W <= 50 {
+				continue
+			}
+			if ok, _, err := procSetWindowPos.Call(win.hwnd, hwndTopmost, 0, 0, 0, 0, keepBoundsFlags); ok == 0 {
+				return fmt.Errorf("SetWindowPos: %w", err)
+			}
+			return nil
+		}
+		return fmt.Errorf("pid %d has no visible window", req.Pid)
+	})
+	if err != nil {
+		fail(w, http.StatusConflict, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

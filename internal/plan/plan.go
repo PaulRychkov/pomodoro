@@ -133,28 +133,29 @@ func (s *Service) Day(ctx context.Context, refresh bool) ([]SlotView, error) {
 	tasks, known := s.dueTasks(ctx, s.now(), refresh)
 	s.building.Lock()
 	defer s.building.Unlock()
-	return s.day(ctx, refresh, dueToday{tasks: tasks, known: known})
+	views, _, err := s.day(ctx, refresh, dueToday{tasks: tasks, known: known})
+	return views, err
 }
 
-func (s *Service) Rebuild(ctx context.Context) (complete bool, err error) {
+func (s *Service) Rebuild(ctx context.Context) (built bool, err error) {
 	tasks, known := s.dueTasks(ctx, s.now(), false)
 	s.building.Lock()
 	defer s.building.Unlock()
-	_, err = s.day(ctx, true, dueToday{tasks: tasks, known: known})
-	return known, err
+	_, built, err = s.day(ctx, true, dueToday{tasks: tasks, known: known})
+	return built, err
 }
 
-func (s *Service) day(ctx context.Context, refresh bool, today dueToday) ([]SlotView, error) {
+func (s *Service) day(ctx context.Context, refresh bool, today dueToday) (views []SlotView, rebuilt bool, err error) {
 	now := s.now()
 	date := now.Format("2006-01-02")
 	settings := s.Settings()
 	preset, err := s.presetFor(ctx, now)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	rows, err := s.Store.Plans().ListDay(ctx, date)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	due, tasksOK := today.tasks, today.known
 	rt := s.runtime(ctx, now, rows)
@@ -172,26 +173,25 @@ func (s *Service) day(ctx context.Context, refresh bool, today dueToday) ([]Slot
 		})
 		return s.Store.Plans().ReplaceDay(ctx, date, rows)
 	}
-	rebuilt := false
 	stale := needsLayout(rows, rt.frozen()) ||
 		tasksOK && builtWithoutTasks(rows, due) ||
 		tasksOK && preset == nil && windowsChanged(rows, rt.frozen(), dayPeriods(settings, due), rt.now, durationsOf(settings))
-	if (refresh || len(rows) == 0 || stale) && (tasksOK || len(rows) == 0) {
+	if (refresh || len(rows) == 0 || stale) && (tasksOK || !heldByTasks(rows)) {
 		if err := build(project(rows, rt)); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		rebuilt = true
 	}
 	proj := project(rows, rt)
 	if proj.displaced && tasksOK && !rebuilt {
 		if err := build(proj); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		proj = project(rows, rt)
 	}
 	s.remember(date, rows, planBlocks(rows, durationsOf(settings)))
 
-	views := make([]SlotView, 0, len(rows))
+	views = make([]SlotView, 0, len(rows))
 	for i, sl := range rows {
 		view := SlotView{
 			Idx:                sl.Idx,
@@ -217,7 +217,16 @@ func (s *Service) day(ctx context.Context, refresh bool, today dueToday) ([]Slot
 		}
 		views = append(views, view)
 	}
-	return views, nil
+	return views, rebuilt, nil
+}
+
+func heldByTasks(rows []models.PlanSlot) bool {
+	for _, sl := range rows {
+		if sl.TaskExternalID != nil || sl.WindowID != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func needsLayout(rows []models.PlanSlot, frozen int) bool {
@@ -358,7 +367,8 @@ func (s *Service) SetSlot(ctx context.Context, idx int, upd SlotUpdate) ([]SlotV
 	if err := s.Store.Plans().Upsert(ctx, &sl); err != nil {
 		return nil, err
 	}
-	return s.day(ctx, true, dueToday{tasks: tasks, known: known})
+	views, _, err := s.day(ctx, true, dueToday{tasks: tasks, known: known})
+	return views, err
 }
 
 func (s *Service) SlotDurations(idx, focusLimit int) (focusSeconds, breakSeconds *int) {
