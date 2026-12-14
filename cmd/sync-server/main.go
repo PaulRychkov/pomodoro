@@ -24,6 +24,7 @@ import (
 	"github.com/PaulRychkov/pomodoro/internal/handler"
 	"github.com/PaulRychkov/pomodoro/internal/migrate"
 	"github.com/PaulRychkov/pomodoro/internal/models"
+	"github.com/PaulRychkov/pomodoro/internal/store"
 	"github.com/PaulRychkov/pomodoro/internal/syncer"
 )
 
@@ -63,6 +64,7 @@ func main() {
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
+	r.GET("/api/v1/sessions", auth(token), handler.Sessions(calendar, store.NewWithDB(db).Sessions()))
 	r.GET("/api/v1/activity/report", auth(token), handler.ActivityReport(reports))
 	r.GET("/api/v1/activity/status", auth(token), handler.ActivityStatus(reports))
 	r.PUT("/api/v1/activity/offline", auth(token), handler.ActivityOffline(activity.GormStore{DB: db}))

@@ -20,6 +20,8 @@ const (
 	ownSegments    = "laptop"
 
 	mirrorBatch   = 200
+	smallestBatch = 10
+	pageTimeout   = 40 * time.Second
 	mirrorHistory = 30 * 24 * time.Hour
 )
 
@@ -29,6 +31,9 @@ type Mirror struct {
 	Local *Service
 	Hub   *Service
 	Log   *zap.Logger
+
+	page    int
+	patient time.Duration
 }
 
 func (m *Mirror) Once(ctx context.Context) error {
@@ -74,40 +79,98 @@ func (m *Mirror) pullSegments(ctx context.Context) error {
 }
 
 func (m *Mirror) pushSegments(ctx context.Context) error {
-	hub := m.Hub.DB.WithContext(ctx)
-	return pushPages(ctx, m.Local, segmentsPushed, "updated_at",
-		func(q *gorm.DB) *gorm.DB { return q.Where("source = ?", ownSegments) },
-		func(s models.ActivitySegment) time.Time { return s.UpdatedAt },
-		func(rows []models.ActivitySegment) error { return keepNewer(hub, rows) })
+	return pushPages(ctx, m, pages[models.ActivitySegment]{
+		cursor: segmentsPushed, by: "updated_at",
+		scope: func(q *gorm.DB) *gorm.DB { return q.Where("source = ?", ownSegments) },
+		at:    func(s models.ActivitySegment) time.Time { return s.UpdatedAt },
+		send:  keepNewer,
+	})
 }
 
 func (m *Mirror) pushVisits(ctx context.Context) error {
-	hub := m.Hub.DB.WithContext(ctx)
-	return pushPages(ctx, m.Local, visitsPushed, "created_at",
-		func(q *gorm.DB) *gorm.DB { return q },
-		func(v models.BrowserVisit) time.Time { return v.CreatedAt },
-		func(rows []models.BrowserVisit) error {
+	return pushPages(ctx, m, pages[models.BrowserVisit]{
+		cursor: visitsPushed, by: "created_at",
+		scope: func(q *gorm.DB) *gorm.DB { return q },
+		at:    func(v models.BrowserVisit) time.Time { return v.CreatedAt },
+		send: func(hub *gorm.DB, rows []models.BrowserVisit) error {
 			return hub.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, mirrorBatch).Error
-		})
+		},
+	})
 }
 
-func pushPages[T any](ctx context.Context, local *Service, cursorKey, by string,
-	scope func(*gorm.DB) *gorm.DB, at func(T) time.Time, send func([]T) error) error {
+type pages[T any] struct {
+	cursor, by string
+	scope      func(*gorm.DB) *gorm.DB
+	at         func(T) time.Time
+	send       func(*gorm.DB, []T) error
+}
+
+func (p pages[T]) newest(hub *gorm.DB) (time.Time, error) {
+	var row []T
+	if err := p.scope(hub).Order(p.by + " DESC").Limit(1).Find(&row).Error; err != nil || len(row) == 0 {
+		return time.Time{}, err
+	}
+	return p.at(row[0]), nil
+}
+
+func (m *Mirror) pageSize() int {
+	if m.page == 0 {
+		return mirrorBatch
+	}
+	return m.page
+}
+
+func (m *Mirror) deliver(ctx context.Context, size int, send func(*gorm.DB) error) (again bool, err error) {
+	patience := m.patient
+	if patience == 0 {
+		patience = pageTimeout
+	}
+	began := time.Now()
+	one, done := context.WithTimeout(ctx, patience)
+	defer done()
+	err = send(m.Hub.DB.WithContext(one))
+	switch {
+	case err != nil && one.Err() != nil && ctx.Err() == nil && size > smallestBatch:
+		m.page = max(smallestBatch, size/4)
+		m.Log.Info("связь с сервером медленная, страница обмена меньше", zap.Int("rows", m.page))
+		return true, nil
+	case err != nil:
+		return false, err
+	case time.Since(began) < patience/4:
+		m.page = min(mirrorBatch, size*2)
+	}
+	return false, nil
+}
+
+func pushPages[T any](ctx context.Context, m *Mirror, p pages[T]) error {
+	asked := false
 	for {
-		cursor := local.GetState(ctx, cursorKey)
-		read := func() *gorm.DB { return scope(local.DB.WithContext(ctx)) }
+		cursor, size := m.Local.GetState(ctx, p.cursor), m.pageSize()
+		read := func() *gorm.DB { return p.scope(m.Local.DB.WithContext(ctx)) }
 		var rows []T
-		if err := read().Where(by+" > ?", cursor).Order(by).Limit(mirrorBatch).Find(&rows).Error; err != nil {
+		if err := read().Where(p.by+" > ?", cursor).Order(p.by).Limit(size).Find(&rows).Error; err != nil {
 			return err
 		}
 		if len(rows) == 0 {
 			return nil
 		}
+		full := len(rows) == size
+		if full && !asked {
+			asked = true
+			newest, err := p.newest(m.Hub.DB.WithContext(ctx))
+			if err != nil {
+				return err
+			}
+			if newest.After(cursor) {
+				m.Local.SetState(ctx, p.cursor, newest)
+				continue
+			}
+		}
+		at := p.at
 		last := at(rows[len(rows)-1])
-		full := len(rows) == mirrorBatch
 		if full {
 			var ties []T
-			if err := read().Where(by+" = ?", last).Find(&ties).Error; err != nil {
+			if err := read().Where(p.by+" = ?", last).Find(&ties).Error; err != nil {
 				return err
 			}
 			for len(rows) > 0 && at(rows[len(rows)-1]).Equal(last) {
@@ -116,12 +179,16 @@ func pushPages[T any](ctx context.Context, local *Service, cursorKey, by string,
 			rows = append(rows, ties...)
 		}
 		if !last.After(cursor) {
-			return fmt.Errorf("%w: %s at %s", errStuck, cursorKey, last)
+			return fmt.Errorf("%w: %s at %s", errStuck, p.cursor, last)
 		}
-		if err := send(rows); err != nil {
+		again, err := m.deliver(ctx, size, func(hub *gorm.DB) error { return p.send(hub, rows) })
+		if err != nil {
 			return err
 		}
-		local.SetState(ctx, cursorKey, last)
+		if again {
+			continue
+		}
+		m.Local.SetState(ctx, p.cursor, last)
 		if !full {
 			return nil
 		}

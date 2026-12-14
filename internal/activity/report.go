@@ -53,6 +53,7 @@ type Report struct {
 	Date           string                `json:"date"`
 	DayFrom        time.Time             `json:"day_from"`
 	DayTo          time.Time             `json:"day_to"`
+	LaptopUntil    *time.Time            `json:"laptop_until,omitempty"`
 	Totals         KindTotals            `json:"totals"`
 	Activities     []ActivityTotal       `json:"activities"`
 	Topics         []TopicTotal          `json:"topics"`

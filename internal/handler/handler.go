@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/PaulRychkov/pomodoro/internal/activity"
+	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/plan"
@@ -309,31 +310,41 @@ func (h *Handler) activeSession(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"session": h.engine.ActiveSession(), "state": h.engine.Snapshot()})
 }
 
+type SessionRange interface {
+	ListRange(ctx context.Context, from, to time.Time) ([]models.Session, error)
+}
+
+func Sessions(calendar days.Source, sessions SessionRange) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		today := calendar.Of(time.Now())
+		from, to := today.From, today.To
+		if v := c.Query("from"); v != "" {
+			t, err := parseMoment(calendar, v, false)
+			if err != nil {
+				writeError(c, http.StatusBadRequest, "invalid_input", "from: "+err.Error())
+				return
+			}
+			from = t
+		}
+		if v := c.Query("to"); v != "" {
+			t, err := parseMoment(calendar, v, true)
+			if err != nil {
+				writeError(c, http.StatusBadRequest, "invalid_input", "to: "+err.Error())
+				return
+			}
+			to = t
+		}
+		found, err := sessions.ListRange(c.Request.Context(), from, to)
+		if err != nil {
+			writeError(c, http.StatusInternalServerError, "sessions", err.Error())
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"sessions": found})
+	}
+}
+
 func (h *Handler) listSessions(c *gin.Context) {
-	today := h.engine.Today()
-	from, to := today.From, today.To
-	if v := c.Query("from"); v != "" {
-		t, err := h.parseMoment(v, false)
-		if err != nil {
-			writeError(c, http.StatusBadRequest, "invalid_input", "from: "+err.Error())
-			return
-		}
-		from = t
-	}
-	if v := c.Query("to"); v != "" {
-		t, err := h.parseMoment(v, true)
-		if err != nil {
-			writeError(c, http.StatusBadRequest, "invalid_input", "to: "+err.Error())
-			return
-		}
-		to = t
-	}
-	sessions, err := h.store.Sessions().ListRange(c.Request.Context(), from, to)
-	if err != nil {
-		h.writeEngineError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"sessions": sessions})
+	Sessions(h.engine.Days(), h.store.Sessions())(c)
 }
 
 func (h *Handler) stopSession(c *gin.Context) {
@@ -476,11 +487,11 @@ func writeError(c *gin.Context, status int, code, message string) {
 	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code, "message": message}})
 }
 
-func (h *Handler) parseMoment(v string, endOfDay bool) (time.Time, error) {
+func parseMoment(calendar days.Source, v string, endOfDay bool) (time.Time, error) {
 	if t, err := time.Parse(time.RFC3339, v); err == nil {
 		return t, nil
 	}
-	day, err := h.engine.Days().On(v)
+	day, err := calendar.On(v)
 	if err != nil {
 		return time.Time{}, errors.New("expected RFC3339 or YYYY-MM-DD")
 	}

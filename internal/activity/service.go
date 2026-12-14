@@ -86,6 +86,9 @@ func (s *Service) reportOf(ctx context.Context, date string, loc *time.Location,
 		segs = kept
 	}
 	r := BuildReport(date, from, to, segs)
+	if r.LaptopUntil, err = s.laptopUntil(ctx); err != nil {
+		return Report{}, err
+	}
 	if s.Visits != nil {
 		visits, err := s.Visits.ListVisits(ctx, from, to)
 		if err != nil {
@@ -94,6 +97,22 @@ func (s *Service) reportOf(ctx context.Context, date string, loc *time.Location,
 		r.Browser = browserhistory.BuildReport(visits, loc)
 	}
 	return r, nil
+}
+
+type lastWriter interface {
+	LastWritten(ctx context.Context) (time.Time, error)
+}
+
+func (s *Service) laptopUntil(ctx context.Context) (*time.Time, error) {
+	written, ok := s.Store.(lastWriter)
+	if !ok {
+		return nil, nil
+	}
+	last, err := written.LastWritten(ctx)
+	if err != nil || last.IsZero() {
+		return nil, err
+	}
+	return &last, nil
 }
 
 func (s *Service) Session(ctx context.Context, sessionID uuid.UUID) (SessionActivity, error) {
