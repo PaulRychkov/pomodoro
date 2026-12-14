@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CheckCheck, Pause, Play, SkipForward, Square } from "lucide-react";
+import { CheckCheck, Pause, Play, SkipForward, Square, type LucideIcon } from "lucide-react";
 import { api, onActivityStatus, onOverlayHover } from "../api";
 import TimerPie from "./TimerPie";
 import { spent, usefulParts, withLive, type UsefulBreakdown } from "../useful";
 import { adviceKey, adviceLine, usePlanAdvice } from "../advice";
-import type { ActivityReport, ActivityStatus, SessionActivity, Settings, State } from "../types";
+import type { ActivityReport, ActivityStatus, OverlayConfig, SessionActivity, Settings, State } from "../types";
 
 interface OverlayProps {
   state: State;
@@ -99,6 +99,30 @@ function PartList({ breakdown, dots, testid }: { breakdown: UsefulBreakdown; dot
         </li>
       ))}
     </ul>
+  );
+}
+
+interface CircleButtonProps {
+  testid: string;
+  config: OverlayConfig;
+  title: string;
+  icon: LucideIcon;
+  danger?: boolean;
+  onClick: () => void;
+}
+
+function CircleButton({ testid, config, title, icon: Icon, danger, onClick }: CircleButtonProps) {
+  const size = Math.min(config.buttons_size, config.size);
+  return (
+    <button
+      data-testid={testid}
+      className={"flex shrink-0 items-center justify-center rounded-full bg-slate-800/80 text-white " + (danger ? "hover:bg-danger" : "hover:bg-primary")}
+      style={{ width: size, height: size, opacity: config.buttons_opacity }}
+      title={title}
+      onClick={onClick}
+    >
+      <Icon size={Math.round(size * 0.54)} />
+    </button>
   );
 }
 
@@ -208,67 +232,44 @@ export default function Overlay({ state, remaining, settings, onStart }: Overlay
             </span>
           </div>
         )}
-        {!active && (
-          <div
-            className="no-drag absolute inset-x-0 bottom-1 flex justify-center gap-2 opacity-0 transition group-hover:opacity-100"
-            onDoubleClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex gap-2" style={{ opacity: o.buttons_opacity }}>
-              <button
-                data-testid="overlay-btn-start"
-                className="rounded-full bg-slate-800/80 p-1.5 text-white hover:bg-primary"
-                title="Начать фокус"
-                onClick={onStart}
-              >
-                <Play size={14} />
-              </button>
-            </div>
-          </div>
-        )}
-        {active && (
-          <div
-            className="no-drag absolute inset-x-0 bottom-1 flex justify-center gap-2 opacity-0 transition group-hover:opacity-100"
-            onDoubleClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex gap-2" style={{ opacity: o.buttons_opacity }}>
-              <button
-                data-testid="overlay-btn-pause"
-                className="rounded-full bg-slate-800/80 p-1.5 text-white hover:bg-primary"
-                onClick={() => void (state.paused ? api.resume() : api.pause())}
-              >
-                {state.paused ? <Play size={14} /> : <Pause size={14} />}
-              </button>
-              {isBreak && (
-                <button
-                  data-testid="overlay-btn-skip-break"
-                  className="rounded-full bg-slate-800/80 p-1.5 text-white hover:bg-primary"
-                  title={state.resumes_focus ? "Закончить перерыв и продолжить прерванный помидор" : "Отменить перерыв и начать помидор той же темы"}
-                  onClick={() => void api.skipBreak()}
-                >
-                  <SkipForward size={14} />
-                </button>
-              )}
-              {state.phase === "focus" && (
-                <button
-                  data-testid="overlay-btn-complete"
-                  className="rounded-full bg-slate-800/80 p-1.5 text-white hover:bg-primary"
-                  title="Завершить с частичным зачётом"
-                  onClick={() => void api.stop("completed")}
-                >
-                  <CheckCheck size={14} />
-                </button>
-              )}
-              <button
-                data-testid="overlay-btn-stop"
-                className="rounded-full bg-slate-800/80 p-1.5 text-white hover:bg-danger"
-                title="Стоп без зачёта"
-                onClick={() => void api.stop("")}
-              >
-                <Square size={14} />
-              </button>
-            </div>
-          </div>
-        )}
+        <div
+          data-testid="overlay-buttons"
+          className="no-drag absolute inset-x-0 bottom-1 flex flex-wrap justify-center opacity-0 transition group-hover:opacity-100"
+          style={{ gap: Math.max(2, Math.round(o.buttons_size * 0.2)) }}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
+          {!active && <CircleButton testid="overlay-btn-start" config={o} title="Начать фокус" icon={Play} onClick={onStart} />}
+          {active && (
+            <CircleButton
+              testid="overlay-btn-pause"
+              config={o}
+              title={state.paused ? "Продолжить" : "Пауза"}
+              icon={state.paused ? Play : Pause}
+              onClick={() => void (state.paused ? api.resume() : api.pause())}
+            />
+          )}
+          {isBreak && (
+            <CircleButton
+              testid="overlay-btn-skip-break"
+              config={o}
+              title={state.resumes_focus ? "Закончить перерыв и продолжить прерванный помидор" : "Отменить перерыв и начать помидор той же темы"}
+              icon={SkipForward}
+              onClick={() => void api.skipBreak()}
+            />
+          )}
+          {isFocus && (
+            <CircleButton
+              testid="overlay-btn-complete"
+              config={o}
+              title="Завершить с частичным зачётом"
+              icon={CheckCheck}
+              onClick={() => void api.stop("completed")}
+            />
+          )}
+          {active && (
+            <CircleButton testid="overlay-btn-stop" config={o} title="Стоп без зачёта" icon={Square} danger onClick={() => void api.stop("")} />
+          )}
+        </div>
       </div>
       {open && (
         <div
@@ -317,7 +318,7 @@ export default function Overlay({ state, remaining, settings, onStart }: Overlay
             </p>
           )}
           <p className="mt-1.5 truncate border-t border-slate-100 pt-1.5 text-[10px] text-muted">
-            {isBreak ? "Перерыв" : active ? taskTitle ?? "Фокус" : "Готов к фокусу"}
+            {isBreak ? "Перерыв" : active ? taskTitle ?? "Фокус" : state.awaits_return ? "Помидор начнётся, когда вернёшься к работе" : "Готов к фокусу"}
           </p>
           <div className="mt-1 flex gap-2">
             <button

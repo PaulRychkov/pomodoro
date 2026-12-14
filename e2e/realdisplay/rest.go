@@ -84,6 +84,7 @@ type State struct {
 	CreditToday        float64  `json:"credit_today"`
 	DayTotal           int      `json:"day_total"`
 	ResumesFocus       bool     `json:"resumes_focus"`
+	AwaitsReturn       bool     `json:"awaits_return"`
 	SettingsStamp      string   `json:"settings_stamp"`
 }
 

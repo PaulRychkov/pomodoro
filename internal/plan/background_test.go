@@ -32,7 +32,7 @@ func TestDueWatchDoesNotWaitForTheServer(t *testing.T) {
 		Changed: func() { changed.Add(1) },
 	}
 	began := time.Now()
-	if _, known := w.Due(context.Background(), now, false); known {
+	if _, known := w.Due(context.Background(), now, now, false); known {
 		t.Fatal("the tasks are known before the server answered")
 	}
 	if took := time.Since(began); took > time.Second {
@@ -40,11 +40,11 @@ func TestDueWatchDoesNotWaitForTheServer(t *testing.T) {
 	}
 	close(release)
 	waitFor(t, "the change", func() bool { return changed.Load() == 1 })
-	due, known := w.Due(context.Background(), now.Add(time.Second), false)
+	due, known := w.Due(context.Background(), now, now.Add(time.Second), false)
 	if !known || len(due) != 1 {
 		t.Fatalf("after the answer: %v %v", due, known)
 	}
-	if _, known = w.Due(context.Background(), now.AddDate(0, 0, 1), false); known {
+	if _, known = w.Due(context.Background(), now.AddDate(0, 0, 1), now.AddDate(0, 0, 1), false); known {
 		t.Fatal("yesterday's tasks are taken for today's")
 	}
 }
@@ -60,19 +60,19 @@ func TestDueWatchKeepsTheLastAnswerWhenTheServerIsAway(t *testing.T) {
 		}
 		return []tasksclient.DueTask{{}}, nil
 	}}
-	if due, known := w.Due(context.Background(), now, true); !known || len(due) != 1 {
+	if due, known := w.Due(context.Background(), now, now, true); !known || len(due) != 1 {
 		t.Fatalf("a direct request: %v %v", due, known)
 	}
 	fails.Store(true)
-	if due, known := w.Due(context.Background(), now.Add(2*time.Minute), true); !known || len(due) != 1 {
+	if due, known := w.Due(context.Background(), now, now.Add(2*time.Minute), true); !known || len(due) != 1 {
 		t.Fatalf("without the server: %v %v", due, known)
 	}
 	n := asked.Load()
-	w.Due(context.Background(), now.Add(2*time.Minute+time.Second), false)
+	w.Due(context.Background(), now, now.Add(2*time.Minute+time.Second), false)
 	time.Sleep(50 * time.Millisecond)
 	if asked.Load() != n {
 		t.Fatal("asked again right after a failure")
 	}
-	w.Due(context.Background(), now.Add(3*time.Minute), false)
+	w.Due(context.Background(), now, now.Add(3*time.Minute), false)
 	waitFor(t, "the retry", func() bool { return asked.Load() == n+1 })
 }

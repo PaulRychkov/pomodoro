@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/store"
 	"github.com/PaulRychkov/pomodoro/internal/tasksclient"
@@ -25,6 +26,7 @@ type Service struct {
 	Now       func() time.Time
 	Focus     Focuser
 	Due       DueSource
+	Days      days.Source
 
 	building sync.Mutex
 	mu       sync.Mutex
@@ -45,8 +47,19 @@ func (s *Service) now() time.Time {
 	return time.Now().Local()
 }
 
+func (s *Service) dayOf(now time.Time) days.Day {
+	if s.Days == nil {
+		return days.Midnight{}.Of(now)
+	}
+	return s.Days.Of(now)
+}
+
 func (s *Service) today() string {
-	return s.now().Format("2006-01-02")
+	return s.dayOf(s.now()).Key
+}
+
+func (s *Service) date() time.Time {
+	return s.dayOf(s.now()).Date()
 }
 
 func (s *Service) remember(date string, rows []models.PlanSlot, blocks []int) {
@@ -130,7 +143,7 @@ type dueToday struct {
 }
 
 func (s *Service) Day(ctx context.Context, refresh bool) ([]SlotView, error) {
-	tasks, known := s.dueTasks(ctx, s.now(), refresh)
+	tasks, known := s.dueTasks(ctx, refresh)
 	s.building.Lock()
 	defer s.building.Unlock()
 	views, _, err := s.day(ctx, refresh, dueToday{tasks: tasks, known: known})
@@ -138,7 +151,7 @@ func (s *Service) Day(ctx context.Context, refresh bool) ([]SlotView, error) {
 }
 
 func (s *Service) Rebuild(ctx context.Context) (built bool, err error) {
-	tasks, known := s.dueTasks(ctx, s.now(), false)
+	tasks, known := s.dueTasks(ctx, false)
 	s.building.Lock()
 	defer s.building.Unlock()
 	_, built, err = s.day(ctx, true, dueToday{tasks: tasks, known: known})
@@ -147,9 +160,10 @@ func (s *Service) Rebuild(ctx context.Context) (built bool, err error) {
 
 func (s *Service) day(ctx context.Context, refresh bool, today dueToday) (views []SlotView, rebuilt bool, err error) {
 	now := s.now()
-	date := now.Format("2006-01-02")
+	calendarDay := s.dayOf(now)
+	date := calendarDay.Key
 	settings := s.Settings()
-	preset, err := s.presetFor(ctx, now)
+	preset, err := s.presetFor(ctx, calendarDay.Date())
 	if err != nil {
 		return nil, false, err
 	}
@@ -281,15 +295,15 @@ func windowsChanged(rows []models.PlanSlot, frozen int, ps []period, now int, d 
 }
 
 func (s *Service) runtime(ctx context.Context, now time.Time, rows []models.PlanSlot) dayRuntime {
-	rt := dayRuntime{now: minuteOfDay(now), completed: s.Completed(), lastFocusEnd: -1}
+	today := s.dayOf(now)
+	rt := dayRuntime{now: today.Minute(now), completed: s.Completed(), lastFocusEnd: -1}
 	current := s.activeSession(ctx)
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	sessions, err := s.Store.Sessions().ListRange(ctx, dayStart, now.Add(time.Second))
+	sessions, err := s.Store.Sessions().ListRange(ctx, today.From, now.Add(time.Second))
 	if err != nil {
 		sessions = nil
 	}
 	rt.sessions = collectDaySessions(now, sessions, rows, rt.completed, current)
-	rt.past = rt.sessions.doneStarts()
+	rt.past = rt.sessions.doneStarts(today)
 	var lastEnded *models.Session
 	for i := range sessions {
 		ses := &sessions[i]
@@ -297,12 +311,12 @@ func (s *Service) runtime(ctx context.Context, now time.Time, rows []models.Plan
 			lastEnded = ses
 		}
 	}
-	if lastEnded != nil && isCompletedFocus(*lastEnded) && sameDay(*lastEnded.EndedAt, now) {
-		rt.lastFocusEnd = minuteOfDay(lastEnded.EndedAt.Local())
+	if lastEnded != nil && isCompletedFocus(*lastEnded) && today.Has(*lastEnded.EndedAt) {
+		rt.lastFocusEnd = today.Minute(*lastEnded.EndedAt)
 	}
 	if current != nil {
 		rt.active = &activeSlot{
-			startMin:     minuteOfDay(current.StartedAt.Local()),
+			startMin:     today.Minute(current.StartedAt),
 			remainingMin: (current.RemainingSeconds(now) + 59) / 60,
 			isFocus:      current.Kind == models.KindFocus,
 		}
@@ -310,16 +324,8 @@ func (s *Service) runtime(ctx context.Context, now time.Time, rows []models.Plan
 	return rt
 }
 
-func minuteOfDay(t time.Time) int {
-	return t.Hour()*60 + t.Minute()
-}
-
-func sameDay(a, b time.Time) bool {
-	return a.Local().Format("2006-01-02") == b.Local().Format("2006-01-02")
-}
-
 func (s *Service) SetSlot(ctx context.Context, idx int, upd SlotUpdate) ([]SlotView, error) {
-	tasks, known := s.dueTasks(ctx, s.now(), false)
+	tasks, known := s.dueTasks(ctx, false)
 	s.building.Lock()
 	defer s.building.Unlock()
 	if idx < 0 {
@@ -400,7 +406,8 @@ func cappedFocus(sl models.PlanSlot, limit int) *int {
 
 func (s *Service) HandleFocusCompleted(ctx context.Context) (string, bool, error) {
 	now := s.now()
-	slots, err := s.Store.Plans().ListDay(ctx, now.Format("2006-01-02"))
+	today := s.dayOf(now)
+	slots, err := s.Store.Plans().ListDay(ctx, today.Key)
 	if err != nil || len(slots) == 0 {
 		return "", false, err
 	}
@@ -432,11 +439,11 @@ func (s *Service) HandleFocusCompleted(ctx context.Context) (string, bool, error
 		minutes = (ses.ElapsedFocusSeconds() + 30) / 60
 	}
 	if minutes > 0 {
-		if err := s.Tasks.LogProgress(ctx, ext, minutes, now); err != nil {
+		if err := s.Tasks.LogProgress(ctx, ext, minutes, today.Date()); err != nil {
 			return ext, false, err
 		}
 	}
-	nowMin := minuteOfDay(now)
+	nowMin := today.Minute(now)
 	for _, sl := range slots {
 		if sl.Idx >= completed && sl.TaskExternalID != nil && *sl.TaskExternalID == ext {
 			return ext, false, nil
@@ -445,7 +452,7 @@ func (s *Service) HandleFocusCompleted(ctx context.Context) (string, bool, error
 			return ext, false, nil
 		}
 	}
-	done, err := s.Tasks.CompleteTodayOccurrence(ctx, ext, now)
+	done, err := s.Tasks.CompleteTodayOccurrence(ctx, ext, today.Date())
 	return ext, done, err
 }
 
@@ -455,8 +462,7 @@ func (s *Service) completedSession(ctx context.Context, now time.Time, linked *u
 			return ses
 		}
 	}
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	sessions, err := s.Store.Sessions().ListRange(ctx, dayStart, now.Add(time.Minute))
+	sessions, err := s.Store.Sessions().ListRange(ctx, s.dayOf(now).From, now.Add(time.Minute))
 	if err != nil {
 		return nil
 	}
@@ -482,7 +488,7 @@ func sameTopic(sl models.PlanSlot, ses *models.Session) bool {
 }
 
 func (s *Service) Candidates(ctx context.Context) ([]tasksclient.TaskOption, error) {
-	due, err := s.Tasks.DueToday(ctx, s.now())
+	due, err := s.Tasks.DueToday(ctx, s.date())
 	if err != nil {
 		return []tasksclient.TaskOption{}, nil
 	}
@@ -541,7 +547,7 @@ func (s *Service) PickerTree(ctx context.Context) ([]PickerNode, error) {
 		return []PickerNode{}, nil
 	}
 	todaySet := map[string]bool{}
-	if todayTasks, terr := s.Tasks.DueToday(ctx, s.now()); terr == nil {
+	if todayTasks, terr := s.Tasks.DueToday(ctx, s.date()); terr == nil {
 		for _, d := range todayTasks {
 			todaySet[d.Option.ExternalID] = true
 		}

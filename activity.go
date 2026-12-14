@@ -37,7 +37,8 @@ func (a *App) startActivity(ctx context.Context, db *gorm.DB) {
 		Active: func(now time.Time) bool { return eng.Settings().ActiveAt(now) },
 		Log:    a.log.Named("activity"),
 	})
-	a.activity = &activity.Service{Store: segments, Visits: visits, Tracker: a.tracker}
+	a.activity = &activity.Service{Store: segments, Visits: visits, Tracker: a.tracker, Days: a.days}
+	eng.SetPresence(a.tracker.NobodyWorks)
 	a.tracking = runTracker(ctx, a.tracker)
 }
 

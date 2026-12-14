@@ -51,6 +51,8 @@ type InactiveInterval struct {
 
 type Report struct {
 	Date           string                `json:"date"`
+	DayFrom        time.Time             `json:"day_from"`
+	DayTo          time.Time             `json:"day_to"`
 	Totals         KindTotals            `json:"totals"`
 	Activities     []ActivityTotal       `json:"activities"`
 	Topics         []TopicTotal          `json:"topics"`
@@ -126,7 +128,7 @@ func BuildReport(date string, from, to time.Time, segs []models.ActivitySegment)
 	count := len(segs)
 	segs = Overlay(segs)
 	r := Report{
-		Date: date, Activities: []ActivityTotal{}, Topics: []TopicTotal{}, Apps: []AppTotal{}, InactiveScreen: []InactiveInterval{}, Segments: count,
+		Date: date, DayFrom: from, DayTo: to, Activities: []ActivityTotal{}, Topics: []TopicTotal{}, Apps: []AppTotal{}, InactiveScreen: []InactiveInterval{}, Segments: count,
 		Timeline: BuildTimeline(from, to, segs), Browser: browserhistory.EmptyReport(),
 	}
 	acts := map[[2]string]*ActivityTotal{}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 )
 
@@ -90,12 +91,12 @@ func isCompletedFocus(s models.Session) bool {
 	return s.Kind == models.KindFocus && s.EndedAt != nil && s.Outcome != nil && *s.Outcome == models.OutcomeCompleted
 }
 
-func (ds daySessions) doneStarts() []int {
+func (ds daySessions) doneStarts(day days.Day) []int {
 	starts := make([]int, len(ds.done))
 	for i, s := range ds.done {
 		starts[i] = -1
 		if s != nil {
-			starts[i] = minuteOfDay(s.StartedAt.Local())
+			starts[i] = day.Minute(s.StartedAt)
 		}
 	}
 	return starts
@@ -287,8 +288,7 @@ func (s *Service) startTopic(ctx context.Context) error {
 
 func (s *Service) lastFocusTopic(ctx context.Context) (*models.TaskRef, *string) {
 	now := s.now()
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	sessions, err := s.Store.Sessions().ListRange(ctx, dayStart, now.Add(time.Second))
+	sessions, err := s.Store.Sessions().ListRange(ctx, s.dayOf(now).From, now.Add(time.Second))
 	if err != nil {
 		return nil, nil
 	}

@@ -20,8 +20,10 @@ import (
 	"github.com/PaulRychkov/pomodoro/internal/activity"
 	"github.com/PaulRychkov/pomodoro/internal/browserhistory"
 	"github.com/PaulRychkov/pomodoro/internal/config"
+	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/handler"
 	"github.com/PaulRychkov/pomodoro/internal/migrate"
+	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/syncer"
 )
 
@@ -54,7 +56,8 @@ func main() {
 	}
 
 	svc := &syncer.Service{DB: db, Log: log, Hub: true}
-	reports := &activity.Service{Store: activity.GormStore{DB: db}, Visits: browserhistory.GormStore{DB: db}}
+	calendar := &days.Calendar{DB: db}
+	reports := &activity.Service{Store: activity.GormStore{DB: db}, Visits: browserhistory.GormStore{DB: db}, Days: calendar}
 
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
@@ -63,6 +66,11 @@ func main() {
 	r.GET("/api/v1/activity/report", auth(token), handler.ActivityReport(reports))
 	r.GET("/api/v1/activity/status", auth(token), handler.ActivityStatus(reports))
 	r.PUT("/api/v1/activity/offline", auth(token), handler.ActivityOffline(activity.GormStore{DB: db}))
+
+	r.PUT("/api/v1/days", auth(token), handler.DayStarts(func(ctx context.Context, starts []models.DayStart) (int, error) {
+		defer calendar.Forget()
+		return days.Save(ctx, db, starts)
+	}))
 
 	sg := r.Group("/api/v1/sync", auth(token))
 	sg.GET("/changes", func(c *gin.Context) {

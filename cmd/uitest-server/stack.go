@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/PaulRychkov/pomodoro/internal/activity"
+	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/handler"
 	"github.com/PaulRychkov/pomodoro/internal/localdb"
@@ -70,6 +71,8 @@ func buildStack(dir string, cfg stackConfig) (*stack, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	eng := engine.New(st, cfg.clock)
+	calendar := &days.Calendar{DB: db, Now: cfg.clock.Now}
+	eng.SetDays(calendar)
 	if err := eng.Init(ctx); err != nil {
 		cancel()
 		return fail(fmt.Errorf("engine: %w", err))
@@ -83,6 +86,7 @@ func buildStack(dir string, cfg stackConfig) (*stack, error) {
 		Completed: func() int { return eng.Snapshot().CompletedToday },
 		Focus:     eng,
 		Now:       cfg.clock.Now,
+		Days:      calendar,
 	}
 	eng.SetDurationProvider(planSvc.SlotDurations)
 	eng.SetBlocksProvider(planSvc.Blocks)
@@ -117,7 +121,7 @@ func buildStack(dir string, cfg stackConfig) (*stack, error) {
 	go refreshPlan()
 
 	h := handler.New(eng, st, planSvc, cfg.log).WithStatic(cfg.web).
-		WithActivity(&activity.Service{Store: activity.GormStore{DB: db}, Now: cfg.clock.Now})
+		WithActivity(&activity.Service{Store: activity.GormStore{DB: db}, Now: cfg.clock.Now, Days: calendar})
 	return &stack{engine: eng, handler: h.Router(), cancel: cancel, db: db, dir: dir}, nil
 }
 

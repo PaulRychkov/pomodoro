@@ -448,6 +448,7 @@ export namespace engine {
 	    sound_enabled: boolean;
 	    settings_stamp: string;
 	    resumes_focus: boolean;
+	    awaits_return: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new State(source);
@@ -478,6 +479,7 @@ export namespace engine {
 	        this.sound_enabled = source["sound_enabled"];
 	        this.settings_stamp = source["settings_stamp"];
 	        this.resumes_focus = source["resumes_focus"];
+	        this.awaits_return = source["awaits_return"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -567,6 +569,7 @@ export namespace models {
 	export class OverlayConfig {
 	    size: number;
 	    digits_size: number;
+	    buttons_size: number;
 	    circle_opacity: number;
 	    digits_opacity: number;
 	    buttons_opacity: number;
@@ -582,6 +585,7 @@ export namespace models {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.size = source["size"];
 	        this.digits_size = source["digits_size"];
+	        this.buttons_size = source["buttons_size"];
 	        this.circle_opacity = source["circle_opacity"];
 	        this.digits_opacity = source["digits_opacity"];
 	        this.buttons_opacity = source["buttons_opacity"];

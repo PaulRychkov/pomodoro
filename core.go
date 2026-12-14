@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/PaulRychkov/pomodoro/internal/activity"
+	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/handler"
 	"github.com/PaulRychkov/pomodoro/internal/localdb"
@@ -98,6 +99,8 @@ func (a *App) initBackend() error {
 	a.importJournal(ctx, segments)
 
 	eng := engine.New(st, engine.SystemClock())
+	a.days = &days.Calendar{DB: db}
+	eng.SetDays(a.days)
 	start := eng.Init
 	if a.restarted || a.cameBack(ctx, segments) {
 		start = eng.InitAfterRestart
@@ -119,6 +122,7 @@ func (a *App) initBackend() error {
 		Completed: func() int { return eng.Snapshot().CompletedToday },
 		Focus:     eng,
 		Due:       due.Due,
+		Days:      a.days,
 	}
 	a.planning = plan.NewRefresher(a.plan, a.log, eng.PlanChanged)
 	due.Changed = func() { a.planning.Soon(false) }
@@ -191,6 +195,7 @@ func (c *core) connectHub(a *App, local *syncer.Service) {
 	c.sync = syncer.NewClient(local, hub, a.cfg.SyncInterval, a.log)
 	c.sync.Also = also
 	c.sync.AfterPull = func(ctx context.Context) {
+		a.days.Forget()
 		if _, err := a.engine.ReloadSettings(ctx); err != nil {
 			a.log.Warn("перечитывание настроек после синхронизации", zap.Error(err))
 		}
@@ -230,7 +235,7 @@ func (a *App) attachNotifier() {
 				go a.showRunningFocus(st.ByItself || a.tracked.Load())
 			}
 			go a.linkRunningFocus()
-		case "day_rolled", "stopped", "recounted":
+		case "day_rolled", "stopped", "recounted", "withdrawn":
 			a.planning.Soon(false)
 		case "settings":
 			a.planning.Soon(true)

@@ -70,6 +70,7 @@ type fakeControl struct {
 	published   Status
 	parked      *engine.State
 	parkedBreak *engine.State
+	withdraws   bool
 }
 
 func (f *fakeControl) Snapshot() engine.State { return f.state }
@@ -110,6 +111,11 @@ func (f *fakeControl) TakeBreak(_ context.Context, at time.Time) error {
 	due := f.state.NextPhase == engine.PhaseShortBreak || f.state.NextPhase == engine.PhaseLongBreak
 	if !focus && !due {
 		return engine.ErrNothingToBreak
+	}
+	if focus && f.withdraws {
+		f.state = engine.State{Phase: engine.PhaseIdle, NextPhase: engine.PhaseFocus, AwaitsReturn: true}
+		f.calls = append(f.calls, call{name: "take_break", at: at})
+		return nil
 	}
 	if focus {
 		parked := f.state

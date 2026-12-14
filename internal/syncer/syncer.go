@@ -10,6 +10,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 )
 
@@ -21,10 +22,11 @@ type Changes struct {
 	Presets    []models.Preset           `json:"presets"`
 	Schedule   []models.PresetAssignment `json:"schedule"`
 	Tombstones []models.SyncTombstone    `json:"tombstones"`
+	Days       []models.DayStart         `json:"days,omitempty"`
 }
 
 func (c Changes) empty() bool {
-	return len(c.Sessions) == 0 && len(c.Settings) == 0 && len(c.Presets) == 0 && len(c.Schedule) == 0 && len(c.Tombstones) == 0
+	return len(c.Days) == 0 && len(c.Sessions) == 0 && len(c.Settings) == 0 && len(c.Presets) == 0 && len(c.Schedule) == 0 && len(c.Tombstones) == 0
 }
 
 type SettingsPayload struct {
@@ -102,6 +104,9 @@ func (s *Service) Collect(ctx context.Context, since time.Time, limit int) (Chan
 	if err := db.Where(by.tombstones+" > ?", since).Order(by.tombstones).Find(&out.Tombstones).Error; err != nil {
 		return out, fmt.Errorf("collect tombstones: %w", err)
 	}
+	if err := db.Where(by.rows+" > ?", since).Order("date").Find(&out.Days).Error; err != nil {
+		return out, fmt.Errorf("collect the starts of days: %w", err)
+	}
 	return out, nil
 }
 
@@ -177,6 +182,11 @@ func (s *Service) Apply(ctx context.Context, in Changes, recordTombstones bool) 
 			return res, err
 		}
 	}
+	moved, err := days.Save(ctx, s.DB, in.Days)
+	if err != nil {
+		return res, err
+	}
+	res.Upserted += moved
 	return res, nil
 }
 

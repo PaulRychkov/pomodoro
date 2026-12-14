@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/store"
 )
@@ -93,6 +95,7 @@ type State struct {
 	SoundEnabled       bool            `json:"sound_enabled"`
 	SettingsStamp      string          `json:"settings_stamp"`
 	ResumesFocus       bool            `json:"resumes_focus"`
+	AwaitsReturn       bool            `json:"awaits_return"`
 	Elsewhere          *Elsewhere      `json:"elsewhere,omitempty"`
 	ByItself           bool            `json:"-"`
 	PausedAway         bool            `json:"-"`
@@ -112,6 +115,7 @@ type Engine struct {
 	durations      DurationProvider
 	blocks         BlocksProvider
 	settings       models.Settings
+	shown          atomic.Pointer[models.Settings]
 	active         *models.Session
 	nextPhase      Phase
 	completedToday int
@@ -129,6 +133,10 @@ type Engine struct {
 	pausesAway     func(models.Settings) bool
 	tickedAt       time.Time
 	pausedAway     uuid.UUID
+	days           days.Source
+	nobody         func() bool
+	awaiting       bool
+	chained        bool
 }
 
 type Elsewhere struct {
@@ -152,7 +160,22 @@ func New(st store.Store, clock Clock) *Engine {
 		notify:    func(State, string) {},
 		nextPhase: PhaseFocus,
 		settings:  models.DefaultSettings(),
+		days:      days.Midnight{},
 	}
+}
+
+func (e *Engine) SetDays(source days.Source) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if source != nil {
+		e.days = source
+	}
+}
+
+func (e *Engine) SetPresence(nobody func() bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.nobody = nobody
 }
 
 func (e *Engine) SetNotifier(n Notifier) {
@@ -207,7 +230,7 @@ func (e *Engine) init(ctx context.Context, adoptRunning bool) error {
 		}
 		running = r
 	}
-	parked := isParkedToday(e.clock.Now())
+	parked := e.parkedTodayLocked(e.clock.Now())
 	keep := func(s models.Session) bool { return parked(s) || (running != nil && s.ID == running.ID) }
 	if err := e.interruptHangingLocked(ctx, keep); err != nil {
 		return err
@@ -217,7 +240,7 @@ func (e *Engine) init(ctx context.Context, adoptRunning bool) error {
 	if err != nil {
 		return fmt.Errorf("load settings: %w", err)
 	}
-	e.settings = settings
+	e.useLocked(settings)
 
 	now := e.clock.Now()
 	if err := e.recountDayLocked(ctx, now); err != nil {
@@ -234,7 +257,7 @@ func (e *Engine) init(ctx context.Context, adoptRunning bool) error {
 	e.nextPhase = PhaseFocus
 	if last != nil && last.Kind == models.KindFocus &&
 		last.Outcome != nil && *last.Outcome == models.OutcomeCompleted &&
-		sameLocalDay(last.StartedAt, now) && e.completedToday > 0 {
+		e.sameDayLocked(last.StartedAt, now) && e.completedToday > 0 {
 		e.nextPhase = e.breakPhaseForLocked(e.completedToday)
 	}
 	if running != nil {
@@ -251,7 +274,7 @@ func (e *Engine) runningTodayLocked(ctx context.Context, now time.Time) (*models
 	var latest *models.Session
 	for i := range hanging {
 		s := hanging[i]
-		if s.PausedAt != nil || !sameLocalDay(s.StartedAt, now) || (s.Kind != models.KindFocus && s.Kind != models.KindBreak) {
+		if s.PausedAt != nil || !e.sameDayLocked(s.StartedAt, now) || (s.Kind != models.KindFocus && s.Kind != models.KindBreak) {
 			continue
 		}
 		if latest == nil || s.StartedAt.After(latest.StartedAt) {
@@ -352,9 +375,10 @@ func withCredit(s *models.Session, twelfths int) {
 	s.CreditTwelfths = &twelfths
 }
 
-func isParkedToday(now time.Time) func(models.Session) bool {
+func (e *Engine) parkedTodayLocked(now time.Time) func(models.Session) bool {
+	today := e.days.Of(now)
 	return func(s models.Session) bool {
-		return (s.Kind == models.KindFocus || s.Kind == models.KindBreak) && s.PausedAt != nil && sameLocalDay(s.StartedAt, now)
+		return (s.Kind == models.KindFocus || s.Kind == models.KindBreak) && s.PausedAt != nil && today.Has(s.StartedAt)
 	}
 }
 
@@ -463,10 +487,10 @@ func (e *Engine) RefreshDay(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.clock.Now()
-	if e.dayKey != localDayKey(now) {
+	if e.dayKey != e.days.Of(now).Key {
 		return nil
 	}
-	if err := e.interruptHangingLocked(ctx, isParkedToday(now)); err != nil {
+	if err := e.interruptHangingLocked(ctx, e.parkedTodayLocked(now)); err != nil {
 		return err
 	}
 	completed, credit, err := e.countDayLocked(ctx, now)
@@ -499,10 +523,11 @@ func (e *Engine) Tick(ctx context.Context) error {
 		}
 		e.pausedAway = id
 	}
-	if e.dayKey != localDayKey(now) {
-		if err := e.interruptHangingLocked(ctx, isParkedToday(now)); err != nil {
+	if e.dayKey != e.days.Of(now).Key {
+		if err := e.interruptHangingLocked(ctx, e.parkedTodayLocked(now)); err != nil {
 			return err
 		}
+		e.awaiting = false
 		if err := e.recountDayLocked(ctx, now); err != nil {
 			return err
 		}
@@ -617,6 +642,7 @@ func (e *Engine) startFocusForLocked(ctx context.Context, b Binding, plannedSeco
 	e.interrupted = uuid.Nil
 	e.nextPhase = PhaseFocus
 	e.lastBinding = b
+	e.awaiting, e.chained = false, false
 	e.notifyLocked("started")
 	return e.snapshotLocked(), nil
 }
@@ -662,6 +688,7 @@ func (e *Engine) startBreakLocked(ctx context.Context) (State, error) {
 }
 
 func (e *Engine) beginBreakLocked(ctx context.Context, at time.Time, anyParked bool) error {
+	e.awaiting, e.chained = false, false
 	e.workSince = time.Time{}
 	parked, err := e.parkedBreakLocked(ctx, at)
 	if err != nil {
@@ -733,7 +760,7 @@ func (e *Engine) parkedBreakLocked(ctx context.Context, now time.Time) (*models.
 	var latest *models.Session
 	for i := range hanging {
 		s := &hanging[i]
-		if s.Kind != models.KindBreak || s.PausedAt == nil || e.isActiveLocked(s.ID) || !sameLocalDay(s.StartedAt, now) {
+		if s.Kind != models.KindBreak || s.PausedAt == nil || e.isActiveLocked(s.ID) || !e.sameDayLocked(s.StartedAt, now) {
 			continue
 		}
 		if latest == nil || s.StartedAt.After(latest.StartedAt) {
@@ -766,6 +793,9 @@ func (e *Engine) TakeBreak(ctx context.Context, at time.Time) (State, error) {
 	}
 	if e.active != nil && e.active.Kind != models.KindFocus {
 		return e.snapshotLocked(), nil
+	}
+	if e.chained && e.runsFocusLocked() && !at.After(e.runningSince) {
+		return e.unchainLocked(ctx)
 	}
 	if e.active == nil {
 		if e.nextPhase != PhaseShortBreak && e.nextPhase != PhaseLongBreak {
@@ -817,7 +847,7 @@ func (e *Engine) InterruptedFocus(ctx context.Context) *uuid.UUID {
 		return nil
 	}
 	s, err := e.store.Sessions().Get(ctx, e.interrupted)
-	if err != nil || s == nil || !s.IsOpenFocus() || !sameLocalDay(s.StartedAt, e.clock.Now()) {
+	if err != nil || s == nil || !s.IsOpenFocus() || !e.sameDayLocked(s.StartedAt, e.clock.Now()) {
 		return nil
 	}
 	id := s.ID
@@ -893,6 +923,7 @@ func (e *Engine) resumeParkedLocked(ctx context.Context, parked *models.Session,
 	e.interrupted = uuid.Nil
 	e.nextPhase = PhaseFocus
 	e.lastBinding = Binding{Label: parked.Label, Task: parked.TaskRef()}
+	e.awaiting, e.chained = false, false
 	e.notifyLocked("started")
 	return nil
 }
@@ -905,7 +936,7 @@ func (e *Engine) parkedFocusLocked(ctx context.Context, id *uuid.UUID, now time.
 	if err != nil {
 		return nil, fmt.Errorf("load parked session: %w", err)
 	}
-	if s == nil || !s.IsOpenFocus() || !sameLocalDay(s.StartedAt, now) {
+	if s == nil || !s.IsOpenFocus() || !e.sameDayLocked(s.StartedAt, now) {
 		return nil, nil
 	}
 	if s.Device != e.device {
@@ -1105,6 +1136,7 @@ func (e *Engine) stopLocked(ctx context.Context, outcome string) (State, error) 
 	e.active = nil
 	e.freeSince = now
 	e.nextPhase = PhaseFocus
+	e.awaiting = false
 	e.notifyLocked("stopped")
 	return e.snapshotLocked(), nil
 }
@@ -1144,11 +1176,11 @@ func (e *Engine) completeLocked(ctx context.Context, endAt time.Time) error {
 	if s.ID == e.interrupted {
 		e.interrupted = uuid.Nil
 	}
-	waiting := e.interrupted
 	e.active = nil
 	e.freeSince = endAt
+	e.awaiting = !wasFocus && e.settings.AutoStartFocus && e.nobody != nil && e.nobody()
 	if wasFocus {
-		if localDayKey(s.StartedAt) == e.dayKey {
+		if e.days.Of(s.StartedAt).Key == e.dayKey {
 			e.completedToday++
 			e.creditToday += s.Credit()
 		}
@@ -1164,21 +1196,66 @@ func (e *Engine) completeLocked(ctx context.Context, endAt time.Time) error {
 		if _, err := e.startBreakLocked(ctx); err != nil {
 			return err
 		}
-	} else if !wasFocus && e.settings.AutoStartFocus {
-		if waiting != uuid.Nil {
-			parked, err := e.parkedFocusLocked(ctx, &waiting, endAt)
-			if err != nil {
-				return err
-			}
-			if parked != nil {
-				return e.resumeParkedLocked(ctx, parked, endAt)
-			}
-		}
-		if _, err := e.startFocusLocked(ctx, e.lastBinding); err != nil {
-			return err
-		}
+	} else if !wasFocus && e.settings.AutoStartFocus && !e.awaiting {
+		return e.chainFocusLocked(ctx, endAt)
 	}
 	return nil
+}
+
+func (e *Engine) chainFocusLocked(ctx context.Context, endAt time.Time) error {
+	parked, err := e.parkedFocusLocked(ctx, interruptedRef(e.interrupted), endAt)
+	if err != nil {
+		return err
+	}
+	if parked != nil {
+		err = e.resumeParkedLocked(ctx, parked, endAt)
+	} else {
+		_, err = e.startFocusLocked(ctx, e.lastBinding)
+	}
+	if err != nil {
+		return err
+	}
+	e.chained = true
+	return nil
+}
+
+func interruptedRef(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
+}
+
+func (e *Engine) unchainLocked(ctx context.Context) (State, error) {
+	s := e.active
+	began := e.runningSince
+	if s.StartedAt.Before(began) {
+		if err := e.applyPauseLocked(ctx, began); err != nil {
+			return e.snapshotLocked(), err
+		}
+		e.interrupted = s.ID
+	} else {
+		settleFocus(s, began)
+		withCredit(s, 0)
+		oc := models.OutcomeAbandoned
+		s.Outcome = &oc
+		err := e.store.InTx(ctx, func(r store.Repos) error {
+			if err := r.Outbox().Insert(ctx, finishedEvent("pomodoro.abandoned", s)); err != nil {
+				return err
+			}
+			return r.Sessions().Delete(ctx, s.ID)
+		})
+		if err != nil {
+			s.Outcome, s.EndedAt = nil, nil
+			return e.snapshotLocked(), fmt.Errorf("withdraw the pomodoro nobody came to: %w", err)
+		}
+	}
+	e.active = nil
+	e.freeSince = began
+	e.nextPhase = PhaseFocus
+	e.awaiting, e.chained = true, false
+	e.notifyLocked("withdrawn")
+	return e.snapshotLocked(), nil
 }
 
 func (e *Engine) Relabel(ctx context.Context, id uuid.UUID, b Binding) (*models.Session, error) {
@@ -1249,9 +1326,15 @@ func (e *Engine) PlanChanged() {
 }
 
 func (e *Engine) Settings() models.Settings {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.settings
+	if s := e.shown.Load(); s != nil {
+		return *s
+	}
+	return models.DefaultSettings()
+}
+
+func (e *Engine) useLocked(s models.Settings) {
+	e.settings = s
+	e.shown.Store(&s)
 }
 
 func (e *Engine) ReloadSettings(ctx context.Context) (bool, error) {
@@ -1264,7 +1347,7 @@ func (e *Engine) ReloadSettings(ctx context.Context) (bool, error) {
 	if stored.UpdatedAt.Equal(e.settings.UpdatedAt) {
 		return false, nil
 	}
-	e.settings = stored
+	e.useLocked(stored)
 	e.refreshNextBreakLocked()
 	e.notifyLocked("settings")
 	return true, nil
@@ -1281,7 +1364,7 @@ func (e *Engine) UpdateSettings(ctx context.Context, s models.Settings) (models.
 	if err := e.store.Settings().Save(ctx, &s); err != nil {
 		return models.Settings{}, err
 	}
-	e.settings = s
+	e.useLocked(s)
 	e.refreshNextBreakLocked()
 	e.notifyLocked("settings")
 	return e.settings, nil
@@ -1310,6 +1393,9 @@ func ValidateSettings(s models.Settings) error {
 	}
 	if s.Overlay.DigitsSize < 8 || s.Overlay.DigitsSize > 240 {
 		return fmt.Errorf("%w: overlay digits size must be 8..240", ErrInvalidInput)
+	}
+	if s.Overlay.ButtonsSize < 16 || s.Overlay.ButtonsSize > 96 {
+		return fmt.Errorf("%w: overlay buttons size must be 16..96", ErrInvalidInput)
 	}
 	for name, v := range map[string]float64{
 		"circle_opacity":  s.Overlay.CircleOpacity,
@@ -1367,6 +1453,7 @@ func (e *Engine) snapshotLocked() State {
 		st.ResumesFocus = e.active.Kind != models.KindFocus && e.interrupted != uuid.Nil
 	} else if e.nextPhase == PhaseFocus {
 		st.NextPlannedSeconds = e.plannedFocusLocked()
+		st.AwaitsReturn = e.awaiting
 	} else {
 		st.NextPlannedSeconds = e.plannedBreakLocked(e.nextPhase)
 	}
@@ -1378,12 +1465,12 @@ func (e *Engine) notifyLocked(reason string) {
 }
 
 func (e *Engine) countDayLocked(ctx context.Context, now time.Time) (completed, credit int, err error) {
-	from, to := LocalDayBounds(now)
-	completed, err = e.store.Sessions().CountCompletedFocusBetween(ctx, from, to)
+	today := e.days.Of(now)
+	completed, err = e.store.Sessions().CountCompletedFocusBetween(ctx, today.From, today.To)
 	if err != nil {
 		return 0, 0, err
 	}
-	sessions, err := e.store.Sessions().ListRange(ctx, from, to)
+	sessions, err := e.store.Sessions().ListRange(ctx, today.From, today.To)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1402,7 +1489,7 @@ func (e *Engine) recountDayLocked(ctx context.Context, now time.Time) error {
 	}
 	e.completedToday = completed
 	e.creditToday = credit
-	e.dayKey = localDayKey(now)
+	e.dayKey = e.days.Of(now).Key
 	if e.active == nil {
 		e.nextPhase = PhaseFocus
 	}
@@ -1453,16 +1540,14 @@ func sum(xs []int) int {
 	return total
 }
 
-func localDayKey(t time.Time) string {
-	return t.Local().Format("2006-01-02")
+func (e *Engine) sameDayLocked(at, now time.Time) bool {
+	return e.days.Of(now).Has(at)
 }
 
-func LocalDayBounds(t time.Time) (time.Time, time.Time) {
-	local := t.Local()
-	start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, local.Location())
-	return start, start.Add(24 * time.Hour)
+func (e *Engine) Today() days.Day {
+	return e.days.Of(e.clock.Now())
 }
 
-func sameLocalDay(a, b time.Time) bool {
-	return localDayKey(a) == localDayKey(b)
+func (e *Engine) Days() days.Source {
+	return e.days
 }

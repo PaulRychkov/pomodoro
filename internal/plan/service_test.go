@@ -306,7 +306,7 @@ func TestServicePicksUpWindowsWhenTasksComeBack(t *testing.T) {
 }
 
 func (f *serviceFixture) withoutTasks() {
-	f.svc.Due = func(context.Context, time.Time, bool) ([]tasksclient.DueTask, bool) { return nil, false }
+	f.svc.Due = func(context.Context, time.Time, time.Time, bool) ([]tasksclient.DueTask, bool) { return nil, false }
 }
 
 func TestNewSettingsReachThePlanWithoutTheTasksApp(t *testing.T) {

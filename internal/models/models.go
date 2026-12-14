@@ -69,9 +69,12 @@ func (m *JSONMap) Scan(src any) error {
 	}
 }
 
+const DefaultButtonsSize = 26
+
 type OverlayConfig struct {
 	Size           int     `json:"size"`
 	DigitsSize     int     `json:"digits_size"`
+	ButtonsSize    int     `json:"buttons_size"`
 	CircleOpacity  float64 `json:"circle_opacity"`
 	DigitsOpacity  float64 `json:"digits_opacity"`
 	ButtonsOpacity float64 `json:"buttons_opacity"`
@@ -81,7 +84,7 @@ type OverlayConfig struct {
 }
 
 func DefaultOverlay() OverlayConfig {
-	return OverlayConfig{Size: 180, DigitsSize: 32, CircleOpacity: 0.9, DigitsOpacity: 0.95, ButtonsOpacity: 0.9, ShowTime: true}
+	return OverlayConfig{Size: 180, DigitsSize: 32, ButtonsSize: DefaultButtonsSize, CircleOpacity: 0.9, DigitsOpacity: 0.95, ButtonsOpacity: 0.9, ShowTime: true}
 }
 
 func (o *OverlayConfig) Normalize() {
@@ -93,6 +96,9 @@ func (o *OverlayConfig) Normalize() {
 	}
 	if o.ButtonsOpacity == 0 {
 		o.ButtonsOpacity = o.CircleOpacity
+	}
+	if o.ButtonsSize == 0 {
+		o.ButtonsSize = DefaultButtonsSize
 	}
 	if o.DigitsSize == 0 {
 		o.DigitsSize = max(16, o.Size/6)
@@ -378,6 +384,8 @@ const (
 	ActivityUnknown   = "unknown"
 )
 
+const SourceLaptop = "laptop"
+
 type ActivitySegment struct {
 	ID             uuid.UUID  `gorm:"type:uuid;primaryKey" json:"id"`
 	StartedAt      time.Time  `gorm:"not null" json:"started_at"`
@@ -574,6 +582,15 @@ type SyncTombstone struct {
 }
 
 func (SyncTombstone) TableName() string { return "sync_tombstones" }
+
+type DayStart struct {
+	Date      string    `gorm:"primaryKey" json:"date"`
+	StartsAt  time.Time `gorm:"not null" json:"starts_at"`
+	Source    string    `gorm:"not null" json:"source"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (DayStart) TableName() string { return "day_starts" }
 
 type SyncState struct {
 	Key   string `gorm:"primaryKey"`

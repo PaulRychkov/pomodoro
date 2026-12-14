@@ -311,8 +311,8 @@ func (h *Handler) mcpStopSession(ctx context.Context, req *mcp.CallToolRequest, 
 
 func (h *Handler) mcpGetTodayStats(ctx context.Context, req *mcp.CallToolRequest, in emptyInput) (*mcp.CallToolResult, todayStatsOutput, error) {
 	st := h.engine.Snapshot()
-	from, to := engine.LocalDayBounds(h.engine.Now())
-	sessions, err := h.store.Sessions().ListRange(ctx, from, to)
+	today := h.engine.Today()
+	sessions, err := h.store.Sessions().ListRange(ctx, today.From, today.To)
 	if err != nil {
 		return nil, todayStatsOutput{}, err
 	}

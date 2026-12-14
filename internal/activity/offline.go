@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	SourceLaptop       = "laptop"
+	SourceLaptop       = models.SourceLaptop
 	maxOfflineWindow   = 48 * time.Hour
 	maxOfflineSegments = 200
 )

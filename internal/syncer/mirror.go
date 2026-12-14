@@ -23,6 +23,8 @@ const (
 	mirrorHistory = 30 * 24 * time.Hour
 )
 
+var errStuck = errors.New("the exchange does not move forward")
+
 type Mirror struct {
 	Local *Service
 	Hub   *Service
@@ -72,47 +74,57 @@ func (m *Mirror) pullSegments(ctx context.Context) error {
 }
 
 func (m *Mirror) pushSegments(ctx context.Context) error {
-	for {
-		cursor := m.Local.GetState(ctx, segmentsPushed)
-		var rows []models.ActivitySegment
-		err := m.Local.DB.WithContext(ctx).
-			Where("source = ? AND updated_at > ?", ownSegments, cursor).
-			Order("updated_at").Limit(mirrorBatch).Find(&rows).Error
-		if err != nil || len(rows) == 0 {
-			return err
-		}
-		if err := keepNewer(m.Hub.DB.WithContext(ctx), rows); err != nil {
-			return err
-		}
-		m.Local.SetState(ctx, segmentsPushed, rows[len(rows)-1].UpdatedAt)
-		if len(rows) < mirrorBatch {
-			return nil
-		}
-	}
+	hub := m.Hub.DB.WithContext(ctx)
+	return pushPages(ctx, m.Local, segmentsPushed, "updated_at",
+		func(q *gorm.DB) *gorm.DB { return q.Where("source = ?", ownSegments) },
+		func(s models.ActivitySegment) time.Time { return s.UpdatedAt },
+		func(rows []models.ActivitySegment) error { return keepNewer(hub, rows) })
 }
 
 func (m *Mirror) pushVisits(ctx context.Context) error {
+	hub := m.Hub.DB.WithContext(ctx)
+	return pushPages(ctx, m.Local, visitsPushed, "created_at",
+		func(q *gorm.DB) *gorm.DB { return q },
+		func(v models.BrowserVisit) time.Time { return v.CreatedAt },
+		func(rows []models.BrowserVisit) error {
+			return hub.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, mirrorBatch).Error
+		})
+}
+
+func pushPages[T any](ctx context.Context, local *Service, cursorKey, by string,
+	scope func(*gorm.DB) *gorm.DB, at func(T) time.Time, send func([]T) error) error {
 	for {
-		cursor := m.Local.GetState(ctx, visitsPushed)
-		var rows []models.BrowserVisit
-		err := m.Local.DB.WithContext(ctx).Where("created_at > ?", cursor).
-			Order("created_at").Limit(mirrorBatch).Find(&rows).Error
-		if err != nil || len(rows) == 0 {
+		cursor := local.GetState(ctx, cursorKey)
+		read := func() *gorm.DB { return scope(local.DB.WithContext(ctx)) }
+		var rows []T
+		if err := read().Where(by+" > ?", cursor).Order(by).Limit(mirrorBatch).Find(&rows).Error; err != nil {
 			return err
 		}
-		last := rows[len(rows)-1].CreatedAt
-		if len(rows) == mirrorBatch {
-			var ties []models.BrowserVisit
-			if err := m.Local.DB.WithContext(ctx).Where("created_at = ?", last).Find(&ties).Error; err != nil {
+		if len(rows) == 0 {
+			return nil
+		}
+		last := at(rows[len(rows)-1])
+		full := len(rows) == mirrorBatch
+		if full {
+			var ties []T
+			if err := read().Where(by+" = ?", last).Find(&ties).Error; err != nil {
 				return err
+			}
+			for len(rows) > 0 && at(rows[len(rows)-1]).Equal(last) {
+				rows = rows[:len(rows)-1]
 			}
 			rows = append(rows, ties...)
 		}
-		err = m.Hub.DB.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, mirrorBatch).Error
-		if err != nil {
+		if !last.After(cursor) {
+			return fmt.Errorf("%w: %s at %s", errStuck, cursorKey, last)
+		}
+		if err := send(rows); err != nil {
 			return err
 		}
-		m.Local.SetState(ctx, visitsPushed, last)
+		local.SetState(ctx, cursorKey, last)
+		if !full {
+			return nil
+		}
 	}
 }
 

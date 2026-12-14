@@ -42,7 +42,9 @@ function phaseTitle(state: State): string {
       return "Длинный перерыв";
     default:
       return state.next_phase === "focus"
-        ? "Готов к фокусу"
+        ? state.awaits_return
+          ? "Помидор начнётся, когда вернёшься к работе"
+          : "Готов к фокусу"
         : state.next_phase === "long_break"
           ? "Дальше длинный перерыв"
           : "Дальше короткий перерыв";

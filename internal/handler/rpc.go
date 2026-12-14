@@ -2,7 +2,6 @@ package handler
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -139,9 +138,8 @@ func (h *Handler) rpcRelabel(c *gin.Context) {
 }
 
 func (h *Handler) rpcSessionsToday(c *gin.Context) {
-	now := h.engine.Now().Local()
-	from := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	list, err := h.store.Sessions().ListRange(c.Request.Context(), from, from.Add(24*time.Hour))
+	today := h.engine.Today()
+	list, err := h.store.Sessions().ListRange(c.Request.Context(), today.From, today.To)
 	if err != nil {
 		h.writeEngineError(c, err)
 		return

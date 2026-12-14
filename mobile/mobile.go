@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/handler"
 	"github.com/PaulRychkov/pomodoro/internal/localdb"
@@ -172,6 +173,8 @@ func open(dataDir, tasksURL, syncURL, syncToken string) (*core, error) {
 	eng := engine.New(st, engine.SystemClock())
 	c := &core{db: db, cancel: cancel, eng: eng}
 	eng.SetDevice(models.DevicePhone)
+	calendar := &days.Calendar{DB: db}
+	eng.SetDays(calendar)
 	if err := eng.InitAfterRestart(ctx); err != nil {
 		c.close()
 		return nil, fmt.Errorf("engine: %w", err)
@@ -187,6 +190,7 @@ func open(dataDir, tasksURL, syncURL, syncToken string) (*core, error) {
 		Completed: func() int { return eng.Snapshot().CompletedToday },
 		Focus:     eng,
 		Due:       due.Due,
+		Days:      calendar,
 	}
 	planning := plan.NewRefresher(planSvc, log, eng.PlanChanged)
 	due.Changed = func() { planning.Soon(false) }
@@ -197,6 +201,7 @@ func open(dataDir, tasksURL, syncURL, syncToken string) (*core, error) {
 	if syncURL != "" {
 		c.client = syncer.NewClient(syncSvc, syncer.NewHTTPHub(syncURL, syncToken), syncEvery, log)
 		c.client.AfterPull = func(ctx context.Context) {
+			calendar.Forget()
 			if _, err := eng.ReloadSettings(ctx); err != nil {
 				log.Warn("перечитывание настроек после синхронизации", zap.Error(err))
 			}
@@ -225,7 +230,7 @@ func open(dataDir, tasksURL, syncURL, syncToken string) (*core, error) {
 				}
 				planning.Soon(false)
 			}()
-		case "day_rolled", "stopped", "recounted":
+		case "day_rolled", "stopped", "recounted", "withdrawn":
 			planning.Soon(false)
 		case "settings":
 			planning.Soon(true)

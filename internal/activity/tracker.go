@@ -151,6 +151,7 @@ type Tracker struct {
 	status   Status
 	current  *models.ActivitySegment
 	tracking bool
+	seenAt   time.Time
 
 	ticks           int
 	input           InputFilter
@@ -258,6 +259,26 @@ func (t *Tracker) Status() Status {
 	return st
 }
 
+func (t *Tracker) NobodyWorks() bool {
+	cfg := t.deps.Settings()
+	if !cfg.Track {
+		return false
+	}
+	now := t.deps.Now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.seenAt.IsZero() || now.Sub(t.seenAt) > t.opt.SleepGap {
+		return true
+	}
+	switch t.status.Kind {
+	case models.ActivityIdle:
+		return true
+	case models.ActivityRest, models.ActivityUnplanned:
+		return cfg.AutoFocus
+	}
+	return false
+}
+
 func (t *Tracker) Tick(ctx context.Context) {
 	cfg := t.deps.Settings()
 	now := t.deps.Now()
@@ -326,6 +347,7 @@ func (t *Tracker) stop(ctx context.Context, now time.Time) {
 	t.lastLimit, t.carriedLimit = 0, 0
 	t.mu.Lock()
 	t.status = Status{Tracking: false}
+	t.seenAt = time.Time{}
 	t.current = nil
 	t.mu.Unlock()
 	t.deps.Control.Publish(t.Status())
@@ -839,12 +861,19 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 	if !starts {
 		t.work = effort{}
 	}
-	if !cfg.ManagesPomodoros() || now.Before(t.holdUntil) {
+	if now.Before(t.holdUntil) {
 		return
 	}
 	productive := kind == models.ActivityUseful || kind == models.ActivityRemote
 	returned := productive && present && t.here.reaches(t.opt.ResumeAfter, t.opt.ResumeInputs)
 	b := t.startBinding(v)
+	if st.SessionID == nil && st.AwaitsReturn && returned && b != nil && t.active(now) {
+		t.start(ctx, now, *b, t.here.spent)
+		return
+	}
+	if !cfg.ManagesPomodoros() {
+		return
+	}
 	focus := st.SessionID != nil && st.Phase == engine.PhaseFocus
 	onBreak := st.SessionID != nil && (st.Phase == engine.PhaseShortBreak || st.Phase == engine.PhaseLongBreak)
 	switch {
@@ -933,7 +962,7 @@ func (t *Tracker) away(ctx context.Context, now time.Time, cfg models.ActivityCo
 		return
 	}
 	t.autoPaused = nil
-	if focusID != nil && t.seg != nil {
+	if focusID != nil && t.seg != nil && t.deps.Control.Snapshot().SessionID != nil {
 		sid := *focusID
 		t.seg.SessionID = &sid
 		t.seg.PausedSession = true
@@ -1050,6 +1079,7 @@ func (t *Tracker) publish(now time.Time, kind string, v Verdict, s Sample, idleF
 	}
 	t.mu.Lock()
 	t.status = st
+	t.seenAt = now
 	if t.seg != nil {
 		cur := *t.seg
 		t.current = &cur

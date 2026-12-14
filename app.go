@@ -14,6 +14,7 @@ import (
 
 	"github.com/PaulRychkov/pomodoro/internal/activity"
 	"github.com/PaulRychkov/pomodoro/internal/config"
+	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/plan"
@@ -73,6 +74,7 @@ type App struct {
 	tracking      *trackerRun
 	tracker       *activity.Tracker
 	activity      *activity.Service
+	days          *days.Calendar
 	restPrev      string
 	restPlacement windowPlacement
 	restSince     time.Time
@@ -238,9 +240,8 @@ func (a *App) ListTodaySessions() ([]models.Session, error) {
 	if err := a.backend(); err != nil {
 		return nil, err
 	}
-	now := a.engine.Now().Local()
-	from := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	return a.store.Sessions().ListRange(a.ctx, from, from.Add(24*time.Hour))
+	today := a.engine.Today()
+	return a.store.Sessions().ListRange(a.ctx, today.From, today.To)
 }
 
 func (a *App) SearchTasks(query string) ([]tasksclient.TaskOption, error) {

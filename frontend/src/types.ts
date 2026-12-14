@@ -36,6 +36,7 @@ export interface State {
   elsewhere?: { device: string; kind: string; label: string | null; task: TaskRef | null; remaining_seconds: number; planned_seconds: number };
   settings_stamp: string;
   resumes_focus?: boolean;
+  awaits_return?: boolean;
 }
 
 export interface StatePush {
@@ -46,6 +47,7 @@ export interface StatePush {
 export interface OverlayConfig {
   size: number;
   digits_size: number;
+  buttons_size: number;
   circle_opacity: number;
   digits_opacity: number;
   buttons_opacity: number;

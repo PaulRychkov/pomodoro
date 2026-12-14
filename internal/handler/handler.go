@@ -103,6 +103,24 @@ func ActivityOffline(st OfflineStore) gin.HandlerFunc {
 	}
 }
 
+func DayStarts(save func(ctx context.Context, starts []models.DayStart) (int, error)) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var in struct {
+			Days []models.DayStart `json:"days"`
+		}
+		if err := c.ShouldBindJSON(&in); err != nil {
+			writeError(c, http.StatusBadRequest, "invalid_input", err.Error())
+			return
+		}
+		saved, err := save(c.Request.Context(), in.Days)
+		if err != nil {
+			writeError(c, http.StatusBadRequest, "day_starts", err.Error())
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"saved": saved})
+	}
+}
+
 func serveActivityReport(c *gin.Context, svc *activity.Service) {
 	loc := time.Local
 	if name := strings.TrimSpace(c.Query("tz")); name != "" {
@@ -292,10 +310,10 @@ func (h *Handler) activeSession(c *gin.Context) {
 }
 
 func (h *Handler) listSessions(c *gin.Context) {
-	now := h.engine.Now()
-	from, to := engine.LocalDayBounds(now)
+	today := h.engine.Today()
+	from, to := today.From, today.To
 	if v := c.Query("from"); v != "" {
-		t, err := parseMoment(v, false)
+		t, err := h.parseMoment(v, false)
 		if err != nil {
 			writeError(c, http.StatusBadRequest, "invalid_input", "from: "+err.Error())
 			return
@@ -303,7 +321,7 @@ func (h *Handler) listSessions(c *gin.Context) {
 		from = t
 	}
 	if v := c.Query("to"); v != "" {
-		t, err := parseMoment(v, true)
+		t, err := h.parseMoment(v, true)
 		if err != nil {
 			writeError(c, http.StatusBadRequest, "invalid_input", "to: "+err.Error())
 			return
@@ -458,16 +476,16 @@ func writeError(c *gin.Context, status int, code, message string) {
 	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code, "message": message}})
 }
 
-func parseMoment(v string, endOfDay bool) (time.Time, error) {
+func (h *Handler) parseMoment(v string, endOfDay bool) (time.Time, error) {
 	if t, err := time.Parse(time.RFC3339, v); err == nil {
 		return t, nil
 	}
-	d, err := time.ParseInLocation("2006-01-02", v, time.Local)
+	day, err := h.engine.Days().On(v)
 	if err != nil {
 		return time.Time{}, errors.New("expected RFC3339 or YYYY-MM-DD")
 	}
 	if endOfDay {
-		return d.Add(24 * time.Hour), nil
+		return day.To, nil
 	}
-	return d, nil
+	return day.From, nil
 }

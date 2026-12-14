@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/PaulRychkov/pomodoro/internal/browserhistory"
+	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 )
 
@@ -22,6 +23,14 @@ type Service struct {
 	Visits  VisitSource
 	Tracker *Tracker
 	Now     func() time.Time
+	Days    days.ZonedSource
+}
+
+func (s *Service) calendar() days.ZonedSource {
+	if s.Days != nil {
+		return s.Days
+	}
+	return days.Midnight{}
 }
 
 func (s *Service) now() time.Time {
@@ -48,13 +57,13 @@ func (s *Service) reportOf(ctx context.Context, date string, loc *time.Location,
 		loc = time.Local
 	}
 	if date == "" {
-		date = s.now().In(loc).Format("2006-01-02")
+		date = s.calendar().OfIn(s.now(), loc).Key
 	}
-	from, err := time.ParseInLocation("2006-01-02", date, loc)
+	day, err := s.calendar().OnIn(date, loc)
 	if err != nil {
 		return Report{}, ErrBadDate
 	}
-	to := from.AddDate(0, 0, 1)
+	from, to := day.From, day.To
 	var segs []models.ActivitySegment
 	if s.Store != nil {
 		segs, err = s.Store.ListSegments(ctx, from, to)

@@ -431,6 +431,16 @@ export default function SettingsView({ settings, lifecycle, onSaved }: SettingsV
           value={form.overlay.digits_size}
           onChange={(v) => patchOverlay({ digits_size: v }, true)}
         />
+        <SliderRow
+          testid="set-overlay-buttons-size"
+          label="Размер кнопок"
+          shown={`${form.overlay.buttons_size}px`}
+          min={16}
+          max={96}
+          step={2}
+          value={form.overlay.buttons_size}
+          onChange={(v) => patchOverlay({ buttons_size: v }, true)}
+        />
         {(
           [
             ["set-overlay-circle-opacity", "Прозрачность круга", "circle_opacity"],

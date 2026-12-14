@@ -9,7 +9,7 @@ import (
 	"github.com/PaulRychkov/pomodoro/internal/tasksclient"
 )
 
-type DueSource func(ctx context.Context, now time.Time, refresh bool) (due []tasksclient.DueTask, known bool)
+type DueSource func(ctx context.Context, date, now time.Time, refresh bool) (due []tasksclient.DueTask, known bool)
 
 const (
 	dueFresh      = time.Minute
@@ -29,25 +29,25 @@ type DueWatch struct {
 	asking bool
 }
 
-func (w *DueWatch) Due(ctx context.Context, now time.Time, refresh bool) ([]tasksclient.DueTask, bool) {
+func (w *DueWatch) Due(ctx context.Context, date, now time.Time, refresh bool) ([]tasksclient.DueTask, bool) {
 	if refresh {
-		w.ask(ctx, now)
-		return w.last(now)
+		w.ask(ctx, date, now)
+		return w.last(date)
 	}
 	w.mu.Lock()
-	w.turnLocked(now)
+	w.turnLocked(date)
 	if !w.asking && !now.Before(w.next) {
 		w.asking = true
-		go w.askLater(now)
+		go w.askLater(date, now)
 	}
 	w.mu.Unlock()
-	return w.last(now)
+	return w.last(date)
 }
 
-func (w *DueWatch) askLater(now time.Time) {
+func (w *DueWatch) askLater(date, now time.Time) {
 	ctx, done := context.WithTimeout(context.Background(), dueBackground)
 	defer done()
-	changed := w.ask(ctx, now)
+	changed := w.ask(ctx, date, now)
 	w.mu.Lock()
 	w.asking = false
 	w.mu.Unlock()
@@ -56,11 +56,11 @@ func (w *DueWatch) askLater(now time.Time) {
 	}
 }
 
-func (w *DueWatch) ask(ctx context.Context, now time.Time) bool {
-	tasks, err := w.Fetch(ctx, now)
+func (w *DueWatch) ask(ctx context.Context, date, now time.Time) bool {
+	tasks, err := w.Fetch(ctx, date)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.turnLocked(now)
+	w.turnLocked(date)
 	if err != nil {
 		w.next = now.Add(dueRetry)
 		return false
@@ -71,23 +71,23 @@ func (w *DueWatch) ask(ctx context.Context, now time.Time) bool {
 	return changed
 }
 
-func (w *DueWatch) last(now time.Time) ([]tasksclient.DueTask, bool) {
+func (w *DueWatch) last(date time.Time) ([]tasksclient.DueTask, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.turnLocked(now)
+	w.turnLocked(date)
 	return w.tasks, w.known
 }
 
-func (w *DueWatch) turnLocked(now time.Time) {
-	if day := now.Format("2006-01-02"); day != w.day {
+func (w *DueWatch) turnLocked(date time.Time) {
+	if day := date.Format("2006-01-02"); day != w.day {
 		w.day, w.tasks, w.known, w.next = day, nil, false, time.Time{}
 	}
 }
 
-func (s *Service) dueTasks(ctx context.Context, now time.Time, refresh bool) ([]tasksclient.DueTask, bool) {
+func (s *Service) dueTasks(ctx context.Context, refresh bool) ([]tasksclient.DueTask, bool) {
 	if s.Due != nil {
-		return s.Due(ctx, now, refresh)
+		return s.Due(ctx, s.date(), s.now(), refresh)
 	}
-	due, err := s.Tasks.DueToday(ctx, now)
+	due, err := s.Tasks.DueToday(ctx, s.date())
 	return due, err == nil
 }
