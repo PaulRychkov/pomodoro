@@ -182,7 +182,7 @@ export default function Overlay({ state, remaining, settings, onStart }: Overlay
   return (
     <div
       data-testid="overlay"
-      className="no-drag group flex h-screen w-screen select-none flex-col items-center"
+      className="no-drag flex h-screen w-screen select-none flex-col items-center"
     >
       <div
         data-testid="overlay-circle"
@@ -205,7 +205,7 @@ export default function Overlay({ state, remaining, settings, onStart }: Overlay
         </div>
         {active && taskTitle && (
           <div
-            className="pointer-events-none absolute inset-x-1 flex justify-center opacity-0 transition group-hover:opacity-100"
+            className={"pointer-events-none absolute inset-x-1 flex justify-center transition " + (open ? "opacity-100" : "opacity-0")}
             style={{ top: "22%" }}
           >
             <span data-testid="overlay-task" className="max-w-full truncate rounded bg-slate-800/85 px-1.5 py-0.5 text-[10px] font-medium text-white">
@@ -234,7 +234,7 @@ export default function Overlay({ state, remaining, settings, onStart }: Overlay
         )}
         <div
           data-testid="overlay-buttons"
-          className="no-drag absolute inset-x-0 bottom-1 flex flex-wrap justify-center opacity-0 transition group-hover:opacity-100"
+          className={"no-drag absolute inset-x-0 bottom-1 flex flex-wrap justify-center transition " + (open ? "opacity-100" : "opacity-0")}
           style={{ gap: Math.max(2, Math.round(o.buttons_size * 0.2)) }}
           onDoubleClick={(e) => e.stopPropagation()}
         >

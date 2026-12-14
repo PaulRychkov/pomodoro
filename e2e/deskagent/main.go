@@ -27,7 +27,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const deskOpTimeout = 150 * time.Second
+const (
+	deskOpTimeout = 150 * time.Second
+	dragSample    = 4 * time.Millisecond
+)
 
 type agent struct {
 	desktop  string
@@ -424,12 +427,46 @@ type dragReq struct {
 	Hold  int   `json:"hold"`
 }
 
+type dragPoint struct {
+	T  float64 `json:"t"`
+	CX int32   `json:"cx"`
+	CY int32   `json:"cy"`
+	X  int32   `json:"x"`
+	Y  int32   `json:"y"`
+}
+
+func trailOf(h uintptr, stop <-chan struct{}) <-chan []dragPoint {
+	out := make(chan []dragPoint, 1)
+	go func() {
+		var trail []dragPoint
+		_ = onInputDesktop(func() error {
+			start := time.Now()
+			for {
+				select {
+				case <-stop:
+					return nil
+				case <-time.After(dragSample):
+				}
+				p, err := cursor()
+				if err != nil {
+					continue
+				}
+				w := describeFast(h)
+				trail = append(trail, dragPoint{T: sinceMs(start), CX: p.X, CY: p.Y, X: w.X, Y: w.Y})
+			}
+		})
+		out <- trail
+	}()
+	return out
+}
+
 func (a *agent) handleDrag(w http.ResponseWriter, r *http.Request) {
 	var req dragReq
 	if err := decode(r, &req); err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
+	var trail []dragPoint
 	err := a.onDesk(func(*inputDesk) error {
 		win, ok := a.ownsPoint(req.X1, req.Y1)
 		if !ok {
@@ -438,12 +475,17 @@ func (a *agent) handleDrag(w http.ResponseWriter, r *http.Request) {
 		if err := a.glide(req.X1, req.Y1, 4, 40); err != nil {
 			return err
 		}
+		held := rootWindowAt(req.X1, req.Y1)
 		if err := sendMouse(req.X1, req.Y1, mouseLeftDown, 0); err != nil {
 			return err
 		}
 		time.Sleep(time.Duration(max(req.Hold, 50)) * time.Millisecond)
+		stop := make(chan struct{})
+		seen := trailOf(held, stop)
 		moveErr := a.glide(req.X2, req.Y2, max(req.Steps, 2), max(req.Ms, 100))
 		time.Sleep(50 * time.Millisecond)
+		close(stop)
+		trail = <-seen
 		upErr := sendMouse(req.X2, req.Y2, mouseLeftUp, 0)
 		return errors.Join(moveErr, upErr)
 	})
@@ -451,7 +493,7 @@ func (a *agent) handleDrag(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "trail": trail})
 }
 
 type wheelReq struct {

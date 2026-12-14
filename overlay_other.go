@@ -6,7 +6,11 @@ import "time"
 
 func showWithoutActivation() {}
 
-func placeRestPill(int, int, int, *screenPoint) bool { return false }
+func placeRestPill(int, int, ...placeSpot) bool { return false }
+
+func settleRestPill() (screenPoint, bool) { return screenPoint{}, false }
+
+func setPillRegion(cssRect) bool { return false }
 
 func placeOverlay(overlayLayout, float64, *screenPoint) bool { return false }
 
@@ -35,7 +39,11 @@ func coveredByTopmost() bool { return false }
 
 func raiseAboveTopmost() {}
 
-func followCursorDrag(float64, float64) bool { return false }
+type overlayAnchor struct{}
+
+var anchor, pillAnchor overlayAnchor
+
+func followCursorDrag(float64, float64, *overlayAnchor, func() bool) bool { return false }
 
 func overlayAnchorNow() (int32, int32, bool) { return 0, 0, false }
 

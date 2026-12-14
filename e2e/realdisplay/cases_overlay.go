@@ -40,6 +40,12 @@ func (t *T) expectCircleVisible(app *App, what string) {
 	})
 }
 
+func (a *App) buttonsOpacity() string {
+	var op string
+	_ = a.CDP.Eval(`getComputedStyle(document.querySelector('[data-testid="overlay-buttons"]')).opacity`, &op)
+	return op
+}
+
 func init() {
 	register("overlay.appears-without-focus", "The overlay appears on an external focus start and does not take focus from the user's window", func(t *T) {
 		app := t.Launch(AppOpts{})
@@ -74,14 +80,20 @@ func init() {
 		app, _ := t.overlayWithFocus(AppOpts{})
 		c := t.b.OverlayRect(180)
 		band := Rect{X: c.X, Y: c.Bottom() - t.b.px(36), W: c.W, H: t.b.px(36)}
+		if err := t.b.Agent.Move(c.X-t.b.px(300), c.Bottom()+t.b.px(300), 8, 200); err != nil {
+			t.Fatalf("away from the circle: %v", err)
+		}
+		t.Eventually(4*time.Second, "buttons hidden while the cursor is away", func() (bool, string) {
+			op := app.buttonsOpacity()
+			return op == "0", "opacity " + op
+		})
 		before := countPixels(t.Grab(band, "buttons-hidden"), dark)
 		x, y := t.b.circleCentre(180)
 		if err := t.b.Agent.Move(x, y, 8, 300); err != nil {
 			t.Fatalf("hover: %v", err)
 		}
 		t.Eventually(4*time.Second, "buttons shown on hover", func() (bool, string) {
-			var op string
-			_ = app.CDP.Eval(`getComputedStyle(document.querySelector('[data-testid="overlay-btn-pause"]').parentElement.parentElement).opacity`, &op)
+			op := app.buttonsOpacity()
 			return op == "1", "opacity " + op
 		})
 		t.Sleep(300 * time.Millisecond)
@@ -110,8 +122,7 @@ func init() {
 			t.Fatalf("leave: %v", err)
 		}
 		t.Eventually(4*time.Second, "buttons hidden again", func() (bool, string) {
-			var op string
-			_ = app.CDP.Eval(`getComputedStyle(document.querySelector('[data-testid="overlay-btn-pause"]').parentElement.parentElement).opacity`, &op)
+			op := app.buttonsOpacity()
 			return op == "0", "opacity " + op
 		})
 	})

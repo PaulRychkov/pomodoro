@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { X } from "lucide-react";
 import { api, onActivityStatus } from "../api";
 import { adviceLine, usePlanAdvice } from "../advice";
@@ -25,6 +25,14 @@ export function formatElapsed(seconds: number): string {
     return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
   }
   return `${m}:${String(sec).padStart(2, "0")}`;
+}
+
+const PILL_SHADOW = 4;
+
+async function dragOrOpen(e: PointerEvent) {
+  if (e.button !== 0) return;
+  const moved = await api.beginPlaqueDrag(e.clientX, e.clientY);
+  if (!moved) await api.openWindow();
 }
 
 export default function RestTimer({ since }: { since: string | null }) {
@@ -60,18 +68,30 @@ export default function RestTimer({ since }: { since: string | null }) {
   const start = since ? Date.parse(since) : NaN;
   const elapsed = Number.isNaN(start) ? 0 : (now - start) / 1000;
   const unplanned = kind === "unplanned";
+  const pill = useRef<HTMLDivElement>(null);
+  const fitted = useRef(0);
+
+  useLayoutEffect(() => {
+    const width = Math.ceil(pill.current?.offsetWidth ?? 0) + PILL_SHADOW;
+    if (width === fitted.current || width <= PILL_SHADOW) return;
+    fitted.current = width;
+    void api.fitPlaque(width);
+  });
+
   return (
     <div data-testid="rest-timer" className="flex h-screen w-screen select-none items-center justify-center">
       <div
+        ref={pill}
         data-testid="rest-pill"
         data-kind={kind}
         className="group flex items-center rounded-full bg-surface/85 text-[11px] leading-4 shadow-sm"
       >
         <button
           data-testid="rest-open"
-          className="flex min-w-0 items-center gap-1.5 rounded-l-full py-0.5 pl-2.5 pr-1 hover:text-primary-dark"
-          title={[summary || (unplanned ? "Полезное вне плана" : "Неполезная активность"), planLine, "Нажми, чтобы открыть приложение"].filter(Boolean).join("\n")}
-          onClick={() => void api.openWindow()}
+          className="flex min-w-0 items-center gap-1.5 rounded-l-full py-0.5 pl-2.5 pr-1 hover:text-primary-dark active:cursor-grabbing"
+          title={[summary || (unplanned ? "Полезное вне плана" : "Неполезная активность"), planLine, "Нажми, чтобы открыть приложение, или перетащи в другое место"].filter(Boolean).join("\n")}
+          onPointerDown={(e) => void dragOrOpen(e)}
+          onClick={(e) => e.detail === 0 && void api.openWindow()}
         >
           <span data-testid="rest-name" className={"max-w-[76px] truncate font-medium " + (unplanned ? "text-primary-dark" : "text-muted")}>
             {unplanned ? activity || "Вне плана" : restName(category)}

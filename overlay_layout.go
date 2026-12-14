@@ -23,6 +23,25 @@ type overlayLayout struct {
 	Card           cssRect
 }
 
+type placeSpot struct {
+	At    *screenPoint
+	Depth int
+}
+
+func pillRegion(width, frameW, frameH int) cssRect {
+	w := min(max(width, 0), frameW)
+	if w == 0 {
+		w = frameW
+	}
+	return cssRect{X: float64(frameW-w) / 2, W: float64(w), H: float64(frameH)}
+}
+
+func keepInside(x, y, w, h int32, screen screenRect) (int32, int32) {
+	x = max(min(x, screen.Right-w), screen.Left)
+	y = max(min(y, screen.Bottom-h), screen.Top)
+	return x, y
+}
+
 func layoutOverlay(size, cardW, cardH int) overlayLayout {
 	frameW := max(size, overlayCardW)
 	l := overlayLayout{

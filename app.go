@@ -89,6 +89,7 @@ type App struct {
 	hoverWatch    bool
 	topWatch      bool
 	dragging      bool
+	plaqueW       int
 	prefs         windowPrefs
 	prefsPath     string
 	userWindow    uintptr
@@ -420,7 +421,7 @@ func (a *App) BeginOverlayDrag(clientX, clientY float64) {
 	a.dragging = true
 	a.mu.Unlock()
 	go func() {
-		moved := followCursorDrag(clientX, clientY)
+		moved := followCursorDrag(clientX, clientY, &anchor, a.staysIn(modeOverlay))
 		a.mu.Lock()
 		a.dragging = false
 		if center, top, ok := overlayAnchorNow(); moved && ok {
@@ -431,6 +432,53 @@ func (a *App) BeginOverlayDrag(clientX, clientY float64) {
 			a.log.Info("окно: круг перенесён")
 		}
 	}()
+}
+
+func (a *App) staysIn(mode string) func() bool {
+	return func() bool {
+		if !a.mu.TryLock() {
+			return true
+		}
+		defer a.mu.Unlock()
+		return a.mode == mode
+	}
+}
+
+func (a *App) BeginPlaqueDrag(clientX, clientY float64) bool {
+	a.mu.Lock()
+	if a.mode != modeRest || a.dragging {
+		a.mu.Unlock()
+		return true
+	}
+	a.dragging = true
+	a.mu.Unlock()
+	moved := followCursorDrag(clientX, clientY, &pillAnchor, a.staysIn(modeRest))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.dragging = false
+	if !moved {
+		return false
+	}
+	if a.mode == modeRest {
+		if at, ok := settleRestPill(); ok {
+			a.rememberPlaqueLocked(at)
+			a.log.Info("окно: плашка перенесена", zap.Int32("x", at.X), zap.Int32("y", at.Y))
+		}
+	}
+	return true
+}
+
+func (a *App) FitPlaque(width int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.plaqueW = width
+	if a.mode == modeRest {
+		a.window(a.showPlaqueRegion(width))
+	}
+}
+
+func (a *App) showPlaqueRegion(width int) func() {
+	return func() { setPillRegion(pillRegion(width, restWidth, restHeight)) }
 }
 
 func (a *App) watchTopmostLocked() {

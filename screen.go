@@ -77,11 +77,14 @@ func (a *App) showRestLocked() {
 	}
 	a.panelOpen = false
 	a.hovered = false
+	own := placeSpot{At: a.prefs.Plaque, Depth: restHeight}
+	circle := placeSpot{At: a.prefs.Overlay, Depth: a.overlaySize()}
+	region := a.showPlaqueRegion(a.plaqueW)
 	a.window(func() {
 		setNoActivate(true)
 		showWithoutActivation()
-		clearWindowRegion()
-		if !placeRestPill(restWidth, restHeight, a.overlaySize(), a.prefs.Overlay) {
+		region()
+		if !placeRestPill(restWidth, restHeight, own, circle) {
 			runtime.WindowSetSize(a.ctx, restWidth, restHeight)
 		}
 	})

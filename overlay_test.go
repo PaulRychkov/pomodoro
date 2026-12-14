@@ -70,3 +70,40 @@ func TestOverlayHoverZone(t *testing.T) {
 		})
 	}
 }
+
+func TestPillStaysWholeOnTheScreen(t *testing.T) {
+	screen := screenRect{Left: -1920, Top: 0, Right: 0, Bottom: 1080}
+	cases := []struct {
+		name         string
+		x, y, wx, wy int32
+	}{
+		{"inside", -900, 300, -900, 300},
+		{"over the right edge", -40, 300, -164, 300},
+		{"over the left edge", -2000, 300, -1920, 300},
+		{"above the top", -900, -15, -900, 0},
+		{"under the bottom", -900, 1070, -900, 1056},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if x, y := keepInside(c.x, c.y, 164, 24, screen); x != c.wx || y != c.wy {
+				t.Fatalf("placed at %d,%d, want %d,%d", x, y, c.wx, c.wy)
+			}
+		})
+	}
+}
+
+func TestPillRegionCoversOnlyThePill(t *testing.T) {
+	cases := []struct {
+		width int
+		want  cssRect
+	}{
+		{0, cssRect{W: 164, H: 24}},
+		{100, cssRect{X: 32, W: 100, H: 24}},
+		{400, cssRect{W: 164, H: 24}},
+	}
+	for _, c := range cases {
+		if got := pillRegion(c.width, 164, 24); got != c.want {
+			t.Fatalf("width %d: region %+v, want %+v", c.width, got, c.want)
+		}
+	}
+}

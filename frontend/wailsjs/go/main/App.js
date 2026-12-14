@@ -10,6 +10,10 @@ export function BeginOverlayDrag(arg1, arg2) {
   return window['go']['main']['App']['BeginOverlayDrag'](arg1, arg2);
 }
 
+export function BeginPlaqueDrag(arg1, arg2) {
+  return window['go']['main']['App']['BeginPlaqueDrag'](arg1, arg2);
+}
+
 export function ChooseSoundFile() {
   return window['go']['main']['App']['ChooseSoundFile']();
 }
@@ -24,6 +28,10 @@ export function EnterOverlay() {
 
 export function ExitOverlay() {
   return window['go']['main']['App']['ExitOverlay']();
+}
+
+export function FitPlaque(arg1) {
+  return window['go']['main']['App']['FitPlaque'](arg1);
 }
 
 export function GetActivityReport(arg1) {

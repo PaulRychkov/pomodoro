@@ -11,6 +11,8 @@ export function AssignPreset(arg1:number,arg2:string):Promise<Array<plan.Schedul
 
 export function BeginOverlayDrag(arg1:number,arg2:number):Promise<void>;
 
+export function BeginPlaqueDrag(arg1:number,arg2:number):Promise<boolean>;
+
 export function ChooseSoundFile():Promise<string>;
 
 export function DeletePreset(arg1:string):Promise<Array<models.Preset>>;
@@ -18,6 +20,8 @@ export function DeletePreset(arg1:string):Promise<Array<models.Preset>>;
 export function EnterOverlay():Promise<void>;
 
 export function ExitOverlay():Promise<void>;
+
+export function FitPlaque(arg1:number):Promise<void>;
 
 export function GetActivityReport(arg1:string):Promise<activity.Report>;
 

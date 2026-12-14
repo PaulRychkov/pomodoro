@@ -28,6 +28,7 @@ type screenRect struct {
 
 type windowPrefs struct {
 	Overlay *screenPoint `json:"overlay,omitempty"`
+	Plaque  *screenPoint `json:"plaque,omitempty"`
 	Main    *screenRect  `json:"main,omitempty"`
 }
 
@@ -77,6 +78,14 @@ func (a *App) rememberOverlayLocked(center, top int32) {
 		return
 	}
 	a.prefs.Overlay = &screenPoint{X: center, Y: top}
+	a.storePrefsLocked()
+}
+
+func (a *App) rememberPlaqueLocked(at screenPoint) {
+	if p := a.prefs.Plaque; p != nil && *p == at {
+		return
+	}
+	a.prefs.Plaque = &at
 	a.storePrefsLocked()
 }
 

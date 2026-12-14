@@ -41,6 +41,8 @@ interface GoApp {
   ExitOverlay(): Promise<void>;
   SetOverlayPanel(width: number, height: number): Promise<void>;
   BeginOverlayDrag(clientX: number, clientY: number): Promise<void>;
+  BeginPlaqueDrag(clientX: number, clientY: number): Promise<boolean>;
+  FitPlaque(width: number): Promise<void>;
   Minimise(): Promise<void>;
   CloseWindow(): Promise<void>;
   OpenWindow(): Promise<void>;
@@ -125,6 +127,8 @@ const wailsApi = {
   exitOverlay: () => app().ExitOverlay(),
   setOverlayPanel: (width: number, height: number) => app().SetOverlayPanel(width, height),
   beginOverlayDrag: (clientX: number, clientY: number) => app().BeginOverlayDrag(clientX, clientY),
+  beginPlaqueDrag: (clientX: number, clientY: number) => app().BeginPlaqueDrag(clientX, clientY),
+  fitPlaque: (width: number) => app().FitPlaque(width),
   minimise: () => app().Minimise(),
   closeWindow: () => app().CloseWindow(),
   openWindow: () => app().OpenWindow(),
@@ -188,6 +192,8 @@ const restApi: typeof wailsApi = {
   exitOverlay: async () => undefined,
   setOverlayPanel: async (_width: number, _height: number) => undefined,
   beginOverlayDrag: async (_clientX: number, _clientY: number) => undefined,
+  beginPlaqueDrag: async (_clientX: number, _clientY: number) => false,
+  fitPlaque: async (_width: number) => undefined,
   minimise: async () => undefined,
   closeWindow: async () => undefined,
   openWindow: async () => undefined,

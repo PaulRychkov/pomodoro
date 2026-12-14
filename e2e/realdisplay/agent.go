@@ -141,6 +141,22 @@ func (a *Agent) Drag(x1, y1, x2, y2 int32, holdMs int) error {
 	return a.do(http.MethodPost, "/drag", map[string]any{"x1": x1, "y1": y1, "x2": x2, "y2": y2, "steps": 12, "ms": 300, "hold": holdMs}, nil)
 }
 
+type DragPoint struct {
+	T  float64 `json:"t"`
+	CX int32   `json:"cx"`
+	CY int32   `json:"cy"`
+	X  int32   `json:"x"`
+	Y  int32   `json:"y"`
+}
+
+func (a *Agent) SlowDrag(x1, y1, x2, y2 int32, ms int) ([]DragPoint, error) {
+	var out struct {
+		Trail []DragPoint `json:"trail"`
+	}
+	err := a.do(http.MethodPost, "/drag", map[string]any{"x1": x1, "y1": y1, "x2": x2, "y2": y2, "steps": ms / 8, "ms": ms, "hold": 80}, &out)
+	return out.Trail, err
+}
+
 func (a *Agent) Keys(vk ...uint16) error {
 	return a.do(http.MethodPost, "/key", map[string]any{"vk": vk}, nil)
 }

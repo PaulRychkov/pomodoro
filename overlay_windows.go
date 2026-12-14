@@ -177,7 +177,7 @@ func showWithoutActivation() {
 	}
 }
 
-func placeRestPill(width, height, circle int, pref *screenPoint) bool {
+func placeRestPill(width, height int, spots ...placeSpot) bool {
 	hwnd := ownWindow()
 	if hwnd == 0 {
 		return false
@@ -191,13 +191,41 @@ func placeRestPill(width, height, circle int, pref *screenPoint) bool {
 	screen := info.RcMonitor
 	x := screen.Left + (screen.Right-screen.Left-w)/2
 	y := screen.Top
-	if pref != nil {
-		if m, found := monitorAt(pref.X, pref.Y+scaled(circle, scale)/2); found {
-			x = min(max(pref.X-w/2, m.RcMonitor.Left), m.RcMonitor.Right-w)
-			y = max(pref.Y, m.RcMonitor.Top)
+	for _, s := range spots {
+		if s.At == nil {
+			continue
+		}
+		if m, found := monitorAt(s.At.X, s.At.Y+scaled(s.Depth, scale)/2); found {
+			x, y = keepInside(s.At.X-w/2, s.At.Y, w, h, screenRect(m.RcMonitor))
+			break
 		}
 	}
+	pillAnchor.place(x+w/2, y)
 	return setWindowPosAsync(hwnd, hwndTopmost, winRect{Left: x, Top: y, Right: x + w, Bottom: y + h}, swpShowWindow|swpNoSendChanging)
+}
+
+func settleRestPill() (screenPoint, bool) {
+	hwnd := ownWindow()
+	if hwnd == 0 {
+		return screenPoint{}, false
+	}
+	window, ok := windowRect(hwnd)
+	if !ok {
+		return screenPoint{}, false
+	}
+	center, top, ok := pillAnchor.get()
+	if !ok {
+		return screenPoint{}, false
+	}
+	w, h := window.Right-window.Left, window.Bottom-window.Top
+	screen, ok := monitorNear(center, top+h/2)
+	if !ok {
+		return screenPoint{}, false
+	}
+	x, y := keepInside(center-w/2, top, w, h, screenRect(screen.RcMonitor))
+	pillAnchor.place(x+w/2, y)
+	setWindowPosAsync(hwnd, 0, winRect{Left: x, Top: y, Right: x + w, Bottom: y + h}, swpNoSize|swpNoZOrder|swpNoOwnerZOrder)
+	return screenPoint{X: x + w/2, Y: y}, true
 }
 
 func pixelRect(r cssRect, scale float64) winRect {
@@ -237,6 +265,10 @@ func setOverlayRegion(l overlayLayout) bool {
 	return true
 }
 
+func setPillRegion(r cssRect) bool {
+	return setOverlayRegion(overlayLayout{Circle: r})
+}
+
 func clearWindowRegion() {
 	if hwnd := ownWindow(); hwnd != 0 {
 		_, _, _ = procSetWindowRgn.Call(hwnd, 0, 1)
@@ -250,7 +282,7 @@ type overlayAnchor struct {
 	top    int32
 }
 
-var anchor overlayAnchor
+var anchor, pillAnchor overlayAnchor
 
 func (a *overlayAnchor) place(center, top int32) {
 	a.mu.Lock()
@@ -468,7 +500,7 @@ func leftButtonDown() bool {
 	return state&keyDownBit != 0
 }
 
-func followCursorDrag(clientX, clientY float64) bool {
+func followCursorDrag(clientX, clientY float64, at *overlayAnchor, still func() bool) bool {
 	hwnd := ownWindow()
 	if hwnd == 0 {
 		return false
@@ -477,7 +509,7 @@ func followCursorDrag(clientX, clientY float64) bool {
 	if !ok {
 		return false
 	}
-	if center, top, placed := anchor.get(); placed {
+	if center, top, placed := at.get(); placed {
 		width, height := start.Right-start.Left, start.Bottom-start.Top
 		start = winRect{Left: center - width/2, Top: top, Right: center - width/2 + width, Bottom: top + height}
 	}
@@ -488,7 +520,7 @@ func followCursorDrag(clientX, clientY float64) bool {
 	ticker := time.NewTicker(dragPoll)
 	defer ticker.Stop()
 	for range ticker.C {
-		if !leftButtonDown() {
+		if !leftButtonDown() || !still() {
 			return moved
 		}
 		var p winPoint
@@ -500,14 +532,22 @@ func followCursorDrag(clientX, clientY float64) bool {
 			continue
 		}
 		moved = true
-		anchor.place(start.Left+dx+w/2, start.Top+dy)
+		at.place(start.Left+dx+w/2, start.Top+dy)
 		setWindowPosAsync(hwnd, 0, winRect{Left: start.Left + dx, Top: start.Top + dy, Right: start.Left + dx + w, Bottom: start.Top + dy + h}, swpNoSize|swpNoZOrder|swpNoOwnerZOrder)
 	}
 	return moved
 }
 
 func monitorAt(x, y int32) (monitorInfo, bool) {
-	m, _, _ := procMonitorFromPoint.Call(uintptr(uint32(x))|uintptr(uint32(y))<<32, monitorDefaultToNull)
+	return monitorFrom(x, y, monitorDefaultToNull)
+}
+
+func monitorNear(x, y int32) (monitorInfo, bool) {
+	return monitorFrom(x, y, monitorDefaultToNearest)
+}
+
+func monitorFrom(x, y int32, fallback uintptr) (monitorInfo, bool) {
+	m, _, _ := procMonitorFromPoint.Call(uintptr(uint32(x))|uintptr(uint32(y))<<32, fallback)
 	if m == 0 {
 		return monitorInfo{}, false
 	}
