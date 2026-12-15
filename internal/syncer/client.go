@@ -15,6 +15,8 @@ const (
 	pullCursor  = "pull_cursor"
 	pushCursor  = "push_cursor"
 
+	pulledSchema = "pulled_schema"
+
 	answerTimeout   = time.Minute
 	exchangeTimeout = 4 * time.Minute
 	pageSize        = 100
@@ -142,7 +144,10 @@ func (c *Client) push(ctx context.Context) error {
 }
 
 func (c *Client) pull(ctx context.Context) error {
-	cursor := c.Service.GetState(ctx, pullCursor)
+	cursor, err := c.Service.PullCursor(ctx)
+	if err != nil {
+		return err
+	}
 	if !cursor.IsZero() {
 		cursor = cursor.Add(-pullOverlap)
 	}

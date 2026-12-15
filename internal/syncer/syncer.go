@@ -308,6 +308,27 @@ func (s *Service) GetState(ctx context.Context, key string) time.Time {
 	return t
 }
 
+func (s *Service) PullCursor(ctx context.Context) (time.Time, error) {
+	db := s.DB.WithContext(ctx)
+	var schema string
+	if err := db.Raw("SELECT CAST(max(version) AS text) FROM schema_migrations").Scan(&schema).Error; err != nil {
+		return time.Time{}, fmt.Errorf("schema version: %w", err)
+	}
+	var pulled models.SyncState
+	if err := db.Where("key = ?", pulledSchema).Limit(1).Find(&pulled).Error; err != nil {
+		return time.Time{}, fmt.Errorf("schema of the last pull: %w", err)
+	}
+	if pulled.Value == schema {
+		return s.GetState(ctx, pullCursor), nil
+	}
+	return time.Time{}, db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("key = ?", pullCursor).Delete(&models.SyncState{}).Error; err != nil {
+			return fmt.Errorf("pull everything again: %w", err)
+		}
+		return tx.Save(&models.SyncState{Key: pulledSchema, Value: schema}).Error
+	})
+}
+
 func (s *Service) SetState(ctx context.Context, key string, t time.Time) {
 	st := models.SyncState{Key: key, Value: t.UTC().Format(time.RFC3339Nano)}
 	if err := s.DB.WithContext(ctx).Save(&st).Error; err != nil {

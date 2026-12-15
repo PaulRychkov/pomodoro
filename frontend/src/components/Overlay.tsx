@@ -318,7 +318,7 @@ export default function Overlay({ state, remaining, settings, onStart }: Overlay
             </p>
           )}
           <p className="mt-1.5 truncate border-t border-slate-100 pt-1.5 text-[10px] text-muted">
-            {isBreak ? "Перерыв" : active ? taskTitle ?? "Фокус" : state.awaits_return ? "Помидор начнётся, когда вернёшься к работе" : "Готов к фокусу"}
+            {isBreak ? "Перерыв" : active ? taskTitle ?? "Фокус" : state.awaits_return ? "Перерыв закончился, помидор ждёт тебя" : "Готов к фокусу"}
           </p>
           <div className="mt-1 flex gap-2">
             <button

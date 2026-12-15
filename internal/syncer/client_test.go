@@ -132,3 +132,27 @@ func limitOf(r *http.Request) int {
 	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	return n
 }
+
+func TestAnUpdatedAppPullsWhatItsOldVersionCouldNotRead(t *testing.T) {
+	ctx := context.Background()
+	hub, phone := openService(t, "hub.db"), openService(t, "phone.db")
+	morning := time.Now().UTC().Add(-6 * time.Hour)
+	day := models.DayStart{Date: "2026-12-14", StartsAt: morning, Source: "sleep", UpdatedAt: morning}
+	if err := hub.DB.Create(&day).Error; err != nil {
+		t.Fatal(err)
+	}
+	phone.SetState(ctx, pushCursor, time.Now())
+	phone.SetState(ctx, pullCursor, time.Now())
+
+	client := NewClient(phone, NewHTTPHub(serve(t, hub), ""), time.Minute, zap.NewNop())
+	if err := client.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var got models.DayStart
+	if err := phone.DB.First(&got, "date = ?", day.Date).Error; err != nil || !got.StartsAt.Equal(day.StartsAt) {
+		t.Fatalf("the start of the day did not arrive after the update: %+v %v", got, err)
+	}
+	if cursor, err := phone.PullCursor(ctx); err != nil || time.Since(cursor) > time.Minute {
+		t.Fatalf("the next exchange would take everything again: %s %v", cursor, err)
+	}
+}

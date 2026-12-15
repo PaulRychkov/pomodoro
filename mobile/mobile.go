@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 	_ "time/tzdata"
 
@@ -49,6 +50,8 @@ type core struct {
 var (
 	mu      sync.Mutex
 	running *core
+
+	screenOff atomic.Bool
 )
 
 func Start(dataDir, tasksURL, syncURL, syncToken string) string {
@@ -94,6 +97,10 @@ func SyncStatus() string {
 		return "{}"
 	}
 	return string(raw)
+}
+
+func SetScreen(on bool) {
+	screenOff.Store(!on)
 }
 
 func StopPomodoro() {
@@ -175,6 +182,7 @@ func open(dataDir, tasksURL, syncURL, syncToken string) (*core, error) {
 	eng.SetDevice(models.DevicePhone)
 	calendar := &days.Calendar{DB: db}
 	eng.SetDays(calendar)
+	eng.SetPresence(screenOff.Load)
 	if err := eng.InitAfterRestart(ctx); err != nil {
 		c.close()
 		return nil, fmt.Errorf("engine: %w", err)

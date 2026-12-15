@@ -6,14 +6,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
+import mobile.Mobile
 import org.json.JSONObject
 
 class TimerService : Service() {
@@ -31,6 +35,10 @@ class TimerService : Service() {
     private var shown = ""
     private var shownAt = 0L
 
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = Mobile.setScreen(intent.action == Intent.ACTION_SCREEN_ON)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -39,6 +47,8 @@ class TimerService : Service() {
         startForeground(NOTIF_ID, buildNotification("Помидор", "Запускаю", 0, 0))
         Core.serviceRunning = true
         running = true
+        registerReceiver(screen, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) })
+        Mobile.setScreen((getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive)
         worker = Thread {
             Core.start(applicationContext)
             while (running) {
@@ -74,6 +84,7 @@ class TimerService : Service() {
 
     override fun onDestroy() {
         running = false
+        unregisterReceiver(screen)
         worker?.interrupt()
         Core.serviceRunning = false
         cancelWake()
@@ -104,7 +115,7 @@ class TimerService : Service() {
         val wasRunning = prevPhase != null && prevPhase != "idle" && !prevPaused
         val secondsSincePrevTick = (now - prevTickAt) / 1000
         if (wasRunning && phase != prevPhase && secondsSincePrevTick + 2 >= prevRemaining) {
-            notifyFinished(prevPhase!!)
+            notifyFinished(prevPhase!!, json.optBoolean("awaits_return", false))
         }
         prevPhase = phase
         prevRemaining = remaining
@@ -152,17 +163,11 @@ class TimerService : Service() {
     }
 
     private fun buildNotification(title: String, text: String, max: Int, progress: Int): Notification {
-        val open = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
         val b = Notification.Builder(this, CHANNEL_TIMER)
         b.setContentTitle(title)
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentIntent(open)
+            .setContentIntent(openApp())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
         if (max > 0) {
@@ -171,12 +176,20 @@ class TimerService : Service() {
         return b.build()
     }
 
-    private fun notifyFinished(finishedPhase: String) {
+    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+        this,
+        0,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    private fun notifyFinished(finishedPhase: String, waits: Boolean) {
         val focus = finishedPhase == "focus"
         val b = Notification.Builder(this, CHANNEL_ALERT)
         b.setContentTitle(if (focus) "Помидор завершён" else "Перерыв закончился")
-            .setContentText(if (focus) "Пора отдохнуть" else "Можно продолжать")
+            .setContentText(if (focus) "Пора отдохнуть" else if (waits) "Экран погашен, поэтому помидор не начат: нажми, когда вернёшься" else "Можно продолжать")
             .setSmallIcon(R.drawable.ic_stat)
+            .setContentIntent(openApp())
             .setAutoCancel(true)
         notificationManager().notify(NOTIF_ALERT_ID, b.build())
         playAlertSound()
