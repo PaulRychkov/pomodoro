@@ -1,7 +1,6 @@
 package activity
 
 import (
-	"sync"
 	"time"
 
 	"github.com/PaulRychkov/pomodoro/internal/models"
@@ -36,46 +35,6 @@ const (
 	minPeriod       = 20 * time.Second
 	periodSamples   = 4
 )
-
-const (
-	humanBurstWindow = 4 * time.Second
-	humanBurstInputs = 3
-)
-
-type HumanInput struct {
-	mu     sync.Mutex
-	raw    time.Time
-	recent []time.Time
-	human  time.Time
-}
-
-func (h *HumanInput) Observe(raw time.Time) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.raw.IsZero() {
-		h.raw, h.human = raw, raw
-		return
-	}
-	if !raw.After(h.raw) {
-		return
-	}
-	h.raw = raw
-	h.recent = append(h.recent, raw)
-	drop := 0
-	for drop < len(h.recent) && raw.Sub(h.recent[drop]) > humanBurstWindow {
-		drop++
-	}
-	h.recent = h.recent[drop:]
-	if len(h.recent) >= humanBurstInputs {
-		h.human = raw
-	}
-}
-
-func (h *HumanInput) Last() time.Time {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.human
-}
 
 type InputFilter struct {
 	raw       time.Time
@@ -119,19 +78,19 @@ func (f *InputFilter) Period() time.Duration {
 }
 
 func detectPeriod(events []time.Time) time.Duration {
-	if len(events) < periodSamples {
+	return regular(events, periodSamples, periodTolerance)
+}
+
+func regular(events []time.Time, samples int, tolerance time.Duration) time.Duration {
+	if len(events) < samples {
 		return 0
 	}
-	var total time.Duration
-	for i := 1; i < len(events); i++ {
-		total += events[i].Sub(events[i-1])
-	}
-	mean := total / time.Duration(len(events)-1)
+	mean := events[len(events)-1].Sub(events[0]) / time.Duration(len(events)-1)
 	if mean < minPeriod {
 		return 0
 	}
 	for i := 1; i < len(events); i++ {
-		if absDuration(events[i].Sub(events[i-1])-mean) > periodTolerance {
+		if absDuration(events[i].Sub(events[i-1])-mean) > tolerance {
 			return 0
 		}
 	}

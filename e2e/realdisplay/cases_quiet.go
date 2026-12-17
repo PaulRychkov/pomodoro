@@ -18,6 +18,12 @@ const (
 	trayExit        = 105
 )
 
+func (a *App) somethingOnScreen() (bool, string) {
+	main, _ := a.Window()
+	circle, shown := a.Widget()
+	return main.Visible || shown, fmt.Sprintf("main window %+v, overlay window %+v", main, circle)
+}
+
 func (a *App) nothingOnScreen(d time.Duration, what string, act func()) {
 	t := a.t
 	end := time.Now().Add(d)
@@ -25,10 +31,9 @@ func (a *App) nothingOnScreen(d time.Duration, what string, act func()) {
 		if act != nil {
 			act()
 		}
-		w, ok := a.Window()
 		st, err := a.REST.State()
-		if ok && w.Visible {
-			t.Errorf("%s: a window appeared: %+v", what, w)
+		if seen, detail := a.somethingOnScreen(); seen {
+			t.Errorf("%s: a window appeared: %s", what, detail)
 			return
 		}
 		if err == nil && st.SessionID != nil {
@@ -62,16 +67,6 @@ func (a *App) mainInFront(what string) {
 		fg := a.t.Foreground()
 		return ok && w.Visible && !w.Iconic && !w.Topmost && w.W >= a.t.b.px(600) && int(fg.Pid) == a.Pid, fmt.Sprintf("window %+v foreground %d", w, fg.Pid)
 	})
-}
-
-func (a *App) openCard() {
-	t := a.t
-	x, y := t.b.circleCentre(180)
-	if err := t.b.Agent.Move(x, y, 8, 300); err != nil {
-		t.Fatalf("hover: %v", err)
-	}
-	t.Eventually(5*time.Second, "card with the buttons", func() (bool, string) { return a.Has("overlay-open") && a.Has("overlay-off"), "" })
-	t.Sleep(400 * time.Millisecond)
 }
 
 func (a *App) trayCommand(id int) {
@@ -139,7 +134,7 @@ func init() {
 		t.Check(len(app.Sessions()) == 0, "sessions: %+v", app.Sessions())
 	})
 
-	register("quiet.outside-day", "Outside the hours of the day no pomodoro starts by itself", func(t *T) {
+	register("activity.after-the-day", "Useful work after the hours of the day gets a pomodoro as well; without a person nothing starts", func(t *T) {
 		now := time.Now()
 		minute := now.Hour()*60 + now.Minute()
 		start, end := 0, 30
@@ -151,7 +146,16 @@ func init() {
 		})})
 		code := t.Page(workPage, workArea)
 		code.Focus()
-		app.nothingOnScreen(90*time.Second, "work at night", func() { code.Type(2) })
+		st := app.WaitAutoFocus(code, autoFocusWait)
+		t.Check(st.Title() != "", "the pomodoro has no name")
+		app.WaitMode("overlay", 5*time.Second)
+		if _, err := app.REST.Stop("abandoned"); err != nil {
+			t.Fatalf("stop: %v", err)
+		}
+		t.Holds(80*time.Second, "nothing starts without a person", func() (bool, string) {
+			s, err := app.REST.State()
+			return err == nil && s.Phase != "focus", fmt.Sprintf("phase %s", s.Phase)
+		})
 	})
 
 	register("quiet.open-window-stays", "The open main window is never taken away by automatic events; a closed or covered one gives way to the circle", func(t *T) {

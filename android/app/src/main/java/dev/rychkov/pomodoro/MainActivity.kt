@@ -54,7 +54,7 @@ class MainActivity : Activity() {
         )
         setContentView(root)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { close() }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
         }
         loadWhenReady()
     }
@@ -78,7 +78,13 @@ class MainActivity : Activity() {
     }
 
     @Deprecated("Android до 13 сообщает о кнопке «Назад» только так")
-    override fun onBackPressed() = close()
+    override fun onBackPressed() = back()
+
+    private fun back() {
+        web.evaluateJavascript("window.dispatchEvent(new Event('app-back', { cancelable: true }))") { unhandled ->
+            if (unhandled != "false") close()
+        }
+    }
 
     private fun close() {
         if (Lifecycle.selfRestore(this)) moveTaskToBack(true) else send("app-ask-close")

@@ -1,6 +1,30 @@
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(./fonts/inter-cyrillic-wght-normal.woff2) format("woff2-variations");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(./fonts/inter-latin-wght-normal.woff2) format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122,
+    U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  --ts: 1;
+  --chrome: 0px;
+}
 
 html,
 body,
@@ -10,11 +34,39 @@ body,
 }
 
 body {
-  @apply bg-canvas text-ink font-sans antialiased;
+  @apply bg-canvas font-sans text-body text-ink antialiased;
   overflow: hidden;
+  overscroll-behavior: contain;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
 }
 
-html.overlay body {
+button {
+  touch-action: manipulation;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  @apply rounded-ctl bg-mist;
+}
+
+::-webkit-scrollbar-track {
   background: transparent;
 }
 
@@ -24,4 +76,62 @@ html.overlay body {
 
 .no-drag {
   --wails-draggable: no-drag;
+}
+
+@layer components {
+  .timer-sizing {
+    --digits: 48px;
+    --ring: clamp(160px, calc(100dvh - 440px), 240px);
+  }
+
+  @media (min-width: 700px) {
+    .timer-sizing {
+      --digits: 56px;
+      --ring: 220px;
+    }
+  }
+
+  @media (min-width: 700px) and (max-height: 560px) {
+    .timer-sizing {
+      --ring: 160px;
+    }
+  }
+}
+
+@layer utilities {
+  .press {
+    @apply transition-colors duration-100 hover:bg-pressed active:bg-pressed;
+  }
+
+  .focus-ring {
+    @apply outline-none focus-visible:ring-2 focus-visible:ring-accent;
+  }
+
+  .clamp-2 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .pt-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition-duration: 1ms !important;
+  }
+
+  .animate-sheet-in,
+  .animate-fade-in {
+    animation: none !important;
+  }
 }

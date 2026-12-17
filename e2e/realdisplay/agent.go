@@ -137,6 +137,10 @@ func (a *Agent) Click(x, y int32, count int) error {
 	return a.do(http.MethodPost, "/click", map[string]any{"x": x, "y": y, "count": count, "steps": 4, "ms": 60}, nil)
 }
 
+func (a *Agent) Wheel(x, y, delta int32) error {
+	return a.do(http.MethodPost, "/wheel", map[string]any{"x": x, "y": y, "delta": delta}, nil)
+}
+
 func (a *Agent) Drag(x1, y1, x2, y2 int32, holdMs int) error {
 	return a.do(http.MethodPost, "/drag", map[string]any{"x1": x1, "y1": y1, "x2": x2, "y2": y2, "steps": 12, "ms": 300, "hold": holdMs}, nil)
 }

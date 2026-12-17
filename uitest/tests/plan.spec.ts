@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { advance, getState, reset, setClock } from "./helpers";
+import { advance, closeSlot, commitMinutes, getState, openSlot, reset, setClock, showPlan, showTimer } from "./helpers";
 import {
   DAY_END,
   DAY_START,
@@ -224,8 +224,13 @@ test.describe("идущий помидор", () => {
     await expect(page.getByTestId("now-title")).toHaveText(slot0.task);
     await expect(slotAt(page, 0)).toHaveAttribute("data-active", "true");
     await expect(page.locator('[data-testid="plan-slot"][data-active="true"]')).toHaveCount(1);
-    await expect(slotAt(page, 0).getByTestId("slot-focus")).toBeDisabled();
-    await expect(slotAt(page, 1).getByTestId("slot-focus")).toBeEnabled();
+    await openSlot(page, 0);
+    await expect(page.getByTestId("slot-focus")).toBeDisabled();
+    await closeSlot(page);
+    await openSlot(page, 1);
+    await expect(page.getByTestId("slot-focus")).toBeEnabled();
+    await closeSlot(page);
+    await showTimer(page);
 
     await advance(request, 300);
     await ui.btnPause.click();
@@ -278,8 +283,11 @@ test.describe("идущий помидор", () => {
     await expect(done).toHaveAttribute("data-active", "false");
     await expect(done).toHaveAttribute("data-start", /^48[01]$/);
     await expect(done.getByTestId("slot-start")).toHaveText(/^08:0[01]$/);
-    await expect(done.getByTestId("slot-task")).toBeDisabled();
-    await expect(done.getByTestId("slot-focus")).toBeDisabled();
+    await openSlot(page, 0);
+    await expect(page.getByTestId("slot-focus")).toBeDisabled();
+    await expect(page.getByTestId("task-picker")).toHaveCount(0);
+    await closeSlot(page);
+    await showTimer(page);
     await expect(slotAt(page, 1)).toHaveAttribute("data-active", "true");
     await expect(slotAt(page, 1)).toHaveAttribute("data-done", "false");
     await expect(ui.digits).toHaveText(mm(breakMin));
@@ -370,11 +378,11 @@ test.describe("правка слотов", () => {
     expect(target, "слот 08:00").toBeDefined();
     expect(target.task).not.toBe("Английский");
 
-    await slotAt(page, target.idx).getByTestId("slot-task").click();
+    await openSlot(page, target.idx);
     await expect(page.getByTestId("task-picker")).toBeVisible();
     await expectNoHorizontalScroll(page, info);
     await page.getByTestId("picker-node").filter({ hasText: "Английский" }).first().click();
-    await expect(page.getByTestId("task-picker")).toHaveCount(0);
+    await expect(page.getByTestId("slot-editor")).toHaveCount(0);
     await expect(slotAt(page, target.idx).getByTestId("slot-task")).toContainText("Английский");
 
     await reloadPlan(page);
@@ -389,14 +397,14 @@ test.describe("правка слотов", () => {
     const target = committed(await readPlan(page)).find((s) => s.start === toMinutes("08:00"))!;
     const task = slotAt(page, target.idx).getByTestId("slot-task");
 
-    await task.click();
+    await openSlot(page, target.idx);
     await page.getByTestId("picker-label-input").fill("Разбор почты");
     await page.getByTestId("picker-label-ok").click();
     await expect(task).toContainText("Разбор почты");
     await reloadPlan(page);
     await expect(task).toContainText("Разбор почты");
 
-    await task.click();
+    await openSlot(page, target.idx);
     await page.getByTestId("picker-clear").click();
     await expect(task).not.toContainText("Разбор почты");
     await expect(task).toHaveText(target.task);
@@ -414,13 +422,17 @@ test.describe("правка слотов", () => {
     const target = committed(before).find((s) => s.start === toMinutes("08:00"))!;
     const auto = Number(target.focus);
     expect(auto).toBeGreaterThan(20);
-    const field = slotAt(page, target.idx).getByTestId("slot-focus");
 
-    await field.fill("20");
+    await openSlot(page, target.idx);
+    const field = page.getByTestId("slot-focus");
+    await commitMinutes(page, field, "20");
+    await expect(slotAt(page, target.idx)).toHaveAttribute("data-focus", "20");
     await expect(field).toHaveValue("20");
-    await expect(field).toBeEnabled();
+    await closeSlot(page);
     await reloadPlan(page);
-    await expect(slotAt(page, target.idx).getByTestId("slot-focus")).toHaveValue("20");
+    await openSlot(page, target.idx);
+    await expect(page.getByTestId("slot-focus")).toHaveValue("20");
+    await closeSlot(page);
     let groups = await readPlan(page);
     const custom = committed(groups).find((s) => s.idx === target.idx)!;
     expect(custom.end! - custom.start!, "конец слота = старт + 20 минут").toBe(20);
@@ -428,10 +440,14 @@ test.describe("правка слотов", () => {
     expectPlanValid(groups, { noAdjacentOthers: true });
     await expect(page.getByTestId("timer-digits")).toHaveText(mm(Number(committed(groups)[0].focus)));
 
-    await slotAt(page, target.idx).getByTestId("slot-focus").fill("");
-    await expect(slotAt(page, target.idx).getByTestId("slot-focus")).toHaveValue(String(auto));
+    await openSlot(page, target.idx);
+    await commitMinutes(page, page.getByTestId("slot-focus"), "");
+    await expect(page.getByTestId("slot-focus")).toHaveValue(String(auto));
+    await closeSlot(page);
     await reloadPlan(page);
-    await expect(slotAt(page, target.idx).getByTestId("slot-focus")).toHaveValue(String(auto));
+    await openSlot(page, target.idx);
+    await expect(page.getByTestId("slot-focus")).toHaveValue(String(auto));
+    await closeSlot(page);
     groups = await readPlan(page);
     expectPlanValid(groups, { noAdjacentOthers: true });
   });
@@ -440,8 +456,9 @@ test.describe("правка слотов", () => {
     await boot(request, page);
     const groups0 = await readPlan(page);
     const target = committed(groups0).find((s) => s.start === toMinutes("08:00"))!;
-    await slotAt(page, target.idx).getByTestId("slot-focus").fill("90");
-    await expect(slotAt(page, target.idx).getByTestId("slot-focus")).toHaveValue("90");
+    await openSlot(page, target.idx);
+    await commitMinutes(page, page.getByTestId("slot-focus"), "90");
+    await closeSlot(page);
     await reloadPlan(page);
     const groups = await readPlan(page);
     expectPlanValid(groups, { noAdjacentOthers: true });
@@ -452,6 +469,7 @@ test.describe("правка слотов", () => {
   test("кнопка обновления перестраивает план без ошибок и не ломает раскладку", async ({ page, request }) => {
     await boot(request, page);
     const before = await readPlan(page);
+    await showPlan(page);
     await page.getByTestId("plan-refresh").click();
     await expect(page.getByTestId("plan-refresh")).toBeEnabled();
     await expect(page.getByTestId("app-error")).toHaveCount(0);
@@ -467,6 +485,7 @@ test.describe("правка слотов", () => {
   test("обновление после опоздания перекладывает остаток дня, а не копит старое", async ({ page, request }) => {
     await boot(request, page);
     await setClock(request, "09:30");
+    await showPlan(page);
     await page.getByTestId("plan-refresh").click();
     await expect(page.getByTestId("plan-refresh")).toBeEnabled();
     const groups = await readPlan(page);
@@ -486,20 +505,24 @@ test.describe("правка перерыва и «не влезших»", () => 
     const target = before.find((s) => s.start === toMinutes("08:00"))!;
     const next = before.find((s) => s.idx === target.idx + 1)!;
     const oldBreak = Number(target.brk);
-    const field = slotAt(page, target.idx).getByTestId("slot-break");
 
-    await field.fill("12");
+    await openSlot(page, target.idx);
+    const field = page.getByTestId("slot-break");
+    await commitMinutes(page, field, "12");
     await expect(field).toHaveValue("12");
-    await expect(field).toBeEnabled();
+    await closeSlot(page);
     await reloadPlan(page);
-    await expect(slotAt(page, target.idx).getByTestId("slot-break")).toHaveValue("12");
+    await openSlot(page, target.idx);
+    await expect(page.getByTestId("slot-break")).toHaveValue("12");
+    await closeSlot(page);
     const groups = await readPlan(page);
     const moved = committed(groups).find((s) => s.idx === next.idx)!;
     expect(moved.start! - next.start!, "следующий помидор сдвинулся на разницу в перерыве").toBe(12 - oldBreak);
     expectPlanValid(groups, { noAdjacentOthers: true });
 
-    await slotAt(page, target.idx).getByTestId("slot-break").fill("");
-    await expect(slotAt(page, target.idx).getByTestId("slot-break")).toHaveValue(String(oldBreak));
+    await openSlot(page, target.idx);
+    await commitMinutes(page, page.getByTestId("slot-break"), "");
+    await expect(page.getByTestId("slot-break")).toHaveValue(String(oldBreak));
   });
 
   test("перерыв выполненного помидора можно поменять до старта перерыва — циферблат его покажет", async ({
@@ -512,20 +535,24 @@ test.describe("правка перерыва и «не влезших»", () => 
     await expect(ui.btnFocus).toBeVisible();
     await reloadPlan(page);
 
-    const field = slotAt(page, 0).getByTestId("slot-break");
+    await openSlot(page, 0);
+    const field = page.getByTestId("slot-break");
     await expect(field).toBeEnabled();
-    await field.fill("9");
+    await commitMinutes(page, field, "9");
     await expect(field).toHaveValue("9");
+    await closeSlot(page);
+    await showTimer(page);
     await expect(ui.digits).toHaveText("09:00");
     await ui.startBreak();
     expect((await getState(request)).planned_seconds).toBe(9 * 60);
-    await expect(field).toBeDisabled();
+    await openSlot(page, 0);
+    await expect(page.getByTestId("slot-break")).toBeDisabled();
   });
 
   test("пикер задач слота из «Не влезли в день» не перекрыт соседними строками", async ({ page, request }, info) => {
     await boot(request, page, { now: "20:30" });
     const first = (await readPlan(page))[0].slots[0];
-    await slotAt(page, first.idx).getByTestId("slot-task").click();
+    await openSlot(page, first.idx);
     await expect(page.getByTestId("task-picker")).toBeVisible();
     await page.screenshot({ path: info.outputPath("overflow-picker.png") });
 
@@ -541,6 +568,7 @@ test.describe("правка перерыва и «не влезших»", () => 
 
   test("слоты «Не влезли в день» остаются без времени после обновления плана", async ({ page, request }) => {
     await boot(request, page, { now: "20:30" });
+    await showPlan(page);
     await page.getByTestId("plan-refresh").click();
     await expect(page.getByTestId("plan-refresh")).toBeEnabled();
     await expect(page.getByTestId("app-error")).toHaveCount(0);

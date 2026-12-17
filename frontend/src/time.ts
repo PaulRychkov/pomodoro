@@ -15,6 +15,11 @@ export function parseClock(text: string): number | null {
   return h * 60 + min;
 }
 
+export function fmtDigits(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
+}
+
 export function fmtElapsed(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
   const h = Math.floor(total / 3600);

@@ -34,8 +34,7 @@ func (a *App) startActivity(ctx context.Context, db *gorm.DB) {
 		Settings: func() models.ActivityConfig {
 			return a.lifecycle.get().tracking(eng.Settings().Activity)
 		},
-		Active: func(now time.Time) bool { return eng.Settings().ActiveAt(now) },
-		Log:    a.log.Named("activity"),
+		Log: a.log.Named("activity"),
 	})
 	a.activity = &activity.Service{Store: segments, Visits: visits, Tracker: a.tracker, Days: a.days}
 	eng.SetPresence(a.tracker.NobodyWorks)
@@ -85,15 +84,6 @@ func collectingDeviceID() string {
 		return "unknown"
 	}
 	return strings.TrimSpace(name)
-}
-
-func (a *App) GetRestSince() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.mode != modeRest || a.restSince.IsZero() {
-		return ""
-	}
-	return a.restSince.Format(time.RFC3339)
 }
 
 func (a *App) GetActivityStatus() (activity.Status, error) {
@@ -201,6 +191,7 @@ func (c activityControl) HideRest() {
 
 func (c activityControl) Publish(st activity.Status) {
 	runtime.EventsEmit(c.app.ctx, "activity:status", st)
+	c.app.feed.poke()
 }
 
 func (a *App) parkedSlot(ctx context.Context, b engine.Binding) (int, bool) {

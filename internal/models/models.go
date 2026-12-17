@@ -288,12 +288,6 @@ type Settings struct {
 
 func (Settings) TableName() string { return "settings" }
 
-func (s Settings) ActiveAt(now time.Time) bool {
-	local := now.Local()
-	minute := local.Hour()*60 + local.Minute()
-	return minute >= s.DayStartMin && minute < s.DayEndMin
-}
-
 const (
 	DefaultDayStartMin = 6 * 60
 	DefaultDayEndMin   = 20 * 60

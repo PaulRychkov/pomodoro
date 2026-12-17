@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { advance, getState } from "./helpers";
+import { advance, getState, showJournal } from "./helpers";
 import { boot, committed, expectNoHorizontalScroll, expectPlanValid, readPlan, reloadPlan, slotAt } from "./plan-helpers";
 
 test.describe("список «Помидоры сегодня»", () => {
@@ -20,6 +20,7 @@ test.describe("список «Помидоры сегодня»", () => {
     await expect(row.getByTestId("session-duration")).toHaveText(`${slot0.focus}:00`);
 
     await expect(page.getByTestId("session-relabel-panel")).toHaveCount(0);
+    await showJournal(page, "sessions");
     await row.getByTestId("session-relabel").click();
     const panel = row.getByTestId("session-relabel-panel");
     await expect(panel).toBeVisible();
@@ -51,6 +52,7 @@ test.describe("список «Помидоры сегодня»", () => {
     await expect(ui.sessionRows).toHaveCount(1);
     const row = ui.sessionRows.first();
 
+    await showJournal(page, "sessions");
     await row.getByTestId("session-relabel").click();
     const panel = row.getByTestId("session-relabel-panel");
     await panel.getByTestId("binding-mode-task").click();

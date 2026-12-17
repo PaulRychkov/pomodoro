@@ -113,7 +113,6 @@ func (a *App) TurnOffPomodoros() error {
 		a.keepMainPlacementLocked()
 	}
 	a.mainPlacement.minimised = false
-	a.closed = true
 	a.hideMainLocked()
 	return nil
 }
@@ -136,4 +135,3 @@ func (a *App) turnOnPomodoros(why string) {
 		a.log.Info("помидоры снова включены", zap.String("why", why))
 	}
 }
-

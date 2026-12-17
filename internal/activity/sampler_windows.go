@@ -24,6 +24,8 @@ const (
 	desktopReadObjects      = 0x0001
 	uoiName                 = 2
 	inputPoll               = 100 * time.Millisecond
+	rawInputLag             = 500 * time.Millisecond
+	unheardDevice           = ^uintptr(0)
 )
 
 var (
@@ -123,29 +125,27 @@ type winSampler struct {
 	mu         sync.Mutex
 	procs      map[uint32]procInfo
 	agents     map[uint32]agentProbe
-	human      HumanInput
+	hands      *Hands
 	calls      *CallDetector
 	inputWatch sync.Once
 }
 
 func NewSampler(ownPID uint32) Sampler {
-	return &winSampler{ownPID: ownPID, procs: map[uint32]procInfo{}, agents: map[uint32]agentProbe{}, calls: NewCallDetector(ownPID)}
+	return &winSampler{ownPID: ownPID, procs: map[uint32]procInfo{}, agents: map[uint32]agentProbe{}, calls: NewCallDetector(ownPID),
+		hands: NewHands(time.Now().Add(-idleDuration()))}
 }
 
 func (s *winSampler) Sample(now time.Time) (Sample, error) {
 	s.inputWatch.Do(func() {
-		go s.watchInput()
+		go listenRawInput(s.hands)
+		go s.watchUnheardInput()
 		go watchAudio(s.calls, func(pid uint32) string { return s.process(pid).app })
 	})
 	w, err := s.Foreground()
 	if err != nil {
 		return Sample{}, err
 	}
-	last := s.human.Last()
-	if last.IsZero() {
-		last = now.Add(-idleDuration())
-	}
-	out := Sample{At: now, Window: w, LastInput: last}
+	out := Sample{At: now, Window: w, LastInput: s.hands.Last(now)}
 	out.Call, out.CallSeen = s.calls.State(now)
 	if w.Handle == 0 {
 		out.SecureDesktop = secureDesktop()
@@ -169,7 +169,7 @@ func secureDesktop() bool {
 	return !strings.EqualFold(syscall.UTF16ToString(name), "Default")
 }
 
-func (s *winSampler) watchInput() {
+func (s *winSampler) watchUnheardInput() {
 	ticker := time.NewTicker(inputPoll)
 	defer ticker.Stop()
 	var seen uint32
@@ -178,9 +178,13 @@ func (s *winSampler) watchInput() {
 		if !ok || at == seen {
 			continue
 		}
+		first := seen == 0
 		seen = at
 		tick, _, _ := procGetTickCount.Call()
-		s.human.Observe(time.Now().Add(-time.Duration(uint32(tick)-at) * time.Millisecond))
+		when := time.Now().Add(-time.Duration(uint32(tick)-at) * time.Millisecond)
+		if !first && absDuration(when.Sub(s.hands.Touched())) > rawInputLag {
+			s.hands.Observe(Stroke{At: when, Device: unheardDevice, Kind: StrokeOther})
+		}
 	}
 }
 

@@ -318,9 +318,7 @@ test.describe("настройки", () => {
     const ui = await boot(request, page);
 
     await ui.gotoSettings();
-    const focus = page
-      .getByTestId("set-focus")
-      .or(page.locator("section").filter({ has: page.getByRole("heading", { name: "Длительности" }) }).locator("input[type=number]").first());
+    const focus = page.getByTestId("set-focus");
     await expect(focus).toHaveValue("25");
     await focus.fill("20");
     await expect(page.getByText("Сохранено")).toBeVisible();

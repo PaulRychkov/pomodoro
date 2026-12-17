@@ -7,17 +7,14 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"github.com/PaulRychkov/pomodoro/internal/widget"
 )
 
 const (
 	placementPoll = 2 * time.Second
 	focusGuardFor = 5 * time.Second
 )
-
-type screenPoint struct {
-	X int32 `json:"x"`
-	Y int32 `json:"y"`
-}
 
 type screenRect struct {
 	Left   int32 `json:"left"`
@@ -27,9 +24,9 @@ type screenRect struct {
 }
 
 type windowPrefs struct {
-	Overlay *screenPoint `json:"overlay,omitempty"`
-	Plaque  *screenPoint `json:"plaque,omitempty"`
-	Main    *screenRect  `json:"main,omitempty"`
+	Overlay *widget.Point `json:"overlay,omitempty"`
+	Plaque  *widget.Point `json:"plaque,omitempty"`
+	Main    *screenRect   `json:"main,omitempty"`
 }
 
 func windowPrefsPath() string {
@@ -73,20 +70,19 @@ func saveWindowPrefs(path string, p windowPrefs) error {
 	return os.Rename(tmp, path)
 }
 
-func (a *App) rememberOverlayLocked(center, top int32) {
-	if o := a.prefs.Overlay; o != nil && o.X == center && o.Y == top {
+func (a *App) rememberSpot(mode widget.Mode, at widget.Point) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	spot := &a.prefs.Overlay
+	if mode == widget.ModePill {
+		spot = &a.prefs.Plaque
+	}
+	if *spot != nil && **spot == at {
 		return
 	}
-	a.prefs.Overlay = &screenPoint{X: center, Y: top}
+	*spot = &at
 	a.storePrefsLocked()
-}
-
-func (a *App) rememberPlaqueLocked(at screenPoint) {
-	if p := a.prefs.Plaque; p != nil && *p == at {
-		return
-	}
-	a.prefs.Plaque = &at
-	a.storePrefsLocked()
+	a.log.Info("окно: оверлей перенесён", zap.String("mode", string(mode)), zap.Int32("x", at.X), zap.Int32("y", at.Y))
 }
 
 func (a *App) rememberMainLocked(p windowPlacement) {

@@ -7,8 +7,8 @@ import (
 	"image"
 	"image/draw"
 	"image/png"
-	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -60,14 +60,6 @@ func combine(fs ...func(Settings)) func(Settings) {
 	}
 }
 
-func (b *Bench) overlayFrame(size int) Rect {
-	w := b.px(float64(max(size, 240)))
-	h := b.px(float64(size + 6 + 520))
-	x := b.Screen.X + (b.Screen.W-w)/2
-	y := b.Screen.Y - int32(math.Round(float64(b.px(float64(size)))*overlayTopCut))
-	return Rect{X: x, Y: y, W: w, H: h}
-}
-
 func (b *Bench) circleCentre(size int) (int32, int32) {
 	c := b.OverlayRect(size)
 	return c.CX(), max(b.Screen.Y+10, (b.Screen.Y+c.Bottom())/2)
@@ -75,7 +67,7 @@ func (b *Bench) circleCentre(size int) (int32, int32) {
 
 func (a *App) ToMain() {
 	t := a.t
-	x, y := t.b.circleCentre(a.overlaySize())
+	x, y := t.b.visiblePoint(a.Spot(circleID))
 	if err := t.b.Agent.Click(x, y, 2); err != nil {
 		t.Fatalf("double click on the circle: %v", err)
 	}
@@ -84,19 +76,6 @@ func (a *App) ToMain() {
 		w, ok := a.Window()
 		return ok && w.W >= t.b.px(600) && !w.Topmost, fmt.Sprintf("%+v", w)
 	})
-}
-
-func (a *App) overlaySize() int {
-	s, err := a.REST.Settings()
-	if err != nil {
-		return 180
-	}
-	if o, ok := s["overlay"].(map[string]any); ok {
-		if v, ok := o["size"].(float64); ok && v > 0 {
-			return int(v)
-		}
-	}
-	return 180
 }
 
 func (a *App) InstallAudioProbe() {
@@ -202,14 +181,6 @@ func (t *T) Foreground() Window {
 	return info.Foreground
 }
 
-func (t *T) StaysOverlay(app *App, d time.Duration, what string) bool {
-	return t.Holds(d, "only the overlay "+what, func() (bool, string) {
-		w, ok := app.Window()
-		mode := app.Mode()
-		return mode == "overlay" && ok && w.Visible && w.Topmost && w.W < t.b.px(600), fmt.Sprintf("mode %s window %+v", mode, w)
-	})
-}
-
 func (t *T) KeepsForeground(pid int, d time.Duration, what string) bool {
 	return t.Holds(d, what, func() (bool, string) {
 		fg := t.Foreground()
@@ -281,16 +252,38 @@ func meanRGB(img *image.RGBA) (float64, float64, float64) {
 	return r / float64(n), g / float64(n), b / float64(n)
 }
 
-func dark(r, g, b uint8) bool { return r < 90 && g < 90 && b < 110 }
+const (
+	redrawnShare  = 0.03
+	sameColorStep = 24
+)
 
-func (t *T) ExpectOverlayFrame(app *App, size int) {
-	want := t.b.overlayFrame(size)
-	t.Eventually(8*time.Second, "overlay window frame", func() (bool, string) {
-		w, ok := app.Window()
-		ok = ok && w.Visible && !w.Iconic && w.Topmost && abs32(w.X-want.X) <= 2 && abs32(w.Y-want.Y) <= 2 && abs32(w.W-want.W) <= 2 && abs32(w.H-want.H) <= 2
-		return ok, fmt.Sprintf("window %+v, want %v topmost", w, want)
-	})
+func changedShare(a, b *image.RGBA) float64 {
+	if a == nil || b == nil || len(a.Pix) != len(b.Pix) || len(a.Pix) == 0 {
+		return 1
+	}
+	changed := 0
+	for i := 0; i+3 < len(a.Pix); i += 4 {
+		for k := range 3 {
+			if d := int(a.Pix[i+k]) - int(b.Pix[i+k]); d > sameColorStep || d < -sameColorStep {
+				changed++
+				break
+			}
+		}
+	}
+	return float64(4*changed) / float64(len(a.Pix))
 }
+
+func (t *T) killGraphics(app *App) int {
+	script := fmt.Sprintf(`$n = 0; Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like '*--type=gpu-process*' -and $_.CommandLine -like '*%s*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $n++ }; $n`, t.slug)
+	out, err := exec.Command("powershell", "-NoProfile", "-Command", script).CombinedOutput()
+	if err != nil {
+		t.Logf("end the graphics process: %v %s", err, out)
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(out)))
+	return n
+}
+
+func dark(r, g, b uint8) bool { return r < 90 && g < 90 && b < 110 }
 
 func abs32(v int32) int32 {
 	if v < 0 {
@@ -334,7 +327,7 @@ func (t *T) FindApp(exclude int) int {
 				continue
 			}
 			for _, w := range list {
-				if w.Class == mainClass && w.Visible {
+				if (w.Class == mainClass || w.Class == widgetClass) && w.Visible {
 					pid = p.Pid
 					return true, ""
 				}

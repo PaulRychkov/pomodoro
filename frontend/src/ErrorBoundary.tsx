@@ -55,7 +55,7 @@ export default class ErrorBoundary extends React.Component<Props, BoundaryState>
   render(): React.ReactNode {
     if (this.state.failed) {
       return (
-        <div data-testid="app-crashed" className="draggable flex h-screen items-center justify-center px-4 text-center text-sm text-muted">
+        <div data-testid="app-crashed" className="draggable flex h-full items-center justify-center bg-canvas px-4 text-center text-body text-soft">
           Интерфейс перезапускается…
         </div>
       );

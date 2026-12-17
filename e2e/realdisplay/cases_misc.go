@@ -18,9 +18,9 @@ const (
 )
 
 func (a *App) waitHidden(timeout time.Duration) {
-	a.t.Eventually(timeout, "window hidden", func() (bool, string) {
-		w, ok := a.Window()
-		return ok && !w.Visible, fmt.Sprintf("%+v", w)
+	a.t.Eventually(timeout, "nothing of the app on the screen", func() (bool, string) {
+		seen, detail := a.somethingOnScreen()
+		return !seen, detail
 	})
 }
 
@@ -129,7 +129,9 @@ func init() {
 		if _, err := app.REST.Stop(""); err != nil {
 			t.Fatalf("stop: %v", err)
 		}
-		app.ToMain()
+		t.NothingHangs(app, 3*time.Second, "after the stop behind a closed window")
+		app.LaunchAgain()
+		app.WaitMode("main", 5*time.Second)
 	})
 
 	register("startup.rest-keeps-closed", "The rest timer shows over a closed window and leaves it closed", func(t *T) {
@@ -209,8 +211,8 @@ func init() {
 			code.WorkFor(75 * time.Second)
 			s := app.State()
 			t.Check(s.SessionID == nil, "%s: a pomodoro started: %+v", what, s)
-			w, ok := app.Window()
-			t.Check(!ok || !w.Visible, "%s: something is on the screen: %+v", what, w)
+			seen, detail := app.somethingOnScreen()
+			t.Check(!seen, "%s: something is on the screen: %s", what, detail)
 			after, err := app.REST.Report()
 			if err != nil {
 				t.Fatalf("report: %v", err)
@@ -254,7 +256,7 @@ func init() {
 		app.WaitMode("overlay", 8*time.Second)
 	})
 
-	register("window.minimise-restore", "Minimise; an external focus start shows the overlay from the minimised state; stop keeps the overlay, a double click returns the normal main window", func(t *T) {
+	register("window.minimise-restore", "Minimise; an external focus start shows the overlay from the minimised state; stop takes it away, the taskbar returns the normal main window", func(t *T) {
 		app := t.Launch(AppOpts{})
 		app.Click("btn-minimise")
 		t.Eventually(5*time.Second, "minimised", func() (bool, string) {
@@ -268,8 +270,8 @@ func init() {
 			t.Fatalf("stop: %v", err)
 		}
 		app.WaitState(6*time.Second, "idle", func(s State) bool { return s.Phase == "idle" })
-		t.StaysOverlay(app, 2*time.Second, "after the stop")
-		app.ToMain()
+		t.NothingHangs(app, 2*time.Second, "after the stop")
+		app.fromTaskbar()
 		t.Eventually(5*time.Second, "main window restored", func() (bool, string) {
 			w, ok := app.Window()
 			return ok && w.Visible && !w.Iconic && !w.Topmost && w.W == t.b.px(980) && w.H == t.b.px(700), fmt.Sprintf("%+v", w)
@@ -417,7 +419,8 @@ func init() {
 			t.Fatalf("stop: %v", err)
 		}
 		app.WaitState(6*time.Second, "idle", func(s State) bool { return s.Phase == "idle" })
-		app.ToMain()
+		app.fromTaskbar()
+		app.Click("side-journal")
 		row := fmt.Sprintf(`[data-testid="session-row"][data-id="%s"]`, st.Session())
 		sel := `[data-testid="session-row"]`
 		if ok, _ := app.CDP.Exists(row); ok {
@@ -523,40 +526,71 @@ func init() {
 		t.Check(ok && s.EndedAt != nil && s.OutcomeValue() == "interrupted", "crashed session %+v outcome %q", s, s.OutcomeValue())
 	})
 
-	register("watchdog.ui-freeze", "UI thread hang: dump after 15 s, restart after 60 s, back to the overlay with the same pomodoro without stealing focus", func(t *T) {
-		app := t.Launch(AppOpts{})
-		bg := t.Page("Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
-		bg.Focus()
-		st := t.StartedFocus(app, "Зависание")
-		t.ExpectOverlayFrame(app, 180)
-		old := app.Pid
-		if err := t.b.Agent.Thread(old, mainClass, false); err != nil {
-			t.Fatalf("suspend ui thread: %v", err)
-		}
-		frozen := time.Now()
-		t.Eventually(40*time.Second, "hang snapshot", func() (bool, string) {
-			return len(t.hangFiles(app)) >= 1, ""
-		})
-		t.Metric("snapshot_seconds", time.Since(frozen).Seconds())
-		pid := t.FindApp(old)
-		t.Metric("restart_seconds", time.Since(frozen).Seconds())
-		t.Logf("restarted as pid %d after %.0fs, hang files %v", pid, time.Since(frozen).Seconds(), t.hangFiles(app))
-		app.Adopt(pid)
-		after := app.State()
-		t.Check(after.Session() == st.Session() && after.Phase == "focus", "after restart: %+v", after)
-		app.WaitMode("overlay", 15*time.Second)
-		t.ExpectOverlayFrame(app, 180)
-		t.expectCircleAtTop(app, 180)
-		t.Check(int(t.Foreground().Pid) == bg.Pid, "restarted app took the focus: %+v", t.Foreground())
-		t.Eventually(30*time.Second, "old process gone", func() (bool, string) {
-			procs, _ := t.b.Agent.Processes()
-			for _, p := range procs {
-				if p.Pid == old {
-					return false, "alive"
-				}
+	frozen := func(class string, meanwhile func(t *T, app *App)) func(t *T) {
+		return func(t *T) {
+			app := t.Launch(AppOpts{})
+			bg := t.Page("Заметки — фон", Rect{X: 40, Y: 600, W: 500, H: 380})
+			bg.Focus()
+			st := t.StartedFocus(app, "Зависание")
+			t.ExpectOverlayFrame(app, 180)
+			old := app.Pid
+			if err := t.b.Agent.Thread(old, class, false); err != nil {
+				t.Fatalf("suspend the thread of the window: %v", err)
 			}
-			return true, ""
-		})
+			since := time.Now()
+			if meanwhile != nil {
+				meanwhile(t, app)
+			}
+			t.Eventually(40*time.Second, "hang snapshot", func() (bool, string) {
+				return len(t.hangFiles(app)) >= 1, ""
+			})
+			t.Metric("snapshot_seconds", time.Since(since).Seconds())
+			pid := t.FindApp(old)
+			t.Metric("restart_seconds", time.Since(since).Seconds())
+			t.Logf("restarted as pid %d after %.0fs, hang files %v", pid, time.Since(since).Seconds(), t.hangFiles(app))
+			app.Adopt(pid)
+			after := app.State()
+			t.Check(after.Session() == st.Session() && after.Phase == "focus", "after restart: %+v", after)
+			app.WaitMode("overlay", 15*time.Second)
+			t.ExpectOverlayFrame(app, 180)
+			t.expectCircleAtTop(app, 180)
+			t.Check(int(t.Foreground().Pid) == bg.Pid, "restarted app took the focus: %+v", t.Foreground())
+			t.Eventually(30*time.Second, "old process gone", func() (bool, string) {
+				procs, _ := t.b.Agent.Processes()
+				for _, p := range procs {
+					if p.Pid == old {
+						return false, "alive"
+					}
+				}
+				return true, ""
+			})
+		}
+	}
+	register("watchdog.ui-freeze", "The main window hangs: the circle goes on living, a dump after 15 s, a restart after 60 s, back to the circle with the same pomodoro without stealing the focus", frozen(mainClass, func(t *T, app *App) {
+		digits := app.Text("overlay-digits")
+		t.Sleep(3 * time.Second)
+		t.Check(app.Text("overlay-digits") != digits, "the circle stopped together with the main window at %s", digits)
+		app.openCard()
+		app.leaveWidget()
+	}))
+	register("watchdog.overlay-freeze", "The circle hangs: a dump after 15 s, a restart after 60 s, back to the circle with the same pomodoro without stealing the focus", frozen(widgetClass, nil))
+
+	register("watchdog.graphics-gone", "The graphics process behind the page dies three times: the main window is drawn again in full every time and answers clicks", func(t *T) {
+		app := t.Launch(AppOpts{})
+		w := app.MustWindow()
+		frame := Rect{X: w.X, Y: w.Y, W: w.W, H: w.H}
+		t.Sleep(2 * time.Second)
+		before := t.Grab(frame, "before")
+		for round := 1; round <= 3; round++ {
+			t.Check(t.killGraphics(app) > 0, "round %d: no graphics process to end", round)
+			t.Sleep(2 * time.Second)
+			t.Eventually(15*time.Second, fmt.Sprintf("the main window drawn again, round %d", round), func() (bool, string) {
+				share := changedShare(before, t.Grab(frame, fmt.Sprintf("after-%d", round)))
+				return share < redrawnShare, fmt.Sprintf("%.3f of the window differs", share)
+			})
+		}
+		app.Click("btn-focus")
+		app.WaitState(5*time.Second, "focus after a click", func(s State) bool { return s.Phase == "focus" })
 	})
 
 	register("watchdog.page-silent", "The page stops answering pings: reload after 75 s in the same process", func(t *T) {

@@ -127,6 +127,7 @@ func (a *App) runTray() {
 	}
 	trayWindow.Store(hwnd)
 	t.add(hwnd)
+	watchMainFront(a.mainCameForward)
 	var m windowMessage
 	for {
 		got, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)

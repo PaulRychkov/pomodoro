@@ -6,14 +6,6 @@ export function AssignPreset(arg1, arg2) {
   return window['go']['main']['App']['AssignPreset'](arg1, arg2);
 }
 
-export function BeginOverlayDrag(arg1, arg2) {
-  return window['go']['main']['App']['BeginOverlayDrag'](arg1, arg2);
-}
-
-export function BeginPlaqueDrag(arg1, arg2) {
-  return window['go']['main']['App']['BeginPlaqueDrag'](arg1, arg2);
-}
-
 export function ChooseSoundFile() {
   return window['go']['main']['App']['ChooseSoundFile']();
 }
@@ -24,14 +16,6 @@ export function DeletePreset(arg1) {
 
 export function EnterOverlay() {
   return window['go']['main']['App']['EnterOverlay']();
-}
-
-export function ExitOverlay() {
-  return window['go']['main']['App']['ExitOverlay']();
-}
-
-export function FitPlaque(arg1) {
-  return window['go']['main']['App']['FitPlaque'](arg1);
 }
 
 export function GetActivityReport(arg1) {
@@ -46,10 +30,6 @@ export function GetDayPlan() {
   return window['go']['main']['App']['GetDayPlan']();
 }
 
-export function GetMode() {
-  return window['go']['main']['App']['GetMode']();
-}
-
 export function GetPickerTree() {
   return window['go']['main']['App']['GetPickerTree']();
 }
@@ -60,10 +40,6 @@ export function GetPlanAdvice() {
 
 export function GetPresetSchedule() {
   return window['go']['main']['App']['GetPresetSchedule']();
-}
-
-export function GetRestSince() {
-  return window['go']['main']['App']['GetRestSince']();
 }
 
 export function GetSessionActivity(arg1) {
@@ -132,10 +108,6 @@ export function SaveSettings(arg1) {
 
 export function SearchTasks(arg1) {
   return window['go']['main']['App']['SearchTasks'](arg1);
-}
-
-export function SetOverlayPanel(arg1, arg2) {
-  return window['go']['main']['App']['SetOverlayPanel'](arg1, arg2);
 }
 
 export function SetPlanSlot(arg1, arg2) {

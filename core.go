@@ -142,7 +142,7 @@ func (a *App) initBackend() error {
 	c.startRelay(ctx, a, st)
 	c.api = &http.Server{
 		Addr:    fmt.Sprintf(":%d", a.cfg.HTTPPort),
-		Handler: handler.New(eng, st, a.plan, a.log).WithActivity(a.activity).WithSync(local, a.cfg.SyncToken).Router(),
+		Handler: handler.New(eng, st, a.plan, a.log).WithActivity(a.activity).WithScreen(a.screenNow).WithSync(local, a.cfg.SyncToken).Router(),
 	}
 	go eng.Run(ctx)
 	go a.planning.Run(ctx)
@@ -220,6 +220,7 @@ func (a *App) attachNotifier() {
 		a.log.Info("состояние помидора", zap.String("reason", reason), zap.String("phase", string(st.Phase)),
 			zap.Bool("paused", st.Paused), zap.Int("completed", st.CompletedToday))
 		runtime.EventsEmit(a.ctx, "pomodoro:state", StatePush{State: st, Reason: reason})
+		a.feed.poke()
 		switch reason {
 		case "completed":
 			if st.NextPhase != engine.PhaseFocus {
@@ -239,7 +240,6 @@ func (a *App) attachNotifier() {
 			a.planning.Soon(false)
 		case "settings":
 			a.planning.Soon(true)
-			go a.applyOverlaySettings()
 		}
 		if a.core.sync != nil && reason != "recounted" && reason != "plan" {
 			a.core.sync.Soon()
@@ -286,6 +286,7 @@ func (a *App) serveAPI(ctx context.Context, srv *http.Server) {
 
 func (a *App) onShutdown(context.Context) {
 	a.stopTray()
+	a.widget.Close()
 	if a.stopInit != nil {
 		a.stopInit()
 	}

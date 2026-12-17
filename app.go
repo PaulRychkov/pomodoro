@@ -20,20 +20,15 @@ import (
 	"github.com/PaulRychkov/pomodoro/internal/plan"
 	"github.com/PaulRychkov/pomodoro/internal/store"
 	"github.com/PaulRychkov/pomodoro/internal/tasksclient"
+	"github.com/PaulRychkov/pomodoro/internal/widget"
 )
 
 const (
-	overlayHiddenTop  = 0.2
-	modeMain          = "main"
-	modeOverlay       = "overlay"
-	modeRest          = "rest"
-	restWidth         = 164
-	restHeight        = 24
-	overlayHoverPoll  = 200 * time.Millisecond
-	topmostPoll       = 500 * time.Millisecond
-	overlayHoverDwell = 2
-	overlayHoverEvent = "overlay:hover"
-	firstShowWait     = 20 * time.Second
+	modeMain      = "main"
+	modeOverlay   = "overlay"
+	modeRest      = "rest"
+	firstShowWait = 20 * time.Second
+	frontSettles  = 200 * time.Millisecond
 )
 
 type App struct {
@@ -67,33 +62,27 @@ type App struct {
 	gaveUp        atomic.Bool
 	lifecycle     *lifecycleStore
 
-	sampler       activity.Sampler
-	agent         *activity.Agent
-	memory        *activity.Memory
-	catalog       activity.Catalog
-	tracking      *trackerRun
-	tracker       *activity.Tracker
-	activity      *activity.Service
-	days          *days.Calendar
-	restPrev      string
-	restPlacement windowPlacement
-	restSince     time.Time
-	restWanted    bool
-	shownAt       time.Time
-	settled       atomic.Bool
-	panelOpen     bool
-	cardW         int
-	cardH         int
-	placedSize    int
-	hovered       bool
-	hoverWatch    bool
-	topWatch      bool
-	dragging      bool
-	plaqueW       int
-	prefs         windowPrefs
-	prefsPath     string
-	userWindow    uintptr
+	sampler    activity.Sampler
+	agent      *activity.Agent
+	memory     *activity.Memory
+	catalog    activity.Catalog
+	tracking   *trackerRun
+	tracker    *activity.Tracker
+	activity   *activity.Service
+	days       *days.Calendar
+	restPrev   string
+	restSince  time.Time
+	restWanted bool
+	shownAt    time.Time
+	settled    atomic.Bool
+	widget     *widget.Window
+	feed       widgetFeed
+	prefs      windowPrefs
+	prefsPath  string
+	userWindow uintptr
 }
+
+var screenNames = map[string]string{modeMain: "главное", modeOverlay: "оверлей", modeRest: "плашка отдыха"}
 
 type StatePush struct {
 	State  engine.State `json:"state"`
@@ -140,6 +129,8 @@ func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs, life *lifecyc
 		}),
 	}
 	a.catalog = activity.RememberingCatalog{Catalog: activityCatalog{app: a}, Memory: memory}
+	a.feed.wake = make(chan struct{}, 1)
+	a.widget = a.newWidget()
 	return a
 }
 
@@ -153,6 +144,8 @@ func (a *App) startup(ctx context.Context) {
 	go a.runTray()
 	go a.watchMainPlacement()
 	go a.runWindowOps()
+	a.widget.Run()
+	go a.runWidget(initCtx)
 	go a.watchHealth(initCtx)
 	go a.connectBackend(initCtx)
 }
@@ -266,14 +259,6 @@ func (a *App) SaveSettings(s models.Settings) (models.Settings, error) {
 	return a.engine.UpdateSettings(a.ctx, s)
 }
 
-func (a *App) applyOverlaySettings() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.mode == modeOverlay && a.overlaySize() != a.placedSize {
-		a.relayoutOverlayLocked()
-	}
-}
-
 func (a *App) ChooseSoundFile() (string, error) {
 	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
 		Title: "Выберите звук окончания",
@@ -291,6 +276,9 @@ func (a *App) EnterOverlay() error {
 	if err := a.backend(); err != nil {
 		return err
 	}
+	if a.engine.Snapshot().Phase == engine.PhaseIdle {
+		return nil
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.enterOverlayLocked()
@@ -306,7 +294,22 @@ func (a *App) enterOverlayLocked() {
 		return
 	}
 	a.keepMainPlacementLocked()
-	a.layoutOverlayLocked()
+	a.showCircleLocked()
+}
+
+func (a *App) showCircleLocked() {
+	if !a.closed {
+		a.window(tuckMain)
+	}
+	a.switchLocked(modeOverlay)
+}
+
+func (a *App) switchLocked(mode string) {
+	if a.mode != mode {
+		a.log.Info("окно: "+screenNames[mode], zap.String("from", a.mode), zap.Bool("closed", a.closed))
+	}
+	a.mode = mode
+	a.feed.poke()
 }
 
 func (a *App) domReady(context.Context) {
@@ -337,255 +340,30 @@ func (a *App) restoreOverlayAfterRestart() {
 	}
 }
 
-func (a *App) overlaySize() int {
-	return a.engine.Settings().Overlay.Size
-}
-
-func (a *App) overlayLayoutLocked() overlayLayout {
-	if a.panelOpen {
-		return layoutOverlay(a.overlaySize(), a.cardW, a.cardH)
-	}
-	return layoutOverlay(a.overlaySize(), 0, 0)
-}
-
-func (a *App) layoutOverlayLocked() {
-	a.panelOpen = false
-	a.hovered = false
-	l := a.overlayLayoutLocked()
-	a.placedSize = a.overlaySize()
-	a.window(func() {
-		setNoActivate(false)
-		showWithoutActivation()
-		if !placeOverlay(l, overlayHiddenTop, a.prefs.Overlay) {
-			runtime.WindowSetSize(a.ctx, l.FrameW, l.FrameH)
-			runtime.WindowSetAlwaysOnTop(a.ctx, true)
-		}
-	})
-	a.log.Info("окно: оверлей", zap.String("from", a.mode))
-	a.mode = modeOverlay
-	a.watchTopmostLocked()
-	if !a.hoverWatch {
-		a.hoverWatch = true
-		go a.watchOverlayHover()
-	}
-	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeOverlay)
-}
-
-func (a *App) relayoutOverlayLocked() {
-	l := a.overlayLayoutLocked()
-	a.placedSize = a.overlaySize()
-	a.window(func() {
-		if !resizeOverlayKeepingCircle(l) {
-			runtime.WindowSetSize(a.ctx, l.FrameW, l.FrameH)
-		}
-	})
-}
-
-func (a *App) revealOverlayLocked() {
-	l := a.overlayLayoutLocked()
-	a.window(func() { setOverlayRegion(l) })
-}
-
-func (a *App) SetOverlayPanel(width, height int) error {
-	if err := a.backend(); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.mode != modeOverlay {
-		return nil
-	}
-	if width <= 0 || height <= 0 {
-		if a.panelOpen {
-			a.panelOpen = false
-			a.revealOverlayLocked()
-		}
-		return nil
-	}
-	if !a.hovered {
-		runtime.EventsEmit(a.ctx, overlayHoverEvent, false)
-		return nil
-	}
-	a.panelOpen = true
-	a.cardW, a.cardH = width, height
-	a.revealOverlayLocked()
-	return nil
-}
-
-func (a *App) BeginOverlayDrag(clientX, clientY float64) {
-	a.mu.Lock()
-	if a.mode != modeOverlay || a.dragging {
-		a.mu.Unlock()
-		return
-	}
-	a.dragging = true
-	a.mu.Unlock()
-	go func() {
-		moved := followCursorDrag(clientX, clientY, &anchor, a.staysIn(modeOverlay))
-		a.mu.Lock()
-		a.dragging = false
-		if center, top, ok := overlayAnchorNow(); moved && ok {
-			a.rememberOverlayLocked(center, top)
-		}
-		a.mu.Unlock()
-		if moved {
-			a.log.Info("окно: круг перенесён")
-		}
-	}()
-}
-
-func (a *App) staysIn(mode string) func() bool {
-	return func() bool {
-		if !a.mu.TryLock() {
-			return true
-		}
-		defer a.mu.Unlock()
-		return a.mode == mode
-	}
-}
-
-func (a *App) BeginPlaqueDrag(clientX, clientY float64) bool {
-	a.mu.Lock()
-	if a.mode != modeRest || a.dragging {
-		a.mu.Unlock()
-		return true
-	}
-	a.dragging = true
-	a.mu.Unlock()
-	moved := followCursorDrag(clientX, clientY, &pillAnchor, a.staysIn(modeRest))
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.dragging = false
-	if !moved {
-		return false
-	}
-	if a.mode == modeRest {
-		if at, ok := settleRestPill(); ok {
-			a.rememberPlaqueLocked(at)
-			a.log.Info("окно: плашка перенесена", zap.Int32("x", at.X), zap.Int32("y", at.Y))
-		}
-	}
-	return true
-}
-
-func (a *App) FitPlaque(width int) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.plaqueW = width
-	if a.mode == modeRest {
-		a.window(a.showPlaqueRegion(width))
-	}
-}
-
-func (a *App) showPlaqueRegion(width int) func() {
-	return func() { setPillRegion(pillRegion(width, restWidth, restHeight)) }
-}
-
-func (a *App) watchTopmostLocked() {
-	if a.topWatch {
-		return
-	}
-	a.topWatch = true
-	go a.watchTopmost()
-}
-
-func (a *App) watchTopmost() {
-	ticker := time.NewTicker(topmostPoll)
-	defer ticker.Stop()
-	for range ticker.C {
-		a.mu.Lock()
-		if a.mode != modeOverlay && a.mode != modeRest {
-			a.topWatch = false
-			a.mu.Unlock()
-			return
-		}
-		a.mu.Unlock()
-		if coveredByTopmost() {
-			raiseAboveTopmost()
-		}
-	}
-}
-
-func (a *App) watchOverlayHover() {
-	ticker := time.NewTicker(overlayHoverPoll)
-	defer ticker.Stop()
-	inStreak, outStreak := 0, 0
-	for range ticker.C {
-		a.mu.Lock()
-		if a.mode != modeOverlay {
-			a.hoverWatch = false
-			a.hovered = false
-			a.mu.Unlock()
-			return
-		}
-		l := a.overlayLayoutLocked()
-		a.mu.Unlock()
-		inside, known := cursorInOverlay(l)
-		if !known {
-			continue
-		}
-		if inside {
-			inStreak, outStreak = inStreak+1, 0
-		} else {
-			inStreak, outStreak = 0, outStreak+1
-		}
-		a.mu.Lock()
-		if a.mode != modeOverlay {
-			a.mu.Unlock()
-			continue
-		}
-		switch {
-		case inside && !a.hovered && inStreak >= overlayHoverDwell:
-			a.hovered = true
-			runtime.EventsEmit(a.ctx, overlayHoverEvent, true)
-		case !inside && a.hovered && outStreak >= overlayLeaveDwell:
-			a.hovered = false
-			if a.panelOpen {
-				a.panelOpen = false
-				a.revealOverlayLocked()
-			}
-			runtime.EventsEmit(a.ctx, overlayHoverEvent, false)
-		}
-		a.mu.Unlock()
-	}
-}
-
-func (a *App) ExitOverlay() error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.mode != modeOverlay {
-		return nil
-	}
-	a.panelOpen = false
-	p := a.mainPlacement
-	p.minimised = false
-	a.showMainLocked(p, !p.valid, false)
-	return nil
-}
-
 func (a *App) showMainLocked(p windowPlacement, center, belowForeground bool) {
-	a.panelOpen = false
-	a.hovered = false
 	a.window(func() {
-		setNoActivate(false)
-		clearWindowRegion()
 		if !restoreMainWindow(p, center, belowForeground) {
-			runtime.WindowSetAlwaysOnTop(a.ctx, false)
-			runtime.WindowSetSize(a.ctx, mainDefaultW, mainDefaultH)
 			runtime.WindowCenter(a.ctx)
+			runtime.WindowShow(a.ctx)
 		}
 	})
-	a.log.Info("окно: главное", zap.String("from", a.mode), zap.Bool("saved_geometry", p.valid))
-	a.mode = modeMain
 	a.closed = false
 	a.shownAt = time.Now()
-	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeMain)
+	a.switchLocked(modeMain)
 }
 
-func (a *App) GetMode() string {
+func (a *App) mainCameForward() {
+	giveKeysToPage()
+	time.Sleep(frontSettles)
+	giveKeysToPage()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.mode
+	if (a.mode == modeMain && !a.closed) || !mainInFront() {
+		return
+	}
+	a.closed = false
+	a.shownAt = time.Now()
+	a.switchLocked(modeMain)
 }
 
 func (a *App) Minimise() {

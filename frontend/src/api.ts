@@ -35,19 +35,11 @@ interface GoApp {
   GetActivityStatus(): Promise<ActivityStatus>;
   GetActivityReport(date: string): Promise<ActivityReport>;
   GetSessionActivity(id: string): Promise<SessionActivity>;
-  GetRestSince(): Promise<string>;
-  GetMode(): Promise<string>;
   EnterOverlay(): Promise<void>;
-  ExitOverlay(): Promise<void>;
-  SetOverlayPanel(width: number, height: number): Promise<void>;
-  BeginOverlayDrag(clientX: number, clientY: number): Promise<void>;
-  BeginPlaqueDrag(clientX: number, clientY: number): Promise<boolean>;
-  FitPlaque(width: number): Promise<void>;
   Minimise(): Promise<void>;
   CloseWindow(): Promise<void>;
   OpenWindow(): Promise<void>;
   AskClose(): Promise<void>;
-  HidePlaque(): Promise<Settings>;
   GetSyncStatus(): Promise<SyncStatus | null>;
   Exit(): Promise<void>;
   GetLifecycle(): Promise<Lifecycle>;
@@ -121,19 +113,11 @@ const wailsApi = {
   getActivityStatus: () => app().GetActivityStatus(),
   getActivityReport: (date: string) => app().GetActivityReport(date),
   getSessionActivity: (id: string) => app().GetSessionActivity(id),
-  getRestSince: () => app().GetRestSince(),
-  getMode: () => app().GetMode(),
   enterOverlay: () => app().EnterOverlay(),
-  exitOverlay: () => app().ExitOverlay(),
-  setOverlayPanel: (width: number, height: number) => app().SetOverlayPanel(width, height),
-  beginOverlayDrag: (clientX: number, clientY: number) => app().BeginOverlayDrag(clientX, clientY),
-  beginPlaqueDrag: (clientX: number, clientY: number) => app().BeginPlaqueDrag(clientX, clientY),
-  fitPlaque: (width: number) => app().FitPlaque(width),
   minimise: () => app().Minimise(),
   closeWindow: () => app().CloseWindow(),
   openWindow: () => app().OpenWindow(),
   askClose: () => app().AskClose(),
-  hidePlaque: () => app().HidePlaque(),
   getSyncStatus: () => app().GetSyncStatus(),
   exit: () => app().Exit(),
   getLifecycle: () => app().GetLifecycle(),
@@ -186,19 +170,11 @@ const restApi: typeof wailsApi = {
   getActivityStatus: () => rpc<ActivityStatus>("GET", "/activity-status"),
   getActivityReport: (date: string) => rpc<ActivityReport>("GET", "/activity-report" + (date ? "?date=" + encodeURIComponent(date) : "")),
   getSessionActivity: (id: string) => rpc<SessionActivity>("GET", "/session-activity?id=" + encodeURIComponent(id)),
-  getRestSince: async () => "",
-  getMode: async () => "main",
   enterOverlay: async () => undefined,
-  exitOverlay: async () => undefined,
-  setOverlayPanel: async (_width: number, _height: number) => undefined,
-  beginOverlayDrag: async (_clientX: number, _clientY: number) => undefined,
-  beginPlaqueDrag: async (_clientX: number, _clientY: number) => false,
-  fitPlaque: async (_width: number) => undefined,
   minimise: async () => undefined,
   closeWindow: async () => undefined,
   openWindow: async () => undefined,
   askClose: async () => undefined,
-  hidePlaque: async () => restApi.getSettings(),
   getSyncStatus: async () => null,
   exit: async () => undefined,
   getLifecycle: async () => ({ self_restore: true, collect_only: false }),
@@ -257,34 +233,9 @@ export function onStatePush(cb: (push: StatePush) => void): () => void {
           cb({ state: st, reason });
         }
       }
-    } catch {
-      /* сервер ещё поднимается */
-    }
+    } catch {}
   }, 1000);
   return () => window.clearInterval(timer);
-}
-
-export type WindowMode = "main" | "overlay" | "rest";
-
-export function onModeChange(cb: (mode: WindowMode) => void): () => void {
-  if (!window.runtime) {
-    return () => undefined;
-  }
-  return window.runtime.EventsOn("pomodoro:mode", (data) => cb(data as WindowMode));
-}
-
-export function onOverlayHover(cb: (inside: boolean) => void): () => void {
-  if (!window.runtime) {
-    return () => undefined;
-  }
-  return window.runtime.EventsOn("overlay:hover", (data) => cb(Boolean(data)));
-}
-
-export function onRestStart(cb: (since: string) => void): () => void {
-  if (!window.runtime) {
-    return () => undefined;
-  }
-  return window.runtime.EventsOn("activity:rest", (data) => cb(String(data)));
 }
 
 export function onActivityStatus(cb: (st: ActivityStatus) => void): () => void {

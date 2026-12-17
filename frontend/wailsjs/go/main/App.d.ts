@@ -9,19 +9,11 @@ import {main} from '../models';
 
 export function AssignPreset(arg1:number,arg2:string):Promise<Array<plan.ScheduleEntry>>;
 
-export function BeginOverlayDrag(arg1:number,arg2:number):Promise<void>;
-
-export function BeginPlaqueDrag(arg1:number,arg2:number):Promise<boolean>;
-
 export function ChooseSoundFile():Promise<string>;
 
 export function DeletePreset(arg1:string):Promise<Array<models.Preset>>;
 
 export function EnterOverlay():Promise<void>;
-
-export function ExitOverlay():Promise<void>;
-
-export function FitPlaque(arg1:number):Promise<void>;
 
 export function GetActivityReport(arg1:string):Promise<activity.Report>;
 
@@ -29,15 +21,11 @@ export function GetActivityStatus():Promise<activity.Status>;
 
 export function GetDayPlan():Promise<Array<plan.SlotView>>;
 
-export function GetMode():Promise<string>;
-
 export function GetPickerTree():Promise<Array<plan.PickerNode>>;
 
 export function GetPlanAdvice():Promise<plan.Advice>;
 
 export function GetPresetSchedule():Promise<Array<plan.ScheduleEntry>>;
-
-export function GetRestSince():Promise<string>;
 
 export function GetSessionActivity(arg1:string):Promise<activity.SessionActivity>;
 
@@ -72,8 +60,6 @@ export function SavePreset(arg1:string):Promise<Array<models.Preset>>;
 export function SaveSettings(arg1:models.Settings):Promise<models.Settings>;
 
 export function SearchTasks(arg1:string):Promise<Array<tasksclient.TaskOption>>;
-
-export function SetOverlayPanel(arg1:number,arg2:number):Promise<void>;
 
 export function SetPlanSlot(arg1:number,arg2:main.SlotPatch):Promise<Array<plan.SlotView>>;
 

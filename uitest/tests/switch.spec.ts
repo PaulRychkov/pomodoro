@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { advance, getState } from "./helpers";
+import { advance, getState, showPlan, showTimer } from "./helpers";
 import { boot, committed, readPlan, slotAt } from "./plan-helpers";
 
 const control = (page: Page, idx: number): Locator => slotAt(page, idx).getByTestId("slot-control");
@@ -23,6 +23,7 @@ test.describe("запуск помидоров из списка", () => {
     request,
   }) => {
     const ui = await boot(request, page, { now: "08:00" });
+    await showPlan(page);
     const slots = committed(await readPlan(page));
     expect(slots.length).toBeGreaterThan(4);
     for (const s of slots) {
@@ -82,6 +83,7 @@ test.describe("запуск помидоров из списка", () => {
     await ui.startFocus();
     const planned = (await getState(request)).planned_seconds;
     await advance(request, 120);
+    await showPlan(page);
     await expectElapsedBetween(page, 0, 120, 150);
 
     await control(page, 2).click();
@@ -95,6 +97,7 @@ test.describe("запуск помидоров из списка", () => {
     await expect(slotAt(page, 0).getByTestId("slot-elapsed")).not.toHaveText("");
     await expect(taskOf(page, 1)).toHaveText(firstTask);
     await expect(slotAt(page, 1)).toHaveAttribute("data-active", "true");
+    await showTimer(page);
     await expect(ui.btnFocus).toHaveText(/Продолжить/);
     const idle = await ui.seconds();
     expect(idle).toBeLessThanOrEqual(planned - 120);

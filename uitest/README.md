@@ -73,17 +73,23 @@ Every stack gets its own URL `http://<addr>/__tasks/g<N>` (N grows with every `r
 
 ## Selectors
 
-The main way is `data-testid` (see `PomodoroPage` in `tests/helpers.ts`). Fallback selectors by role and by the Russian button text are joined through `locator.or(...)`, so the page object also works on a build that lacks some test ids. Buttons of plan slots (`slot-control`) carry their own labels so they never collide with the main buttons.
+The only way is `data-testid` (see `PomodoroPage` in `tests/helpers.ts`). Buttons of plan slots (`slot-control`) carry their own labels so they never collide with the main buttons.
+
+Layout depends on the width: below 700 px the app is the phone one (bottom bar Таймер | План | Журнал, one screen at a time, settings and the slot editor as full-screen pages), from 700 px it is two columns (timer on the left, tabs План | Журнал on the right). The helpers `showTimer`, `showPlan`, `showJournal`, `openSlot`, `closeSlot`, `commitMinutes` in `tests/helpers.ts` hide the difference, so a spec never branches on the project. Every screen stays in the DOM and only the active one is visible, so reading attributes (`readPlan`, `data-elapsed`, `data-state`) needs no navigation, while clicks and visibility checks do.
+
+Slot durations are edited in the slot editor (`openSlot`); a number commits on Enter, on blur or 500 ms after the last key, so specs press Enter through `commitMinutes` before reloading.
 
 In browser mode there are no push events: the UI learns about state changes by polling `/api/v1/rpc/state` once a second. After an action wait with `expect(...)` instead of reading at once.
 
 ## Files
 
-- `tests/helpers.ts` — `reset`, `setClock`, `advance`, `getClock`, `tasksLog`, `putTasks`, `getState`, `getSettings`, `PomodoroPage`.
+- `tests/helpers.ts` — `reset`, `setClock`, `advance`, `getClock`, `tasksLog`, `putTasks`, `getState`, `getSettings`, `PomodoroPage` and the navigation helpers.
 - `tests/timer.spec.ts` — focus, pause, early finish with partial credit, stop, finishing by the clock, breaks, autostart (a break after an early finish, "New pomodoro" skipping it into the same topic, "To pomodoro" continuing the pomodoro interrupted by an inactivity break), today's sessions, settings.
 - `tests/harness.spec.ts` — checks of the server itself: clock, reset, fake planner.
 - `tests/plan.spec.ts` and `tests/plan-helpers.ts` — day plan: periods and their bounds, window share and alternation, the idle dial from the plan, being late and the recount, a running pomodoro and pause, finishing, the end of the day and "did not fit today", slot edits (task, label, lengths, picker), refresh, the settings grid.
 - `tests/switch.spec.ts` — starting another pomodoro from the plan: the running one is parked with its elapsed time, the chosen one runs, never-started slots show no time, a parked pomodoro resumes from its slot and from the main button.
 - `tests/settings.spec.ts` — day bounds and their validation, window share 0 and 100, lengths and blocks, autostart, weekday presets, end sound.
+- `tests/navigation.spec.ts` — phone bottom bar, the Журнал switch, the system back (`app-back`) closing layers in order, settings as a full-screen page, the two-column desktop layout, settings anchors, every settings group reachable, empty states.
+- `tests/layout.spec.ts` — long messy Russian names, 200 tasks, widths 360 and 412 and a 720 px window, text scale x1.3: nothing leaves the screen, touch targets on the phone are at least 44 px, desktop 980x700 shows the buttons, the day dots and the plan without scrolling.
 - `tests/sessions.spec.ts` — today's sessions: rebinding to a label and to a task, partial credit, an abandoned pomodoro.
 - `tests/activity.spec.ts` — activity tracking settings (turning tracking off clears both auto-starts), the day report card with useful, remote, rest and inactive time and the pomodoro paused by inactivity, the spent part of the overlay circle painted by the activities of the running pomodoro (sectors proportional to time, other pomodoros and rest left out) and the card shown on the hover event with this pomodoro and the whole day ordered by volume, the "Сейчас" line with what the agent sees once a status event arrives and the plan advice under it, the main screen telling what the plan expects now, the window asked to grow and shrink back, with the Wails bridge emulated, no card without tracking or data.

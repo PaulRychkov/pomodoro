@@ -83,32 +83,6 @@ func TestPlaqueLeavesTheScreenWhenSwitchedOff(t *testing.T) {
 	}
 }
 
-func TestNothingStartsOutsideTheActiveDay(t *testing.T) {
-	h := newHarness(nil)
-	h.tracker.deps.Active = func(time.Time) bool { return false }
-	h.window("code", "a.go - pomodoro - Visual Studio Code")
-	h.run(10*time.Minute, true)
-	h.run(5*time.Minute, false)
-	h.run(5*time.Minute, true)
-	if len(h.control.calls) != 0 {
-		t.Fatalf("nothing starts by itself at night, got %v", h.control.names())
-	}
-	if len(h.store.byKind(models.ActivityUseful)) == 0 {
-		t.Fatal("the activity of the night is still written down")
-	}
-	id := uuid.New()
-	h.control.state = engine.State{SessionID: &id, Phase: engine.PhaseFocus}
-	h.run(time.Minute, false)
-	if h.control.count("take_break") != 1 {
-		t.Fatalf("a pomodoro started by hand at night is still managed, got %v", h.control.names())
-	}
-	h.control.state.ResumesFocus = true
-	h.run(10*time.Second, true)
-	if h.control.count("start") != 1 {
-		t.Fatalf("and continues when its owner returns, got %v", h.control.names())
-	}
-}
-
 func TestAGlanceAtWorkStartsNothing(t *testing.T) {
 	h := newHarness(nil)
 	for i := 0; i < 20; i++ {

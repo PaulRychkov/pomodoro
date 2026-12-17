@@ -9,26 +9,13 @@ import (
 )
 
 const (
-	pillWidth      = 164
-	pillHeight     = 24
 	dragLagLimit   = 45.0
 	dragPauseLimit = 70.0
 )
 
-func (a *App) pillAt(what string, x, y int32) {
-	a.t.Eventually(6*time.Second, what, func() (bool, string) {
-		w, ok := a.Window()
-		return ok && w.Visible && w.Topmost && w.W == a.t.b.px(pillWidth) && abs32(w.X-x) <= 1 && abs32(w.Y-y) <= 1,
-			fmt.Sprintf("%+v, want at %d,%d", w, x, y)
-	})
-}
-
 func (a *App) dragPill(dx, dy int32, ms int) []DragPoint {
 	t := a.t
-	x, y, ok := a.ScreenPoint(tid("rest-name"))
-	if !ok {
-		t.Fatalf("the pill is not on the page")
-	}
+	x, y := a.pointOnWidget("rest-name")
 	trail, err := t.b.Agent.SlowDrag(x, y, x+dx, y+dy, ms)
 	if err != nil {
 		t.Fatalf("drag the pill: %v", err)
@@ -77,19 +64,19 @@ func init() {
 		steam.Focus()
 		steam.WorkUntil(40*time.Second, func() bool { return app.Mode() == "rest" })
 		app.WaitMode("rest", 5*time.Second)
-		home := Window{X: t.b.Screen.X + (t.b.Screen.W-t.b.px(pillWidth))/2, Y: t.b.Screen.Y}
-		app.pillAt("the pill at the top centre", home.X, home.Y)
+		home := Point{X: t.b.Screen.CX(), Y: t.b.Screen.Y}
+		app.pillSits("the pill at the top centre", home.X, home.Y)
 
 		dx, dy := int32(330), int32(260)
 		t.expectSmoothDrag("drag", app.dragPill(dx, dy, 800))
-		app.pillAt("the pill where it was dropped", home.X+dx, home.Y+dy)
+		app.pillSits("the pill where it was dropped", home.X+dx, home.Y+dy)
 		t.Check(app.Mode() == "rest", "the drag opened the app: mode %s", app.Mode())
 		t.Check(int(t.Foreground().Pid) == steam.Pid, "the drag took the focus: %+v", t.Foreground())
 		digits := app.Text("rest-digits")
 		steam.Focus()
 		steam.WorkFor(15 * time.Second)
 		t.Check(app.Text("rest-digits") != digits, "the pill stopped counting at %s", digits)
-		app.pillAt("the pill after its ticks", home.X+dx, home.Y+dy)
+		app.pillSits("the pill after its ticks", home.X+dx, home.Y+dy)
 
 		app.Click("rest-open")
 		app.mainInFront("a click on the pill opens the app")
@@ -97,7 +84,7 @@ func init() {
 		app.Click("btn-close")
 		steam.Focus()
 		app.WaitMode("rest", 10*time.Second)
-		app.pillAt("the pill comes back where it was put", home.X+dx, home.Y+dy)
+		app.pillSits("the pill comes back where it was put", home.X+dx, home.Y+dy)
 		t.KeepsForeground(steam.Pid, 2*time.Second, "the returned pill does not take the focus")
 
 		app.Kill()
@@ -105,27 +92,30 @@ func init() {
 		steam.Focus()
 		steam.WorkUntil(40*time.Second, func() bool { return app.Mode() == "rest" })
 		app.WaitMode("rest", 5*time.Second)
-		app.pillAt("the pill after a restart", home.X+dx, home.Y+dy)
+		app.pillSits("the pill after a restart", home.X+dx, home.Y+dy)
 
-		w := app.MustWindow()
-		app.dragPill(t.b.Screen.Right()-w.X-w.W/2-4, t.b.Screen.Bottom()-w.Y-4, 600)
-		app.pillAt("the pill dropped at the corner stays whole", t.b.Screen.Right()-w.W, t.b.Screen.Bottom()-w.H)
-		w = app.MustWindow()
-		app.dragPill(home.X-w.X, home.Y-w.Y+t.b.px(80), 800)
-		app.pillAt("the pill taken back from the corner", home.X, home.Y+t.b.px(80))
+		pill := app.Spot(pillID)
+		app.dragPill(t.b.Screen.Right()-pill.X-pill.W/2-4, t.b.Screen.Bottom()-pill.Y-pill.H/2-4, 600)
+		t.Eventually(5*time.Second, "the pill dropped at the corner stays whole", func() (bool, string) {
+			p := app.Spot(pillID)
+			return abs32(p.Right()-t.b.Screen.Right()) <= 2 && abs32(p.Bottom()-t.b.Screen.Bottom()) <= 2, fmt.Sprint(p)
+		})
+		pill = app.Spot(pillID)
+		app.dragPill(home.X-pill.CX(), home.Y-pill.Y+t.b.px(80), 800)
+		app.pillSits("the pill taken back from the corner", home.X, home.Y+t.b.px(80))
 
 		typing := t.Page("Monkeytype — typing test", rest)
 		typing.Focus()
-		typing.WorkUntil(40*time.Second, func() bool { return app.Attr("rest-pill", "data-kind") == "unplanned" })
-		t.Check(app.Attr("rest-pill", "data-kind") == "unplanned", "pill kind %q", app.Attr("rest-pill", "data-kind"))
-		app.pillAt("the same place for work outside the plan", home.X, home.Y+t.b.px(80))
+		typing.WorkUntil(40*time.Second, func() bool { return app.WidgetView().Outside })
+		t.Check(app.WidgetView().Outside, "the pill takes the work outside the plan for rest: %q", app.Text("rest-name"))
+		app.pillSits("the same place for work outside the plan", home.X, home.Y+t.b.px(80))
 		t.expectSmoothDrag("drag-unplanned", app.dragPill(-200, 150, 800))
-		app.pillAt("the unplanned pill where it was dropped", home.X-200, home.Y+t.b.px(80)+150)
+		app.pillSits("the unplanned pill where it was dropped", home.X-200, home.Y+t.b.px(80)+150)
 		t.Check(app.Mode() == "rest", "the second drag opened the app: mode %s", app.Mode())
 
-		w = app.MustWindow()
+		pill = app.Spot(pillID)
 		back := t.Page("Фон", Rect{X: 30, Y: 860, W: 320, H: 160})
-		t.clickThrough("the strip next to the pill", back, typing, w.X+2, w.Y+w.H/2)
+		t.clickThrough("the strip next to the pill", back, typing, pill.X-t.b.px(5), pill.CY())
 		app.Click("rest-open")
 		app.mainInFront("a click on the unplanned pill opens the app")
 	})

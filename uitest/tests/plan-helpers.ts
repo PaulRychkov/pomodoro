@@ -67,8 +67,8 @@ export async function readPlan(page: Page): Promise<GroupInfo[]> {
           windowId: s.getAttribute("data-window-id") ?? "",
           task: q(s, "slot-task")?.textContent?.trim() ?? "",
           startText: q(s, "slot-start")?.textContent?.trim() ?? "",
-          focus: (q(s, "slot-focus") as HTMLInputElement | null)?.value ?? "",
-          brk: (q(s, "slot-break") as HTMLInputElement | null)?.value ?? "",
+          focus: s.getAttribute("data-focus") ?? "",
+          brk: s.getAttribute("data-break") ?? "",
         })),
       };
     });
@@ -166,8 +166,8 @@ export async function boot(
 }
 
 export async function waitForPlan(page: Page): Promise<void> {
-  await expect(page.getByTestId("plan")).toBeVisible();
-  await expect(page.getByTestId("plan-slot").first()).toBeVisible();
+  await expect(page.getByTestId("plan")).toBeAttached();
+  await expect(page.getByTestId("plan-slot").first()).toBeAttached();
 }
 
 export async function reloadPlan(page: Page): Promise<void> {
@@ -195,17 +195,25 @@ export async function expectNoHorizontalScroll(page: Page, info: TestInfo): Prom
   const m = await page.evaluate(() => {
     const el = document.scrollingElement ?? document.documentElement;
     const main = document.querySelector("main");
+    const scrolling = Array.from(document.querySelectorAll('[role="dialog"] .overflow-y-auto')).map((node) => ({
+      scroll: node.scrollWidth,
+      client: node.clientWidth,
+    }));
     return {
       docScroll: el.scrollWidth,
       inner: window.innerWidth,
       mainScroll: main?.scrollWidth ?? 0,
       mainClient: main?.clientWidth ?? 0,
+      scrolling,
     };
   });
   expect(m.docScroll, `document.scrollWidth ${m.docScroll} > innerWidth ${m.inner}`).toBeLessThanOrEqual(m.inner + 1);
   expect(m.mainScroll, `main.scrollWidth ${m.mainScroll} > clientWidth ${m.mainClient}`).toBeLessThanOrEqual(
     m.mainClient + 1,
   );
+  for (const box of m.scrolling) {
+    expect(box.scroll, `открытая страница шире экрана: ${box.scroll} > ${box.client}`).toBeLessThanOrEqual(box.client + 1);
+  }
 }
 
 export async function getDayPlanApi(request: APIRequestContext): Promise<unknown[]> {

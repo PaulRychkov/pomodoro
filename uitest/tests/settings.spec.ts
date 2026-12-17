@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PomodoroPage, advance, getClock, getSettings, getState, setClock } from "./helpers";
+import { PomodoroPage, advance, getClock, getSettings, getState, setClock, showPlan } from "./helpers";
 import {
   WORK_ID,
   allSlots,
@@ -251,7 +251,7 @@ test.describe("автостарт", () => {
     await expect(page.getByTestId("phase-title")).toContainText("помидор 2");
     const st2 = await getState(request);
     expect(st2.phase).toBe("focus");
-    const slot1Focus = Number(await slotAt(page, 1).getByTestId("slot-focus").inputValue());
+    const slot1Focus = Number(await slotAt(page, 1).getAttribute("data-focus"));
     expect(slot1Focus).toBeGreaterThan(0);
     expect(st2.planned_seconds).toBe(slot1Focus * 60);
     await expect(slotAt(page, 1)).toHaveAttribute("data-active", "true");
@@ -289,7 +289,7 @@ test.describe("пресеты помидорного дня", () => {
     await page.getByTestId("preset-save").click();
     const row = page.locator('[data-testid="preset-row"][data-name="Тест"]');
     await expect(row).toBeVisible();
-    await expect(row).toContainText(`${plan0.length} 🍅`);
+    await expect(row).toContainText(`${plan0.length} помидор`);
     await expect(page.getByTestId("preset-name")).toHaveValue("");
     await expect(page.getByTestId("preset-error")).toHaveCount(0);
 
@@ -303,6 +303,7 @@ test.describe("пресеты помидорного дня", () => {
     await setClock(request, "08:40");
     await page.reload();
     await waitForPlan(page);
+    await showPlan(page);
     await page.getByTestId("plan-refresh").click();
     await expect(page.getByTestId("plan-refresh")).toBeEnabled();
     await waitForPlan(page);
@@ -323,12 +324,19 @@ test.describe("пресеты помидорного дня", () => {
     await ui.gotoSettings();
     await expect(todaySelect).toHaveValue("Тест");
     await page.locator('[data-testid="preset-delete"][data-name="Тест"]').click();
+    await expect(page.getByTestId("confirm-dialog")).toBeVisible();
+    await page.getByTestId("confirm-no").click();
+    await expect(page.getByTestId("confirm-dialog")).toHaveCount(0);
+    await expect(row).toHaveCount(1);
+    await page.locator('[data-testid="preset-delete"][data-name="Тест"]').click();
+    await page.getByTestId("confirm-yes").click();
     await expect(row).toHaveCount(0);
     await expect(todaySelect).toHaveValue("");
     await expect(page.getByTestId("preset-error")).toHaveCount(0);
     expect(await (await request.get("/api/v1/rpc/preset-schedule")).json()).toEqual([]);
 
     await backToTimer(ui);
+    await showPlan(page);
     await page.getByTestId("plan-refresh").click();
     await expect(page.getByTestId("plan-refresh")).toBeEnabled();
     const after = await readPlan(page);

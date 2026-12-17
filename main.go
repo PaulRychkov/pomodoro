@@ -81,15 +81,15 @@ func main() {
 		Title:       "Pomodoro",
 		Width:       mainDefaultW,
 		Height:      mainDefaultH,
-		MinWidth:    60,
-		MinHeight:   restHeight,
+		MinWidth:    mainMinW,
+		MinHeight:   mainMinH,
 		Frameless:   true,
 		StartHidden: launch.quiet(),
 		AssetServer: &assetserver.Options{
 			Assets:  assets,
 			Handler: &soundHandler{app: app},
 		},
-		BackgroundColour: &options.RGBA{R: 0, G: 0, B: 0, A: 0},
+		BackgroundColour: &options.RGBA{R: 0xF8, G: 0xFA, B: 0xFC, A: 0xFF},
 		OnStartup:        app.startup,
 		OnDomReady:       app.domReady,
 		OnBeforeClose:    app.beforeClose,
@@ -103,10 +103,8 @@ func main() {
 		LogLevelProduction: wailslogger.WARNING,
 		Bind:               []any{app},
 		Windows: &windows.Options{
-			WebviewIsTransparent:              true,
-			WindowIsTranslucent:               true,
-			BackdropType:                      windows.None,
-			DisableFramelessWindowDecorations: true,
+			BackdropType: windows.None,
+			Theme:        windows.Light,
 		},
 	})
 	if err != nil {

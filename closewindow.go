@@ -29,23 +29,15 @@ func (a *App) CloseWindow() {
 	}
 	a.keepMainPlacementLocked()
 	a.mainPlacement.minimised = false
-	a.closed = true
-	if !a.fillScreenLocked() {
-		a.hideMainLocked()
-	}
+	a.hideMainLocked()
+	a.fillScreenLocked()
 }
 
 func (a *App) hideMainLocked() {
-	a.panelOpen = false
-	a.hovered = false
-	a.window(func() {
-		hideWindow()
-		setNoActivate(false)
-		clearWindowRegion()
-	})
+	a.closed = true
+	a.window(hideWindow)
 	a.log.Info("окно: закрыто, приложение работает в фоне", zap.String("from", a.mode))
-	a.mode = modeMain
-	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeMain)
+	a.switchLocked(modeMain)
 }
 
 func (a *App) OpenWindow() {

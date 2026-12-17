@@ -3,7 +3,6 @@ package main
 import (
 	"time"
 
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"go.uber.org/zap"
 
 	"github.com/PaulRychkov/pomodoro/internal/engine"
@@ -61,38 +60,18 @@ func (a *App) showRest(since time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.restSince, a.restWanted = since, true
-	switch {
-	case a.mode == modeRest:
-		runtime.EventsEmit(a.ctx, "activity:rest", since)
-	case !a.mainInSightLocked():
+	if a.mode != modeRest && !a.mainInSightLocked() {
 		a.showRestLocked()
 	}
+	a.feed.poke()
 }
 
 func (a *App) showRestLocked() {
 	a.restPrev = a.mode
 	if a.mode == modeMain {
 		a.keepMainPlacementLocked()
-		a.restPlacement = a.mainPlacement
 	}
-	a.panelOpen = false
-	a.hovered = false
-	own := placeSpot{At: a.prefs.Plaque, Depth: restHeight}
-	circle := placeSpot{At: a.prefs.Overlay, Depth: a.overlaySize()}
-	region := a.showPlaqueRegion(a.plaqueW)
-	a.window(func() {
-		setNoActivate(true)
-		showWithoutActivation()
-		region()
-		if !placeRestPill(restWidth, restHeight, own, circle) {
-			runtime.WindowSetSize(a.ctx, restWidth, restHeight)
-		}
-	})
-	a.log.Info("окно: отдых", zap.String("from", a.mode), zap.Time("since", a.restSince))
-	a.mode = modeRest
-	a.watchTopmostLocked()
-	runtime.EventsEmit(a.ctx, "activity:rest", a.restSince)
-	runtime.EventsEmit(a.ctx, "pomodoro:mode", modeRest)
+	a.switchLocked(modeRest)
 }
 
 func (a *App) hideRest() {
@@ -104,18 +83,10 @@ func (a *App) hideRest() {
 	}
 	st := a.engine.Snapshot()
 	if a.restPrev == modeOverlay || (st.SessionID != nil && st.Phase == engine.PhaseFocus) {
-		a.layoutOverlayLocked()
+		a.showCircleLocked()
 		return
 	}
-	if a.closed {
-		a.hideMainLocked()
-		return
-	}
-	p := a.mainPlacement
-	if a.restPrev == modeMain {
-		p = a.restPlacement
-	}
-	a.showMainLocked(p, !p.valid, true)
+	a.switchLocked(modeMain)
 }
 
 func (a *App) HidePlaque() (models.Settings, error) {

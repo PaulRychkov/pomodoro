@@ -33,7 +33,52 @@ func (t *T) workingUntil(w *UserWindow, limit time.Duration, what string, done f
 	t.Fatalf("not reached: %s", what)
 }
 
+func (t *T) wheelMacro(w *UserWindow) {
+	x, y := w.Point()
+	for i := range 11 {
+		turn := int32(120)
+		if i >= 5 {
+			turn = -120
+		}
+		if err := t.b.Agent.Wheel(x, y, turn); err != nil {
+			t.Fatalf("wheel: %v", err)
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+}
+
 func init() {
+	register("absence.wheel-of-the-mouse", "The mouse turns its own wheel there and back every 25 seconds over a work window: nobody is at the laptop, no pomodoro starts, a running one is paused", func(t *T) {
+		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, true)})
+		code := t.Page(workPage, workArea)
+		code.Focus()
+		t.Sleep(35 * time.Second)
+		turning := func(d time.Duration, what string, holds func() (bool, string)) {
+			for end := time.Now().Add(d); time.Now().Before(end); {
+				t.wheelMacro(code)
+				for next := time.Now().Add(25 * time.Second); time.Now().Before(next); time.Sleep(time.Second) {
+					if ok, detail := holds(); !ok {
+						t.Errorf("%s: %s", what, detail)
+						return
+					}
+				}
+			}
+		}
+		turning(150*time.Second, "an empty room", func() (bool, string) {
+			st, err := app.REST.State()
+			a := app.Status()
+			return err != nil || st.SessionID == nil && a.Kind == "idle", fmt.Sprintf("phase %s activity %s idle %d s", st.Phase, a.Kind, a.IdleSeconds)
+		})
+		t.Check(len(app.Sessions()) == 0, "sessions in an empty room: %+v", app.Sessions())
+		st := app.WaitAutoFocus(code, autoFocusWait)
+		began := time.Now()
+		turning(50*time.Second, "after the person left", func() (bool, string) {
+			s, err := app.REST.State()
+			away := time.Since(began) < 40*time.Second
+			return away || err != nil || s.Paused || s.Break() || s.SessionID == nil, fmt.Sprintf("pomodoro %s runs on: %+v", st.Session(), s)
+		})
+	})
+
 	register("absence.after-a-break", "The break ends while nobody is at the laptop: no pomodoro runs until the person is back, then the interrupted one goes on", func(t *T) {
 		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: everythingAutomatic(900)})
 		code := t.Page(workPage, workArea)
@@ -44,13 +89,16 @@ func init() {
 			return focus.Phase == "focus" && !focus.Paused
 		})
 		app.WaitState(70*time.Second, "a break because nobody is there", func(s State) bool { return s.Break() })
+		t.NothingHangs(app, 5*time.Second, "during the break of an empty room")
 		app.WaitState(150*time.Second, "the break is over and the app waits", func(s State) bool { return s.Phase == "idle" && s.AwaitsReturn })
-		app.noFocusWhileAway(100*time.Second, "no pomodoro in an empty room")
+		t.NothingHangs(app, 10*time.Second, "after the break of an empty room")
+		app.noFocusWhileAway(90*time.Second, "no pomodoro in an empty room")
 		code.Focus()
 		t.workingUntil(code, 60*time.Second, "the interrupted pomodoro after the return", func() bool {
 			st := app.State()
 			return st.Phase == "focus" && !st.Paused && st.Session() == focus.Session()
 		})
+		t.expectCircleAtTop(app, 180)
 		spent := t.Elapsed(app.State())
 		t.Check(spent < 200, "the empty room was counted as work: %d s", spent)
 		t.Check(len(app.Sessions()) <= 2, "extra sessions: %+v", app.Sessions())
@@ -76,11 +124,8 @@ func init() {
 	register("overlay.buttons-size", "The size of the circle buttons follows the setting at once and from the slider", func(t *T) {
 		app := t.Launch(AppOpts{Settings: func(s Settings) { sub(s, "overlay")["buttons_size"] = 20 }})
 		t.StartedFocus(app, "Кнопки")
-		width := func() float64 {
-			var w float64
-			_ = app.CDP.Eval(`document.querySelector('[data-testid="overlay-btn-pause"]')?.getBoundingClientRect().width ?? 0`, &w)
-			return w
-		}
+		app.openCard()
+		width := func() float64 { return app.controlSize("overlay-btn-pause") }
 		t.Eventually(5*time.Second, "small buttons", func() (bool, string) { w := width(); return w > 18 && w < 22, fmt.Sprint(w) })
 		if _, err := app.REST.Patch(func(s Settings) { sub(s, "overlay")["buttons_size"] = 48 }); err != nil {
 			t.Fatalf("settings: %v", err)

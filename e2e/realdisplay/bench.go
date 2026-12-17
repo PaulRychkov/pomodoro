@@ -21,7 +21,6 @@ const (
 	mainClass     = "wailsWindow"
 	s4uUser       = "pavel"
 	vkA           = 0x41
-	vkEscape      = 0x1B
 	vkF9          = 0x78
 	overlayTopCut = 0.2
 )
@@ -217,7 +216,10 @@ func (a *App) LaunchAgain(args ...string) {
 
 func (a *App) CloseMain() {
 	a.Click("btn-close")
-	a.waitHidden(5 * time.Second)
+	a.t.Eventually(5*time.Second, "main window hidden", func() (bool, string) {
+		w, ok := a.Window()
+		return ok && !w.Visible, fmt.Sprintf("%+v", w)
+	})
 }
 
 func (t *T) alive(pid int) bool {
@@ -243,7 +245,7 @@ func (a *App) connectCDP() {
 	a.CDP = cdp
 	t.Eventually(30*time.Second, "page rendered", func() (bool, string) {
 		var ok bool
-		err := cdp.Eval(`!!(document.querySelector('[data-testid="nav-timer"]') || document.querySelector('[data-testid="overlay"]') || document.querySelector('[data-testid="rest-timer"]'))`, &ok)
+		err := cdp.Eval(`!!(document.querySelector('[data-testid="nav-timer"]'))`, &ok)
 		return ok, fmt.Sprint(err)
 	})
 }
@@ -255,7 +257,7 @@ func (a *App) Reconnect() {
 	a.connectCDP()
 }
 
-func (a *App) Windows() []Window {
+func (a *App) windowsOf(class string) []Window {
 	list, err := a.t.b.Agent.Windows(strconv.Itoa(a.Pid))
 	if err != nil {
 		a.t.Logf("windows: %v", err)
@@ -263,7 +265,7 @@ func (a *App) Windows() []Window {
 	}
 	var out []Window
 	for _, w := range list {
-		if w.Class == mainClass {
+		if w.Class == class {
 			out = append(out, w)
 		}
 	}
@@ -271,7 +273,7 @@ func (a *App) Windows() []Window {
 }
 
 func (a *App) Window() (Window, bool) {
-	ws := a.Windows()
+	ws := a.windowsOf(mainClass)
 	for _, w := range ws {
 		if w.Visible {
 			return w, true
@@ -299,14 +301,6 @@ func (a *App) State() State {
 	return st
 }
 
-func (a *App) Mode() string {
-	var mode string
-	if err := a.CDP.Eval(`document.querySelector('[data-testid="overlay"]') ? "overlay" : document.querySelector('[data-testid="rest-timer"]') ? "rest" : document.querySelector('[data-testid="nav-timer"]') ? "main" : "loading"`, &mode); err != nil {
-		return "error: " + err.Error()
-	}
-	return mode
-}
-
 func (a *App) DPR() float64 {
 	var dpr float64
 	if err := a.CDP.Eval(`window.devicePixelRatio`, &dpr); err != nil || dpr == 0 {
@@ -329,6 +323,10 @@ func (a *App) ScreenPoint(selector string) (int32, int32, bool) {
 }
 
 func (a *App) Click(id string) {
+	if onWidget(id) {
+		a.clickWidget(id)
+		return
+	}
 	a.ClickSel(tid(id))
 }
 
@@ -361,6 +359,10 @@ func (a *App) ClickSel(selector string) {
 }
 
 func (a *App) Text(id string) string {
+	if onWidget(id) {
+		s, _ := a.WidgetView().spot(id)
+		return s.Text
+	}
 	s, err := a.CDP.Text(tid(id))
 	if err != nil {
 		a.t.Logf("text %s: %v", id, err)
@@ -369,6 +371,10 @@ func (a *App) Text(id string) string {
 }
 
 func (a *App) Has(id string) bool {
+	if onWidget(id) {
+		_, ok := a.WidgetView().spot(id)
+		return ok
+	}
 	ok, err := a.CDP.Exists(tid(id))
 	return err == nil && ok
 }

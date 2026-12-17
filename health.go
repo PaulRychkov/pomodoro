@@ -108,6 +108,10 @@ func (a *App) watchHealth(ctx context.Context) {
 		if !known {
 			continue
 		}
+		if responsive && !a.widget.Responds(healthProbeMs*time.Millisecond) {
+			a.log.Warn("оверлей не отвечает")
+			responsive = false
+		}
 		now = time.Now()
 		switch policy.ui(now, responsive) {
 		case hangReport:

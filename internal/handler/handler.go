@@ -33,6 +33,7 @@ type Handler struct {
 	syncToken string
 	static    fs.FS
 	activity  *activity.Service
+	screen    func() any
 }
 
 func New(e *engine.Engine, st store.Store, pl *plan.Service, log *zap.Logger) *Handler {
@@ -49,6 +50,11 @@ func (h *Handler) WithSync(svc *syncer.Service, token string) *Handler {
 
 func (h *Handler) WithActivity(svc *activity.Service) *Handler {
 	h.activity = svc
+	return h
+}
+
+func (h *Handler) WithScreen(now func() any) *Handler {
+	h.screen = now
 	return h
 }
 
@@ -204,6 +210,9 @@ func (h *Handler) Router() *gin.Engine {
 	api.GET("/activity/status", h.activityStatus)
 	api.GET("/activity/sessions/:id", h.activitySession)
 	h.rpcRoutes(api)
+	if h.screen != nil {
+		api.GET("/screen", func(c *gin.Context) { c.JSON(http.StatusOK, h.screen()) })
+	}
 
 	if h.sync != nil {
 		sg := api.Group("/sync", h.syncAuth())

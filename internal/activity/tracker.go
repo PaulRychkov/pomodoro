@@ -107,7 +107,6 @@ type Deps struct {
 	Catalog  Catalog
 	Store    SegmentStore
 	Settings func() models.ActivityConfig
-	Active   func(now time.Time) bool
 	Now      func() time.Time
 	Log      *zap.Logger
 }
@@ -857,8 +856,7 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 		t.restShown = *t.restSince
 	}
 
-	starts := cfg.AutoFocus && t.active(now)
-	if !starts {
+	if !cfg.AutoFocus {
 		t.work = effort{}
 	}
 	if now.Before(t.holdUntil) {
@@ -867,7 +865,7 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 	productive := kind == models.ActivityUseful || kind == models.ActivityRemote
 	returned := productive && present && t.here.reaches(t.opt.ResumeAfter, t.opt.ResumeInputs)
 	b := t.startBinding(v)
-	if st.SessionID == nil && st.AwaitsReturn && returned && b != nil && t.active(now) {
+	if st.SessionID == nil && st.AwaitsReturn && returned && b != nil {
 		t.start(ctx, now, *b, t.here.spent)
 		return
 	}
@@ -904,7 +902,7 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 			t.autoPaused = nil
 		}
 	case onBreak && !st.Paused:
-		if returned && b != nil && (starts || cfg.AutoFocus && st.ResumesFocus) {
+		if returned && b != nil && cfg.AutoFocus {
 			if t.workedThrough(st) {
 				if err := t.deps.Control.UndoBreak(ctx); err != nil && !errors.Is(err, engine.ErrNoBreakToUndo) {
 					t.deps.Log.Warn("отмена перерыва, через который шла работа", zap.Error(err))
@@ -915,7 +913,7 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 	case st.SessionID == nil:
 		breaks := cfg.AutoBreak && now.Before(t.breakDue)
 		switch {
-		case starts && productive && present && t.handsOn() && b != nil && t.work.reaches(t.opt.StartAfter, t.opt.StartInputs) && t.startAllowed(now):
+		case cfg.AutoFocus && productive && present && t.handsOn() && b != nil && t.work.reaches(t.opt.StartAfter, t.opt.StartInputs) && t.startAllowed(now):
 			t.start(ctx, now, *b, min(t.work.spent, t.opt.StartAfter))
 		case kind == models.ActivityIdle && breaks:
 			t.away(ctx, now, cfg, nil, lastInput)
@@ -926,10 +924,6 @@ func (t *Tracker) act(ctx context.Context, now time.Time, kind string, v Verdict
 			}
 		}
 	}
-}
-
-func (t *Tracker) active(now time.Time) bool {
-	return t.deps.Active == nil || t.deps.Active(now)
 }
 
 func (t *Tracker) workedThrough(st engine.State) bool {

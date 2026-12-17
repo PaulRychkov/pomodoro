@@ -201,13 +201,13 @@ func init() {
 			t.Logf("activities %v", names)
 		}
 		t.Eventually(20*time.Second, "painted sectors", func() (bool, string) {
-			n, _ := app.CDP.Count(`[data-testid="spent-sectors"] path`)
+			n := app.WidgetView().count("spent-sector")
 			return n >= 2, fmt.Sprint(n)
 		})
 	})
 
-	register("activity.idle-break-backdated", "30 s without input: a backdated break; input during the break continues the same pomodoro; a new absence continues the same break", func(t *T) {
-		app := t.Launch(AppOpts{Tasks: true, Settings: withActivity(true, true, true)})
+	register("activity.idle-break-backdated", "30 s without input: a backdated break and no circle on the screen; input during the break continues the same pomodoro with its circle; a new absence continues the same break", func(t *T) {
+		app := t.Launch(AppOpts{Tasks: true, Closed: true, Settings: withActivity(true, true, true)})
 		code := t.Page(workPage, workArea)
 		code.Focus()
 		focus := app.WaitAutoFocus(code, autoFocusWait)
@@ -217,6 +217,7 @@ func init() {
 		waited := time.Since(last)
 		t.Check(waited >= 28*time.Second, "break came after %.1fs of silence", waited.Seconds())
 		t.Check(brk.ResumesFocus, "break does not offer to continue the pomodoro")
+		t.NothingHangs(app, 5*time.Second, "while nobody is at the laptop")
 		b, ok := app.SessionByID(brk.Session())
 		if t.Check(ok, "break session missing") {
 			at, err := time.Parse(time.RFC3339Nano, b.StartedAt)
@@ -226,6 +227,7 @@ func init() {
 		t.Check(f.EndedAt == nil, "interrupted pomodoro was closed")
 		resumed := app.WaitAutoFocus(code, 30*time.Second)
 		t.Check(resumed.Session() == focus.Session(), "input in the break started another pomodoro: %s -> %s", focus.Session(), resumed.Session())
+		t.expectCircleAtTop(app, 180)
 		code.WorkFor(3 * time.Second)
 		t.quiet(0)
 		again := app.WaitState(50*time.Second, "second break", func(s State) bool { return s.Break() })
@@ -331,10 +333,9 @@ func init() {
 		})
 		app.WaitMode("rest", 8*time.Second)
 		t.Eventually(5*time.Second, "rest pill window", func() (bool, string) {
-			w, ok := app.Window()
-			wantW, wantH := t.b.px(164), t.b.px(24)
-			x := t.b.Screen.X + (t.b.Screen.W-wantW)/2
-			return ok && w.Visible && w.Topmost && w.W == wantW && w.H == wantH && abs32(w.X-x) <= 1 && w.Y == t.b.Screen.Y, fmt.Sprintf("%+v", w)
+			v, whole, detail := app.widgetWhole()
+			pill, ok := v.spot(pillID)
+			return ok && whole && abs32(pill.CX()-t.b.Screen.CX()) <= 2 && pill.Y == t.b.Screen.Y, fmt.Sprintf("pill %v; %s", pill.Rect, detail)
 		})
 		name := app.Text("rest-name")
 		t.Check(name != "", "rest pill without a name")
@@ -417,9 +418,9 @@ func init() {
 		t.Check(st.Detail == "Тренировка слепой печати: Monkeytype — typing test", "detail %q", st.Detail)
 		app.WaitMode("rest", 20*time.Second)
 		t.Eventually(5*time.Second, "unplanned pill", func() (bool, string) {
-			kind, _ := app.CDP.Attr(tid("rest-pill"), "data-kind")
+			v := app.WidgetView()
 			name := app.Text("rest-name")
-			return kind == "unplanned" && name == "Слепая печать" && app.Text("rest-digits") != "", fmt.Sprintf("kind %q name %q", kind, name)
+			return v.Outside && name == "Слепая печать" && app.Text("rest-digits") != "", fmt.Sprintf("outside the plan %v name %q", v.Outside, name)
 		})
 		t.KeepsForeground(w.Pid, 2*time.Second, "the window keeps the focus under the pill")
 		w.WorkFor(40 * time.Second)
@@ -455,11 +456,10 @@ func init() {
 		code.Focus()
 		app.WaitAutoFocus(code, autoFocusWait)
 		code.WorkFor(20 * time.Second)
-		x, y := t.b.circleCentre(180)
-		_ = t.b.Agent.Move(x, y, 8, 300)
+		app.openCard()
 		t.Eventually(6*time.Second, "card content", func() (bool, string) {
 			total := app.Text("pomodoro-total")
-			items, _ := app.CDP.Count(tid("pomodoro-item"))
+			items := app.WidgetView().count("pomodoro-item")
 			now := app.Text("overlay-now")
 			today := app.Text("today-total")
 			plan := app.Text("overlay-plan")
