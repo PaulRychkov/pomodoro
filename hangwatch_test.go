@@ -159,3 +159,31 @@ func TestPageThatNeverAnswersIsReloaded(t *testing.T) {
 		t.Fatalf("an answering page is healthy: %v", got)
 	}
 }
+
+func TestAStallOfTheWholeSystemIsNotCountedAsAHangOfTheApp(t *testing.T) {
+	if !systemStalled(false, false, true) {
+		t.Fatal("the app and the taskbar both silent is a system stall")
+	}
+	if systemStalled(false, true, true) {
+		t.Fatal("the taskbar answers, so the app itself hangs")
+	}
+	if systemStalled(false, false, false) {
+		t.Fatal("without a taskbar to compare with, the hang counts")
+	}
+	if systemStalled(true, false, true) {
+		t.Fatal("an answering app is not stalled")
+	}
+}
+
+func TestMemoryLoadIsWrittenWithItsUnits(t *testing.T) {
+	fields := memoryLoad{Percent: 93, FreeRAMMB: 1024, TotalRAMMB: 15257, FreeCommitMB: 5400, TotalCommitMB: 35430}.fields()
+	keys := map[string]bool{}
+	for _, f := range fields {
+		keys[f.Key] = true
+	}
+	for _, want := range []string{"memory_load_percent", "ram_free_mb", "ram_total_mb", "commit_free_mb", "commit_total_mb"} {
+		if !keys[want] {
+			t.Fatalf("missing %s in %v", want, keys)
+		}
+	}
+}

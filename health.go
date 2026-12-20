@@ -92,6 +92,7 @@ func (a *App) watchHealth(ctx context.Context) {
 	defer ticker.Stop()
 	last := time.Now()
 	var lastPing time.Time
+	stalled := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -109,8 +110,24 @@ func (a *App) watchHealth(ctx context.Context) {
 			continue
 		}
 		if responsive && !a.widget.Responds(healthProbeMs*time.Millisecond) {
-			a.log.Warn("оверлей не отвечает")
+			a.log.Warn("оверлей не отвечает", memoryFields()...)
 			responsive = false
+		}
+		if !responsive {
+			shell, shellKnown := shellResponds(healthProbeMs)
+			if systemStalled(responsive, shell, shellKnown) {
+				if !stalled {
+					stalled = true
+					a.log.Warn("не отвечает вся система, а не только помидор: зависание не засчитано", memoryFields()...)
+				}
+				policy.reset()
+				a.health.refresh(time.Now())
+				continue
+			}
+		}
+		if stalled && responsive {
+			stalled = false
+			a.log.Info("система снова отвечает", memoryFields()...)
 		}
 		now = time.Now()
 		switch policy.ui(now, responsive) {
@@ -160,7 +177,7 @@ func (a *App) snapshotHang(kind string) {
 		a.log.Warn("минидамп зависания", zap.Error(err))
 	}
 	pruneOldest(dir, "hang-*", hangFilesKept)
-	a.log.Warn("снимок зависания записан", zap.String("goroutines", stacks), zap.String("minidump", dump))
+	a.log.Warn("снимок зависания записан", append([]zap.Field{zap.String("goroutines", stacks), zap.String("minidump", dump)}, memoryFields()...)...)
 }
 
 func (a *App) restartAfterHang(reason string) {
