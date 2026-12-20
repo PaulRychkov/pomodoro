@@ -81,7 +81,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	}
 	cfg.URL = strings.TrimRight(cfg.URL, "/")
 	if cfg.Model == "" {
-		cfg.Model = "meta/muse-ember"
+		cfg.Model = "zai/glm-5.3-flash"
 	}
 	if cfg.CallLimit <= 0 {
 		cfg.CallLimit = 1000
