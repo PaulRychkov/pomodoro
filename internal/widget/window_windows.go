@@ -4,6 +4,7 @@ package widget
 
 import (
 	"errors"
+	"fmt"
 	"image"
 	"math"
 	"os"
@@ -32,6 +33,8 @@ const (
 	dragStart       = 4
 	hiddenTopShare  = 0.2
 	restartDelay    = 2 * time.Second
+	busyShift       = 48
+	busyClock       = 1<<busyShift - 1
 	handlerBacklog  = 32
 	windowStyleBase = wsExLayered | wsExTopmost | wsExToolWindow | wsExNoActivate
 )
@@ -42,6 +45,8 @@ type Window struct {
 	calls    chan func()
 	hwnd     atomic.Uintptr
 	closed   atomic.Bool
+	epoch    time.Time
+	busy     atomic.Uint64
 
 	mu      sync.Mutex
 	want    View
@@ -93,6 +98,7 @@ type panel struct {
 	inside  bool
 	press   press
 	visible bool
+	depth   int
 	cursor  uintptr
 	arrow   uintptr
 	hand    uintptr
@@ -100,7 +106,7 @@ type panel struct {
 }
 
 func New(log *zap.Logger, spots Spots, handlers Handlers) *Window {
-	return &Window{log: log, spots: spots, handlers: handlers, calls: make(chan func(), handlerBacklog), wake: make(chan struct{}, 1), shown: Snapshot{Elements: []Spot{}}}
+	return &Window{log: log, spots: spots, handlers: handlers, calls: make(chan func(), handlerBacklog), wake: make(chan struct{}, 1), shown: Snapshot{Elements: []Spot{}}, epoch: time.Now()}
 }
 
 func (w *Window) Show(v View) {
@@ -174,6 +180,21 @@ func (w *Window) Responds(timeout time.Duration) bool {
 	var result uintptr
 	ok, _, _ := procSendMessageTimeout.Call(hwnd, wmNull, 0, 0, abortIfHung|errorOnExit, uintptr(timeout/time.Millisecond), uintptr(unsafe.Pointer(&result)))
 	return ok != 0
+}
+
+func (w *Window) enter(message uint32) {
+	w.busy.Store(uint64(message&0xFFFF)<<busyShift | uint64(time.Since(w.epoch).Milliseconds()+1)&busyClock)
+}
+
+func (w *Window) leave() { w.busy.Store(0) }
+
+func (w *Window) Busy() (string, time.Duration) {
+	v := w.busy.Load()
+	if v == 0 {
+		return "", 0
+	}
+	since := time.Duration(int64(v&busyClock)-1) * time.Millisecond
+	return messageName(uint32(v >> busyShift)), time.Since(w.epoch) - since
 }
 
 func (w *Window) Close() {
@@ -262,6 +283,33 @@ func (w *Window) live() error {
 	}
 }
 
+var messageNames = map[uint32]string{
+	wmNull:           "null",
+	wmDestroy:        "destroy",
+	wmClose:          "close",
+	wmSettingChange:  "setting-change",
+	wmSetCursor:      "set-cursor",
+	wmMouseActivate:  "mouse-activate",
+	wmDisplayChange:  "display-change",
+	wmTimer:          "timer",
+	wmMouseMove:      "mouse-move",
+	wmLeftDown:       "left-down",
+	wmLeftUp:         "left-up",
+	wmLeftDouble:     "left-double",
+	wmCaptureChanged: "capture-changed",
+	wmMouseLeave:     "mouse-leave",
+	wmDpiChanged:     "dpi-changed",
+	wmRefresh:        "refresh",
+	wmFrame:          "frame",
+}
+
+func messageName(m uint32) string {
+	if name, ok := messageNames[m]; ok {
+		return name
+	}
+	return fmt.Sprintf("0x%04X", m)
+}
+
 func systemFonts() string {
 	if root := os.Getenv("SystemRoot"); root != "" {
 		return filepath.Join(root, "Fonts")
@@ -275,6 +323,19 @@ func loadCursor(id uintptr) uintptr {
 }
 
 func (s *panel) proc(hwnd, message, wParam, lParam uintptr) uintptr {
+	if s.depth == 0 {
+		s.owner.enter(uint32(message))
+	}
+	s.depth++
+	r := s.handle(hwnd, message, wParam, lParam)
+	s.depth--
+	if s.depth == 0 {
+		s.owner.leave()
+	}
+	return r
+}
+
+func (s *panel) handle(hwnd, message, wParam, lParam uintptr) uintptr {
 	if s.hwnd == 0 {
 		s.hwnd = hwnd
 	}
@@ -384,7 +445,7 @@ func (s *panel) settle(p Point) {
 	}
 	s.screen, s.scale = box, scale
 	if s.view.Mode == ModePill {
-		body := Compose(s.view, Interaction{}, box.room(p, scale), scale, s.fonts).Body
+		body := Body(s.view, scale, s.fonts)
 		p.X, p.Y = box.keep(int32(math.Round(body.W*scale)), int32(math.Round(body.H*scale)), p.X, p.Y)
 	} else {
 		half := int32(math.Round(s.view.depth(s.view.Mode) * scale / 2))

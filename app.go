@@ -60,6 +60,8 @@ type App struct {
 	closed        bool
 	exiting       atomic.Bool
 	gaveUp        atomic.Bool
+	overlayBack   recoveryWatch
+	mainBack      recoveryWatch
 	lifecycle     *lifecycleStore
 
 	sampler    activity.Sampler

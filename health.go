@@ -105,25 +105,30 @@ func (a *App) watchHealth(ctx context.Context) {
 			a.health.refresh(now)
 		}
 		last = now
-		responsive, known := uiResponds(healthProbeMs)
-		if !known {
+		probe := a.probe()
+		if !probe.mainKnown {
 			continue
 		}
-		if responsive && !a.widget.Responds(healthProbeMs*time.Millisecond) {
-			a.log.Warn("оверлей не отвечает", memoryFields()...)
-			responsive = false
-		}
-		if !responsive {
-			shell, shellKnown := shellResponds(healthProbeMs)
-			if systemStalled(responsive, shell, shellKnown) {
-				if !stalled {
-					stalled = true
-					a.log.Warn("не отвечает вся система, а не только помидор: зависание не засчитано", memoryFields()...)
-				}
-				policy.reset()
-				a.health.refresh(time.Now())
-				continue
+		responsive := probe.own()
+		if !responsive && probe.systemStalled() {
+			if !stalled {
+				stalled = true
+				a.log.Warn("не отвечает вся система, а не только помидор: зависание не засчитано", append(probe.fields(), memoryFields()...)...)
 			}
+			policy.reset()
+			a.health.refresh(time.Now())
+			continue
+		}
+		if probe.main && !probe.overlay {
+			busy, busyFor := a.widget.Busy()
+			a.log.Warn("оверлей не отвечает", append(append(probe.fields(), overlayBusyFields(busy, busyFor)...), memoryFields()...)...)
+			a.overlayBack.await(a.log, "оверлей", a.widget.Responds)
+		}
+		if !probe.main {
+			a.mainBack.await(a.log, "главное окно", func(d time.Duration) bool {
+				ok, _ := uiResponds(uint32(d / time.Millisecond))
+				return ok
+			})
 		}
 		if stalled && responsive {
 			stalled = false
@@ -154,6 +159,13 @@ func (a *App) watchHealth(ctx context.Context) {
 			a.restartAfterHang("интерфейс не ожил после перезагрузки страницы")
 		}
 	}
+}
+
+func overlayBusyFields(message string, busy time.Duration) []zap.Field {
+	if message == "" {
+		return []zap.Field{zap.String("overlay_thread", "ждёт сообщений")}
+	}
+	return []zap.Field{zap.String("overlay_thread", message), zap.Duration("overlay_busy", busy)}
 }
 
 func (a *App) snapshotHang(kind string) {

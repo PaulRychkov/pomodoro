@@ -123,9 +123,24 @@ func (b *sceneBuilder) label(id, text string, x, baseline, limit float64, st tex
 	return width
 }
 
+func circleBody(v Circle) Rect {
+	size := float64(v.Style.Size)
+	return Rect{X: -size / 2, W: size, H: size}
+}
+
+func Body(v View, scale float64, fonts *Fonts) Rect {
+	switch v.Mode {
+	case ModeCircle:
+		return circleBody(v.Circle)
+	case ModePill:
+		return measurePill(v.Pill, scale, fonts).body
+	}
+	return Rect{}
+}
+
 func (b *sceneBuilder) circle(v Circle) Rect {
 	size := float64(v.Style.Size)
-	body := Rect{X: -size / 2, W: size, H: size}
+	body := circleBody(v)
 	b.take(body)
 	b.element(Element{ID: idCircle, Rect: body, Round: true, Drag: true})
 	for _, s := range v.Sectors {
@@ -175,16 +190,28 @@ func (b *sceneBuilder) digits(v Circle, cy float64) {
 	})
 }
 
-func (b *sceneBuilder) pill(v Pill) Rect {
+type pillShape struct {
+	body       Rect
+	nameStyle  textStyle
+	nameWidth  float64
+	clockWidth float64
+}
+
+func measurePill(v Pill, scale float64, fonts *Fonts) pillShape {
 	nameStyle := textStyle{size: 12, color: muted}
 	if v.Outside {
 		nameStyle = textStyle{size: 12, bold: true, color: deep}
 	}
-	name := b.fonts.fit(v.Name, nameStyle, b.scale, pillNameLimit)
-	nameWidth := b.fonts.width(name, nameStyle, b.scale)
-	clockWidth := math.Ceil(b.fonts.width(v.Clock, strongText, b.scale))
+	nameWidth := fonts.width(fonts.fit(v.Name, nameStyle, scale, pillNameLimit), nameStyle, scale)
+	clockWidth := math.Ceil(fonts.width(v.Clock, strongText, scale))
 	width := math.Ceil((pillPad+nameWidth+pillGap+clockWidth+pillCloseWidth)/2) * 2
-	body := Rect{X: -width / 2, W: width, H: pillHeight}
+	return pillShape{body: Rect{X: -width / 2, W: width, H: pillHeight}, nameStyle: nameStyle, nameWidth: nameWidth, clockWidth: clockWidth}
+}
+
+func (b *sceneBuilder) pill(v Pill) Rect {
+	shape := measurePill(v, b.scale, b.fonts)
+	body, nameStyle, nameWidth, clockWidth := shape.body, shape.nameStyle, shape.nameWidth, shape.clockWidth
+	width := body.W
 	b.take(body)
 	hot := b.state.Hover == ActPillHide
 	opened := b.state.Hover == ActPillOpen

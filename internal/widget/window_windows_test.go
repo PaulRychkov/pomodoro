@@ -66,3 +66,37 @@ func TestTheDescriptionFollowsTheWidgetWhileItIsDraggedWithoutRedrawing(t *testi
 		t.Fatal("the stored description was changed in place")
 	}
 }
+
+func TestTheWindowThreadTellsWhichMessageItIsStuckInAndForHowLong(t *testing.T) {
+	w := New(zap.NewNop(), Spots{}, Handlers{})
+	if name, _ := w.Busy(); name != "" {
+		t.Fatalf("an idle window thread reports %q", name)
+	}
+	w.enter(wmFrame)
+	time.Sleep(30 * time.Millisecond)
+	name, d := w.Busy()
+	if name != "frame" || d < 30*time.Millisecond || d > 5*time.Second {
+		t.Fatalf("busy = %q for %v, want frame for about 30ms", name, d)
+	}
+	w.leave()
+	if name, _ := w.Busy(); name != "" {
+		t.Fatalf("after the message the thread still reports %q", name)
+	}
+	w.enter(0xC123)
+	if name, _ := w.Busy(); name != "0xC123" {
+		t.Fatalf("an unknown message is reported as %q", name)
+	}
+}
+
+func TestAPillIsMeasuredWithoutDrawingItAndMatchesTheDrawnBody(t *testing.T) {
+	fonts := testFonts(t)
+	v := View{Mode: ModePill, Pill: Pill{Name: "Работа с ИИ и другое", Clock: "12:34", Outside: true}}
+	drawn := Compose(v, Interaction{}, wideRoom, 1.25, fonts).Body
+	if got := Body(v, 1.25, fonts); got != drawn {
+		t.Fatalf("measured body %+v differs from the drawn one %+v", got, drawn)
+	}
+	c := focusView(120, 30)
+	if got, want := Body(c, 1.5, fonts), Compose(c, Interaction{}, wideRoom, 1.5, fonts).Body; got != want {
+		t.Fatalf("measured circle %+v differs from the drawn one %+v", got, want)
+	}
+}
