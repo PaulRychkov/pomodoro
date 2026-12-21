@@ -50,6 +50,7 @@ const (
 	wmMouseLeave        = 0x02A3
 	wmDpiChanged        = 0x02E0
 	wmRefresh           = 0x8000 + 1
+	wmFrame             = 0x8000 + 2
 	maxWindowsAbove     = 256
 	defaultDpi          = 96
 	perMonitorAwareV2   = ^uintptr(3)

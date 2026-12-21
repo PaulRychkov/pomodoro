@@ -43,9 +43,32 @@ type Window struct {
 	hwnd     atomic.Uintptr
 	closed   atomic.Bool
 
-	mu    sync.Mutex
-	want  View
-	spots Spots
+	mu      sync.Mutex
+	want    View
+	spots   Spots
+	shown   Snapshot
+	shownAt Point
+	anchor  Point
+
+	renderMu   sync.Mutex
+	job        frameJob
+	jobWaiting bool
+	done       frame
+	doneReady  bool
+	wake       chan struct{}
+}
+
+type frameJob struct {
+	view   View
+	state  Interaction
+	room   Room
+	scale  float64
+	anchor Point
+}
+
+type frame struct {
+	job   frameJob
+	scene Scene
 	shown Snapshot
 }
 
@@ -77,7 +100,7 @@ type panel struct {
 }
 
 func New(log *zap.Logger, spots Spots, handlers Handlers) *Window {
-	return &Window{log: log, spots: spots, handlers: handlers, calls: make(chan func(), handlerBacklog), shown: Snapshot{Elements: []Spot{}}}
+	return &Window{log: log, spots: spots, handlers: handlers, calls: make(chan func(), handlerBacklog), wake: make(chan struct{}, 1), shown: Snapshot{Elements: []Spot{}}}
 }
 
 func (w *Window) Show(v View) {
@@ -92,8 +115,55 @@ func (w *Window) Show(v View) {
 
 func (w *Window) Snapshot() Snapshot {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.shown
+	shown, dx, dy := w.shown, w.anchor.X-w.shownAt.X, w.anchor.Y-w.shownAt.Y
+	w.mu.Unlock()
+	if (dx == 0 && dy == 0) || shown.Mode == ModeHidden {
+		return shown
+	}
+	out := shown
+	out.Window.X, out.Window.Y = out.Window.X+dx, out.Window.Y+dy
+	out.Elements = make([]Spot, len(shown.Elements))
+	for i, e := range shown.Elements {
+		e.X, e.Y = e.X+dx, e.Y+dy
+		out.Elements[i] = e
+	}
+	return out
+}
+
+func (w *Window) request(job frameJob) {
+	w.renderMu.Lock()
+	w.job, w.jobWaiting = job, true
+	w.renderMu.Unlock()
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (w *Window) render(fonts *Fonts) {
+	for range w.wake {
+		w.renderMu.Lock()
+		job, waiting := w.job, w.jobWaiting
+		w.jobWaiting = false
+		w.renderMu.Unlock()
+		if !waiting {
+			continue
+		}
+		scene := Compose(job.view, job.state, job.room, job.scale, fonts)
+		done := frame{job: job, scene: scene, shown: describe(job.view, job.state, scene, job.anchor, job.scale)}
+		w.renderMu.Lock()
+		w.done, w.doneReady = done, true
+		w.renderMu.Unlock()
+		w.post(wmFrame)
+	}
+}
+
+func (w *Window) takeFrame() (frame, bool) {
+	w.renderMu.Lock()
+	defer w.renderMu.Unlock()
+	done, ready := w.done, w.doneReady
+	w.done, w.doneReady = frame{}, false
+	return done, ready
 }
 
 func (w *Window) Responds(timeout time.Duration) bool {
@@ -130,6 +200,13 @@ func (w *Window) Run() {
 		for f := range w.calls {
 			f()
 		}
+	}()
+	go func() {
+		fonts, err := LoadFonts(systemFonts())
+		if err != nil {
+			w.log.Warn("шрифты кадров оверлея", zap.Error(err))
+		}
+		w.render(fonts)
 	}()
 	go func() {
 		runtime.LockOSThread()
@@ -204,6 +281,9 @@ func (s *panel) proc(hwnd, message, wParam, lParam uintptr) uintptr {
 	switch uint32(message) {
 	case wmRefresh:
 		s.refresh()
+		return 0
+	case wmFrame:
+		s.present()
 		return 0
 	case wmMouseActivate:
 		return mouseActivateNone
@@ -323,14 +403,22 @@ func (s *panel) replace() {
 }
 
 func (s *panel) draw() {
-	s.scene = Compose(s.view, s.state, s.screen.room(s.anchor, s.scale), s.scale, s.fonts)
+	s.owner.request(frameJob{view: s.view, state: s.state, room: s.screen.room(s.anchor, s.scale), scale: s.scale, anchor: s.anchor})
+}
+
+func (s *panel) present() {
+	done, ready := s.owner.takeFrame()
+	if !ready {
+		return
+	}
+	s.scene = done.scene
 	if s.scene.Image == nil {
 		if s.visible {
 			s.visible = false
 			s.kill(timerWatch)
 			_, _, _ = procShowWindow.Call(s.hwnd, swHide)
 		}
-		s.publish()
+		s.publish(done)
 		return
 	}
 	if !s.paint(s.scene.Image) {
@@ -342,13 +430,18 @@ func (s *panel) draw() {
 		_, _, _ = procShowWindow.Call(s.hwnd, swShowNoActivate)
 		s.raise()
 	}
-	s.publish()
+	s.publish(done)
 }
 
-func (s *panel) publish() {
-	shown := describe(s.view, s.state, s.scene, s.anchor, s.scale)
+func (s *panel) publish(done frame) {
 	s.owner.mu.Lock()
-	s.owner.shown = shown
+	s.owner.shown, s.owner.shownAt, s.owner.anchor = done.shown, done.job.anchor, s.anchor
+	s.owner.mu.Unlock()
+}
+
+func (s *panel) moved() {
+	s.owner.mu.Lock()
+	s.owner.anchor = s.anchor
 	s.owner.mu.Unlock()
 }
 
@@ -500,7 +593,7 @@ func (s *panel) drag(p Point) {
 	s.anchor = Point{X: s.press.from.X + dx, Y: s.press.from.Y + dy}
 	at := s.corner()
 	_, _, _ = procSetWindowPos.Call(s.hwnd, 0, uintptr(int(at.X)), uintptr(int(at.Y)), 0, 0, swpNoSize|swpNoZOrder|swpNoOwnerZOrder|swpNoActivate)
-	s.publish()
+	s.moved()
 }
 
 func (s *panel) mouseUp() {

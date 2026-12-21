@@ -22,6 +22,7 @@ type canvas struct {
 	scale  float64
 	origin Point
 	fonts  *Fonts
+	raster *vector.Rasterizer
 }
 
 type vertex struct{ x, y float64 }
@@ -78,7 +79,12 @@ func (c *canvas) fill(o *outline, col color.NRGBA) {
 	if area.Empty() {
 		return
 	}
-	r := vector.NewRasterizer(area.Dx(), area.Dy())
+	if c.raster == nil {
+		c.raster = vector.NewRasterizer(area.Dx(), area.Dy())
+	} else {
+		c.raster.Reset(area.Dx(), area.Dy())
+	}
+	r := c.raster
 	for _, step := range o.draw {
 		step(r, float64(area.Min.X), float64(area.Min.Y))
 	}
