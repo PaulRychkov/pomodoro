@@ -71,6 +71,18 @@ test.describe("раскладка дня", () => {
     await expectNoHorizontalScroll(page, info);
   });
 
+  test("над планом столько же помидоров, сколько на таймере, а не влезшие названы отдельно", async ({ page, request }) => {
+    await boot(request, page, { now: "10:20" });
+    const total = Number(await page.getByTestId("day-counter").getAttribute("data-total"));
+    const groups = await readPlan(page);
+    const left = overflowGroup(groups)?.slots.length ?? 0;
+    expect(left, "в этот день часть помидоров не влезает").toBeGreaterThan(0);
+    expect(committed(groups)).toHaveLength(total);
+    await showPlan(page);
+    const summary = page.getByTestId("plan-summary");
+    await expect(summary).toHaveText(new RegExp(`^${total} помидор\\S* · сделано 0 · не влезли ${left}$`));
+  });
+
   test("в свободное время помидоры занимают только другие задачи, окно — своё время", async ({ page, request }) => {
     await boot(request, page);
     const groups = await readPlan(page);

@@ -18,12 +18,15 @@ export default function PlanScreen() {
     return slot ? buildSlotView(slot, { state, remaining }) : null;
   };
   const editingView = editing == null ? null : viewOf(editing);
-  const doneCount = plan.plan.filter((s) => s.done).length;
+  const fitting = plan.plan.filter((s) => !s.overflow);
+  const doneCount = fitting.filter((s) => s.done).length;
+  const leftOut = plan.plan.length - fitting.length;
   return (
     <div data-testid="plan" className="pb-6">
       <div className="flex min-h-12 items-center justify-between gap-3 pl-4 pr-1 wide:pl-6 wide:pr-3">
-        <p className="text-sub text-muted">
-          {countOf(plan.plan.length, "помидор", "помидора", "помидоров")} · сделано {doneCount}
+        <p data-testid="plan-summary" className="text-sub text-muted">
+          {countOf(fitting.length, "помидор", "помидора", "помидоров")} · сделано {doneCount}
+          {leftOut > 0 && ` · не влезли ${leftOut}`}
         </p>
         <Button
           data-testid="plan-refresh"

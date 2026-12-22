@@ -17,7 +17,7 @@ export function useAppData() {
   useEffect(() => {
     let cancelled = false;
     let offState = () => {};
-    const subscribe = () => {
+    const subscribe = (known: State) => {
       offState = onStatePush((push) => {
         setState(push.state);
         let settingsChanged = push.reason === "settings";
@@ -37,7 +37,7 @@ export function useAppData() {
         if (push.reason === "completed" && push.state.sound_enabled) {
           playChime(settingsRef.current?.sound_file ?? null);
         }
-      });
+      }, known);
     };
     const load = () => {
       Promise.resolve()
@@ -45,7 +45,7 @@ export function useAppData() {
         .then(([st, se]) => {
           if (cancelled) return;
           stampRef.current = st.settings_stamp ?? "";
-          subscribe();
+          subscribe(st);
           setState(st);
           setSettings(se);
           setStartupError(null);

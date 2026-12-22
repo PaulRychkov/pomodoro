@@ -7,7 +7,7 @@ import SessionRow from "./SessionRow";
 
 export default function SessionList() {
   const { sessionsVersion } = useApp();
-  const { sessions, error, relabel } = useSessions(sessionsVersion);
+  const { sessions, running, error, relabel } = useSessions(sessionsVersion);
   const [editing, setEditing] = useState<string | null>(null);
 
   const save = (id: string, binding: Binding) => {
@@ -25,8 +25,10 @@ export default function SessionList() {
       )}
       {sessions.length === 0 ? (
         <div data-testid="sessions-empty" className="px-6 py-12 text-center">
-          <p className="text-body font-semibold">Пока пусто</p>
-          <p className="pt-1 text-sub text-muted">Запусти первый помидор — он появится здесь.</p>
+          <p className="text-body font-semibold">{running ? "Первый помидор ещё идёт" : "Пока пусто"}</p>
+          <p className="pt-1 text-sub text-muted">
+            {running ? "Он появится здесь, когда закончится." : "Запусти первый помидор — он появится здесь."}
+          </p>
         </div>
       ) : (
         <RowList>

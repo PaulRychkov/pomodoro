@@ -4,12 +4,17 @@ import type { Binding, Session } from "../types";
 
 export function useSessions(version: number) {
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     api
       .listTodaySessions()
-      .then((list) => setSessions((list ?? []).filter((s) => s.kind === "focus" && s.ended_at)))
+      .then((list) => {
+        const focus = (list ?? []).filter((s) => s.kind === "focus");
+        setSessions(focus.filter((s) => s.ended_at));
+        setRunning(focus.some((s) => !s.ended_at));
+      })
       .catch(() => setError("Не удалось загрузить помидоры. Попробуй обновить позже."));
   }, []);
 
@@ -31,5 +36,5 @@ export function useSessions(version: number) {
     [load],
   );
 
-  return { sessions, error, relabel };
+  return { sessions, running, error, relabel };
 }

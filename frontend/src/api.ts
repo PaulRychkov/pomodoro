@@ -210,13 +210,13 @@ function deriveReasons(prev: State, next: State, prevAt: number): string[] {
   return reasons;
 }
 
-export function onStatePush(cb: (push: StatePush) => void): () => void {
+export function onStatePush(cb: (push: StatePush) => void, known?: State): () => void {
   if (window.runtime) {
     return window.runtime.EventsOn("pomodoro:state", (data) => cb(data as StatePush));
   }
-  let prev: State | null = null;
-  let prevAt = 0;
-  let prevKey = "";
+  let prev: State | null = known ?? null;
+  let prevAt = known ? Date.now() : 0;
+  let prevKey = known ? JSON.stringify(known) : "";
   const timer = window.setInterval(async () => {
     try {
       const st = await restApi.getState();

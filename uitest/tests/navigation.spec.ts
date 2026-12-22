@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { NO_TASKS, PomodoroPage, openSlot, reset, showJournal, showPlan } from "./helpers";
+import { NO_TASKS, PomodoroPage, advance, openSlot, reset, showJournal, showPlan } from "./helpers";
 import { isMobile } from "./plan-helpers";
 
 const SETTINGS_CONTROLS = [
@@ -227,5 +227,16 @@ test.describe("пустые состояния", () => {
     await expect(page.getByTestId("sessions-empty")).toContainText("Запусти первый помидор");
     await showJournal(page, "activity");
     await expect(page.getByTestId("activity-empty")).toContainText("Слежение выключено");
+  });
+
+  test("пока первый помидор идёт, журнал не зовёт его запустить", async ({ page, request }) => {
+    await reset(request, { tasks: NO_TASKS, now: "10:20" });
+    const ui = new PomodoroPage(page);
+    await ui.open();
+    await ui.startFocus();
+    await advance(request, 5 * 60);
+    await showJournal(page, "sessions");
+    await expect(page.getByTestId("sessions-empty")).toContainText("Первый помидор ещё идёт");
+    await expect(page.getByTestId("sessions-empty")).not.toContainText("Запусти");
   });
 });
