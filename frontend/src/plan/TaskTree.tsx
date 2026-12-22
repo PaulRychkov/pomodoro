@@ -69,13 +69,13 @@ function TreeRow({ node, depth, onPick }: TreeRowProps) {
 export default function TaskTree({ tree, onPick }: { tree: PickerNode[]; onPick: (patch: SlotPatch) => void }) {
   if (tree.length === 0) {
     return (
-      <p data-testid="picker-empty" className="px-4 py-4 text-sub text-muted wide:px-6">
+      <p data-testid="picker-empty" className="px-4 py-4 text-sub text-muted">
         На сегодня задач нет. Можно задать свою метку.
       </p>
     );
   }
   return (
-    <ul className="px-2 wide:px-4">
+    <ul className="px-2 py-1">
       {tree.map((node) => (
         <TreeRow key={`${node.kind}:${node.id}`} node={node} depth={0} onPick={onPick} />
       ))}

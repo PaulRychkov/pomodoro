@@ -1,3 +1,4 @@
+import { Pause } from "lucide-react";
 import { useApp } from "../model/AppModel";
 import DaySummary from "../timer/DaySummary";
 import ElsewhereNote from "../timer/ElsewhereNote";
@@ -11,21 +12,22 @@ export default function TimerScreen() {
   return (
     <div
       data-testid="timer-screen"
-      className="timer-sizing mx-auto flex min-h-full w-full max-w-md flex-col items-center gap-6 px-4 pb-6 pt-4 wide:px-6 wide:pt-6"
+      className="timer-sizing mx-auto flex min-h-full w-full max-w-md flex-col items-center gap-5 px-4 pb-5 pt-2 wide:px-6 wide:pt-5"
     >
       {state.elsewhere && <ElsewhereNote run={state.elsewhere} />}
-      <div className="flex w-full flex-1 flex-col items-center justify-center gap-3">
+      <div className="flex w-full flex-1 flex-col items-center justify-center gap-4">
         <PhaseTitle state={state} />
-        <TimerRing fraction={timer.fraction} rest={timer.isBreak}>
+        <TimerRing fraction={timer.active ? timer.fraction : 0} rest={timer.isBreak} paused={state.paused}>
           <span
             data-testid="timer-digits"
-            className="font-semibold leading-none"
-            style={{ fontSize: "min(calc(var(--digits) * var(--ts)), calc(var(--ring) * 0.26))" }}
+            className={`font-semibold leading-none tracking-tight ${state.paused ? "text-soft" : "text-ink"}`}
+            style={{ fontSize: "min(calc(var(--ring-w) * 0.25 * var(--ts)), calc(var(--ring-w) * 0.3))" }}
           >
             {timer.digits}
           </span>
           {state.paused && (
-            <span data-testid="paused-label" className="mt-1 text-sub text-muted">
+            <span data-testid="paused-label" className="mt-2 inline-flex items-center gap-1 rounded-full bg-fill px-3 py-1 text-sub font-medium text-soft">
+              <Pause size={14} aria-hidden />
               пауза
             </span>
           )}

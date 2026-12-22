@@ -33,7 +33,7 @@ export default function SoundSection() {
         </div>
       </Row>
       <Row>
-        <div className="-ml-4 flex flex-wrap gap-1 wide:-ml-6">
+        <div className="-ml-4 flex flex-wrap gap-1">
           <Button data-testid="set-sound-pick" onClick={pickFile}>
             Выбрать файл
           </Button>

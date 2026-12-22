@@ -25,7 +25,7 @@ export default function Sheet({ title, onClose, onBack, tall, footer, children }
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`relative flex w-full max-w-[640px] animate-sheet-in flex-col rounded-t-sheet bg-surface shadow-float outline-none wide:rounded-sheet ${
+        className={`relative flex w-full max-w-[640px] animate-sheet-in flex-col rounded-t-sheet bg-canvas shadow-float outline-none wide:rounded-sheet ${
           tall ? "max-h-tall wide:max-h-[min(640px,calc(100%-32px))]" : "max-h-sheet"
         }`}
       >

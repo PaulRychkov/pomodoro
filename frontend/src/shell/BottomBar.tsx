@@ -28,9 +28,9 @@ export default function BottomBar({ tab, onChange }: BottomBarProps) {
                 className="focus-ring flex h-full w-full flex-col items-center justify-center gap-1"
               >
                 <span className={`flex h-8 w-16 items-center justify-center rounded-full transition-colors duration-150 ${chosen ? "bg-tint" : ""}`}>
-                  <Icon size={24} aria-hidden className={chosen ? "text-accent" : "text-soft"} />
+                  <Icon size={24} strokeWidth={chosen ? 2.25 : 1.75} aria-hidden className={chosen ? "text-accent" : "text-soft"} />
                 </span>
-                <span className={`text-cap ${chosen ? "font-semibold text-ink" : "text-soft"}`}>{title}</span>
+                <span className={`text-cap ${chosen ? "font-semibold text-accent" : "text-soft"}`}>{title}</span>
               </button>
             </li>
           );

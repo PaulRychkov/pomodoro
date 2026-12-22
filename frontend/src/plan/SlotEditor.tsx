@@ -29,11 +29,11 @@ function LabelField({ initial, onSubmit }: { initial: string; onSubmit: (label: 
     if (text) onSubmit(text);
   };
   return (
-    <div className="flex items-center gap-2 px-4 pb-2 wide:px-6">
+    <div className="flex items-center gap-2 p-3">
       <TextInput
         data-testid="picker-label-input"
         aria-label="Своя метка"
-        placeholder="Своя метка, например «Разбор почты»"
+        placeholder="Своя метка"
         value={label}
         onChange={(e) => setLabel(e.target.value)}
         onKeyDown={(e) => {
@@ -70,9 +70,9 @@ export default function SlotEditor({ view, onClose }: SlotEditorProps) {
           <Section title="Что делаем" hint="Помидор уже выполнен — задачу не изменить." bare>{null}</Section>
         ) : (
           <Section title="Что делаем" bare>
-            <div data-testid="task-picker">
+            <div data-testid="task-picker" className="card mx-4 wide:mx-6">
               <LabelField initial={slot.label ?? ""} onSubmit={(label) => pick({ label })} />
-              <div className="px-2 pb-2 wide:px-4">
+              <div className="border-b border-line px-3 pb-3">
                 <Button data-testid="picker-clear" variant="danger" icon={X} onClick={() => pick({ clear_binding: true })}>
                   Очистить слот
                 </Button>

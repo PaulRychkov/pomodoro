@@ -1,4 +1,4 @@
-import { Minus, Power, X } from "lucide-react";
+import { Minus, Power, Timer, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { api, isDesktop } from "../api";
 import type { LifecycleControl } from "../lifecycle";
@@ -19,8 +19,10 @@ export default function LoadingScreen({ startupError, lifecycle, dialog }: Loadi
     const id = window.setTimeout(() => setSlow(true), SPINNER_DELAY_MS);
     return () => window.clearTimeout(id);
   }, []);
+  const failing = startupError !== null;
+  const reply = /fetch|network|load failed/i.test(startupError ?? "") ? "нет ответа" : startupError;
   return (
-    <div data-testid="app-loading" className="draggable relative flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
+    <div data-testid="app-loading" className="draggable relative flex h-full flex-col items-center justify-center gap-5 px-6 text-center">
       {dialog}
       {isDesktop && (
         <div className="no-drag absolute right-1 top-1 flex">
@@ -28,10 +30,16 @@ export default function LoadingScreen({ startupError, lifecycle, dialog }: Loadi
           <IconButton dense icon={X} label="Закрыть" data-testid="loading-close" onClick={lifecycle.close} />
         </div>
       )}
-      {startupError !== null ? (
-        <div className="max-w-sm">
-          <p className="text-body">Ядро приложения запускается...</p>
-          {startupError && <p className="mt-2 break-words text-sub text-muted">{startupError}</p>}
+      {(failing || slow) && (
+        <span className="flex h-16 w-16 items-center justify-center rounded-pop bg-tint">
+          <Timer size={32} aria-hidden className="text-accent" />
+        </span>
+      )}
+      {failing ? (
+        <div className="flex max-w-sm flex-col items-center gap-3">
+          <p className="text-title font-semibold">Ядро приложения запускается</p>
+          <Spinner label="Подключаюсь, это займёт несколько секунд" />
+          {reply && <p className="break-words text-cap text-muted">Ответ ядра: {reply}</p>}
         </div>
       ) : (
         slow && <Spinner label="Загрузка…" />

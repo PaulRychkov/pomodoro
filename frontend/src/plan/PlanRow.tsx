@@ -1,7 +1,6 @@
-import { Pause } from "lucide-react";
+import { Check, Pause } from "lucide-react";
 import { fmtClock, fmtElapsed } from "../time";
 import { slotTitle } from "../model/planGroups";
-import Row from "../ui/Row";
 import SlotControl from "./SlotControl";
 import type { SlotView } from "./slotView";
 
@@ -16,13 +15,35 @@ function durations(view: SlotView): string {
   return rest == null ? `${focus} мин` : `${focus} мин · перерыв ${rest}`;
 }
 
+function Marker({ done, current, paused }: { done: boolean; current: boolean; paused: boolean }) {
+  if (done) {
+    return (
+      <span aria-hidden className="relative z-10 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-bright text-white">
+        <Check size={12} strokeWidth={3} />
+      </span>
+    );
+  }
+  if (current) {
+    return (
+      <span aria-hidden className={`relative z-10 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2 bg-surface ${paused ? "border-muted" : "border-accent"}`}>
+        <span className={`h-2 w-2 rounded-full ${paused ? "bg-muted" : "bg-accent"}`} />
+      </span>
+    );
+  }
+  return <span aria-hidden className="relative z-10 h-5 w-5 shrink-0 rounded-full border-2 border-mist bg-surface" />;
+}
+
 export default function PlanRow({ view, onOpen }: PlanRowProps) {
   const { slot, isActive, sessionState, elapsed } = view;
-  const timeText = slot.start_minutes == null ? "" : fmtClock(slot.start_minutes);
-  const muted = slot.done ? "text-muted" : "";
-  const secondary = isActive ? "text-soft" : "text-muted";
+  const timeless = slot.start_minutes == null;
+  const current = isActive && !slot.done;
+  const rail = timeless
+    ? ""
+    : `before:absolute before:bottom-0 before:left-[89px] before:top-0 before:w-0.5 first:before:top-1/2 last:before:bottom-1/2 ${
+        slot.done ? "before:bg-bright" : "before:bg-line"
+      }`;
   return (
-    <Row
+    <li
       data-testid="plan-slot"
       data-idx={slot.idx}
       data-done={slot.done}
@@ -35,35 +56,46 @@ export default function PlanRow({ view, onOpen }: PlanRowProps) {
       data-elapsed={elapsed ?? ""}
       data-focus={slot.focus_minutes ?? ""}
       data-break={slot.break_minutes ?? ""}
-      selected={isActive}
-      leading={<SlotControl view={view} />}
+      className={`group relative border-b border-line last:border-b-0 ${current ? "bg-tint" : "bg-surface"} ${rail}`}
     >
-      <button
-        type="button"
-        onClick={onOpen}
-        className="focus-ring flex min-h-12 min-w-0 flex-1 items-center gap-3 rounded-ctl text-left"
-        aria-label={`Помидор ${slot.idx + 1}: ${slotTitle(slot)}. Изменить`}
-      >
-        <span data-testid="slot-start" className={`min-w-[2.75rem] shrink-0 text-sub ${slot.done ? "text-muted" : isActive ? "text-soft" : "text-muted"}`}>
-          {timeText}
-        </span>
-        <span className="min-w-0 flex-1 py-1">
-          <span data-testid="slot-task" className={`block truncate text-body wide:text-sub ${isActive ? "font-semibold" : ""} ${muted}`}>
-            {slotTitle(slot)}
-          </span>
-          <span className={`block truncate text-sub wide:text-cap ${secondary}`}>{durations(view)}</span>
-        </span>
-        <span
-          data-testid="slot-elapsed"
-          title={elapsed == null ? undefined : "Прошло фокуса"}
-          className={`${elapsed == null ? "hidden " : "flex "}shrink-0 items-center gap-1 text-sub ${
-            sessionState === "running" ? "font-semibold text-ink" : secondary
-          }`}
+      <div className="flex items-stretch">
+        <button
+          type="button"
+          onClick={onOpen}
+          className={`focus-ring flex min-w-0 flex-1 items-center gap-3 pl-4 text-left ${slot.done ? "min-h-11 py-1" : "min-h-14 py-2"}`}
+          aria-label={`Помидор ${slot.idx + 1}: ${slotTitle(slot)}. Изменить`}
         >
-          {sessionState === "paused" && <Pause size={14} aria-label="на паузе" />}
-          {elapsed == null ? "" : fmtElapsed(elapsed)}
-        </span>
-      </button>
-    </Row>
+          <span
+            data-testid="slot-start"
+            className={`${timeless ? "hidden" : "block"} w-[3.25rem] shrink-0 text-sub font-medium ${current ? "text-ink" : "text-muted"}`}
+          >
+            {timeless ? "" : fmtClock(slot.start_minutes as number)}
+          </span>
+          {!timeless && <Marker done={slot.done} current={current} paused={sessionState === "paused"} />}
+          <span className="min-w-0 flex-1">
+            <span className="flex items-baseline gap-2">
+              <span
+                data-testid="slot-task"
+                className={`clamp-2 min-w-0 flex-1 break-words text-body wide:text-sub ${current ? "font-semibold" : ""} ${slot.done ? "text-muted" : ""}`}
+              >
+                {slotTitle(slot)}
+              </span>
+              <span
+                data-testid="slot-elapsed"
+                title={elapsed == null ? undefined : "Прошло фокуса"}
+                className={`${elapsed == null ? "hidden " : "flex "}shrink-0 items-center gap-1 text-sub ${
+                  sessionState === "running" ? "font-semibold text-accent" : "text-muted"
+                }`}
+              >
+                {sessionState === "paused" && <Pause size={14} aria-label="на паузе" />}
+                {elapsed == null ? "" : fmtElapsed(elapsed)}
+              </span>
+            </span>
+            {!slot.done && <span className="block truncate text-sub text-muted wide:text-cap">{durations(view)}</span>}
+          </span>
+        </button>
+        <SlotControl view={view} />
+      </div>
+    </li>
   );
 }

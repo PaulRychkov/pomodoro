@@ -37,8 +37,8 @@ function agentLine(st: ActivityStatus | null): string {
   return `Агент ${a.model}: ${a.calls_today} из ${a.call_limit} обращений сегодня`;
 }
 
-function Dot({ kind }: { kind: ActivityKind }) {
-  return <span aria-hidden className={`mt-2 h-2.5 w-2.5 shrink-0 self-start rounded-full ${KIND_DOT[kind]}`} />;
+function Dot({ kind, top }: { kind: ActivityKind; top?: boolean }) {
+  return <span aria-hidden className={`h-2.5 w-2.5 shrink-0 rounded-full ${top ? "mt-[7px] self-start" : "self-center"} ${KIND_DOT[kind]}`} />;
 }
 
 function useActivity() {
@@ -83,16 +83,16 @@ function NowLine({ status }: { status: ActivityStatus | null }) {
   if (!status || !kind) return null;
   const detail = status.detail || status.summary;
   return (
-    <div className="bg-surface px-4 py-3 wide:px-6">
-      <p data-testid="activity-now" data-kind={kind} className="flex items-start gap-2 text-body wide:text-sub">
-        <Dot kind={kind as ActivityKind} />
+    <div className="card mx-4 mt-3 px-4 py-3 wide:mx-6">
+      <p data-testid="activity-now" data-kind={kind} className="flex items-start gap-3 text-body wide:text-sub">
+        <Dot kind={kind as ActivityKind} top />
         <span className="min-w-0 flex-1">
           <span className="font-semibold">{KIND_LABEL[kind as ActivityKind]}</span>
           <span> · {status.activity || status.summary || status.app}</span>
         </span>
       </p>
       {detail && detail !== status.activity && (
-        <p data-testid="activity-summary" className="clamp-2 pl-[18px] text-sub text-muted" title={status.topic || undefined}>
+        <p data-testid="activity-summary" className="clamp-2 pl-[22px] text-sub text-muted" title={status.topic || undefined}>
           {detail}
         </p>
       )}
@@ -102,22 +102,34 @@ function NowLine({ status }: { status: ActivityStatus | null }) {
 
 function Totals({ report }: { report: ActivityReport }) {
   const t = report.totals;
-  const rows: [string, string, number][] = [
-    ["total-useful", "Полезное", t.useful_seconds],
-    ["total-unplanned", "Вне плана", t.unplanned_seconds ?? 0],
-    ["total-remote", "Удалённая работа", t.remote_seconds],
-    ["total-rest", "Отдых", t.rest_seconds],
-    ["total-idle", "Неактивный экран", t.inactive_screen_seconds],
+  const rows: [string, string, number, ActivityKind][] = [
+    ["total-useful", "Полезное", t.useful_seconds, "useful"],
+    ["total-unplanned", "Вне плана", t.unplanned_seconds ?? 0, "unplanned"],
+    ["total-remote", "Удалённая работа", t.remote_seconds, "remote"],
+    ["total-rest", "Отдых", t.rest_seconds, "rest"],
+    ["total-idle", "Неактивный экран", t.inactive_screen_seconds, "idle"],
   ];
+  const sum = rows.reduce((acc, row) => acc + row[2], 0);
   return (
-    <Section title="Итоги дня" testId="activity-totals">
-      {rows.map(([id, label, seconds]) => (
-        <Row key={id}>
-          <p data-testid={id} className="flex min-w-0 flex-1 items-baseline justify-between gap-3 text-body wide:text-sub">
-            <span className="truncate">{label}</span> <span className="shrink-0 font-medium">{humanMinutes(seconds)}</span>
-          </p>
-        </Row>
-      ))}
+    <Section title="Итоги дня" testId="activity-totals" bare>
+      <div className="card mx-4 wide:mx-6">
+        <div data-testid="activity-share" role="img" aria-label="Доли времени по видам занятий" className="mx-4 mt-4 flex h-2.5 gap-0.5 overflow-hidden rounded-full bg-line">
+          {sum > 0 &&
+            rows
+              .filter((row) => row[2] > 0)
+              .map(([id, , seconds, kind]) => <span key={id} className={`h-full ${KIND_DOT[kind]}`} style={{ flex: `${seconds} 1 0` }} />)}
+        </div>
+        <ul className="pt-2">
+          {rows.map(([id, label, seconds, kind]) => (
+            <Row key={id}>
+              <Dot kind={kind} />
+              <p data-testid={id} className="flex min-w-0 flex-1 items-baseline justify-between gap-3 text-body wide:text-sub">
+                <span className="truncate">{label}</span> <span className="shrink-0 font-medium">{humanMinutes(seconds)}</span>
+              </p>
+            </Row>
+          ))}
+        </ul>
+      </div>
     </Section>
   );
 }
@@ -181,7 +193,7 @@ export default function ActivityPanel() {
     <div data-testid="activity-today" className="pb-6">
       <NowLine status={status} />
       {status?.tracking && (
-        <p data-testid="activity-agent" className="px-4 pt-2 text-sub text-muted wide:px-6 wide:text-cap">
+        <p data-testid="activity-agent" className="px-5 pt-3 text-sub text-muted wide:px-7 wide:text-cap">
           {agentLine(status)}
         </p>
       )}

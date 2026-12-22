@@ -2,7 +2,7 @@ import { Save, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import ConfirmDialog from "../dialogs/ConfirmDialog";
-import { countOf } from "../format";
+import { countOf, errorText } from "../format";
 import type { Preset, ScheduleEntry } from "../types";
 import Button, { IconButton } from "../ui/Button";
 import { SelectField, TextInput } from "../ui/Fields";
@@ -31,7 +31,7 @@ export default function PresetsSection() {
     api.getPresetSchedule().then(setSchedule).catch(() => undefined);
   }, []);
 
-  const run = (action: Promise<unknown>) => action.then(() => setError(null)).catch((e) => setError(String(e)));
+  const run = (action: Promise<unknown>) => action.then(() => setError(null)).catch((e) => setError(errorText(e)));
 
   const save = () => {
     const name = newName.trim();
@@ -67,7 +67,7 @@ export default function PresetsSection() {
           <TextInput
             data-testid="preset-name"
             aria-label="Название пресета"
-            placeholder="Название, например «Интенсив»"
+            placeholder="Название пресета"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && save()}

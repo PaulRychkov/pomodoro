@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { errorText } from "./format";
 import type { Settings } from "./types";
 
 export type Change = (s: Settings) => Settings;
@@ -53,7 +54,7 @@ export function useSettingsForm(settings: Settings, onSaved: (s: Settings) => vo
         const givenUp = failures.current >= ATTEMPTS;
         waiting.current = givenUp ? [] : [...sending.current, ...waiting.current];
         sending.current = [];
-        if (mounted.current) setSave({ kind: "failed", error: String(e) });
+        if (mounted.current) setSave({ kind: "failed", error: errorText(e) });
         if (givenUp) {
           failures.current = 0;
           show();

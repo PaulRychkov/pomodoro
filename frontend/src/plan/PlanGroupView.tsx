@@ -22,10 +22,10 @@ export default function PlanGroupView({ group, views, onOpen }: PlanGroupViewPro
       data-period-start={group.start ?? ""}
       data-period-end={group.end ?? ""}
       data-count={total}
-      className="pt-4 first:pt-0"
+      className="pt-5 first:pt-3"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 px-4 pb-2 wide:px-6">
-        <p data-testid="plan-group-title" className="text-sub font-medium text-ink">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 px-5 pb-2 wide:px-7">
+        <p data-testid="plan-group-title" className={`text-sub font-semibold ${group.kind === "overflow" ? "text-muted" : "text-ink"}`}>
           {groupTitle(group)}
         </p>
         {showCounter && (

@@ -1,17 +1,41 @@
-import { RefreshCw, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { ListRestart, TriangleAlert } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useWide } from "../hooks/useMedia";
 import { useApp } from "../model/AppModel";
 import { buildGroups } from "../model/planGroups";
 import PlanGroupView from "../plan/PlanGroupView";
 import SlotEditor from "../plan/SlotEditor";
 import { buildSlotView } from "../plan/slotView";
 import { countOf } from "../format";
-import Button from "../ui/Button";
+import Button, { IconButton } from "../ui/Button";
 import Notice from "../ui/Notice";
 
+function revealCurrent(root: HTMLElement | null): boolean {
+  const row = root?.querySelector<HTMLElement>('[data-active="true"]');
+  const pane = row?.closest<HTMLElement>(".overflow-y-auto");
+  if (!row || !pane) return false;
+  const rowBox = row.getBoundingClientRect();
+  const paneBox = pane.getBoundingClientRect();
+  pane.scrollTop += rowBox.top - paneBox.top - (pane.clientHeight - rowBox.height) / 2;
+  return true;
+}
+
 export default function PlanScreen() {
-  const { state, remaining, plan } = useApp();
+  const { state, remaining, plan, nav } = useApp();
+  const wide = useWide();
   const [editing, setEditing] = useState<number | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const revealed = useRef(false);
+  const visible = wide ? nav.tab !== "journal" : nav.tab === "plan";
+
+  useEffect(() => {
+    if (!visible) {
+      revealed.current = false;
+      return;
+    }
+    if (plan.loaded && !revealed.current) revealed.current = revealCurrent(root.current);
+  }, [visible, plan.loaded, plan.plan.length]);
+
   const groups = buildGroups(plan.plan);
   const viewOf = (idx: number) => {
     const slot = plan.plan.find((s) => s.idx === idx);
@@ -21,23 +45,33 @@ export default function PlanScreen() {
   const fitting = plan.plan.filter((s) => !s.overflow);
   const doneCount = fitting.filter((s) => s.done).length;
   const leftOut = plan.plan.length - fitting.length;
+  const share = fitting.length === 0 ? 0 : Math.round((doneCount / fitting.length) * 100);
   return (
-    <div data-testid="plan" className="pb-6">
-      <div className="flex min-h-12 items-center justify-between gap-3 pl-4 pr-1 wide:pl-6 wide:pr-3">
-        <p data-testid="plan-summary" className="text-sub text-muted">
+    <div ref={root} data-testid="plan" className="pb-6">
+      <div className="card mx-4 mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 py-2 pl-4 pr-2 wide:mx-6">
+        <p data-testid="plan-summary" className="col-start-1 row-start-1 text-sub text-soft">
           {countOf(fitting.length, "помидор", "помидора", "помидоров")} · сделано {doneCount}
           {leftOut > 0 && ` · не влезли ${leftOut}`}
         </p>
-        <Button
-          data-testid="plan-refresh"
-          variant="text"
-          icon={RefreshCw}
-          disabled={plan.busy}
-          title="Перераспределить свободные слоты по задачам"
-          onClick={plan.refresh}
+        <div
+          data-testid="plan-progress"
+          className="col-start-1 row-start-2 h-1.5 overflow-hidden rounded-full bg-line wide:col-span-2 wide:mb-2 wide:mr-2"
+          role="progressbar"
+          aria-label="Сделано за день"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={share}
         >
-          Пересчитать
-        </Button>
+          <div className="h-full rounded-full bg-bright transition-[width] duration-300" style={{ width: `${share}%` }} />
+        </div>
+        <IconButton
+          data-testid="plan-refresh"
+          icon={ListRestart}
+          label="Пересчитать: перераспределить свободные слоты по задачам"
+          disabled={plan.busy}
+          onClick={plan.refresh}
+          className="col-start-2 row-start-2 wide:row-start-1"
+        />
       </div>
       {plan.error && (
         <Notice

@@ -80,14 +80,14 @@ input[type="number"]::-webkit-outer-spin-button {
 
 @layer components {
   .timer-sizing {
-    --digits: 48px;
-    --ring: clamp(160px, calc(100dvh - 440px), 240px);
+    --ring: clamp(184px, calc(100dvh - 530px), 300px);
+    --ring-w: min(var(--ring), 80vw);
   }
 
   @media (min-width: 700px) {
     .timer-sizing {
-      --digits: 56px;
-      --ring: 220px;
+      --ring: clamp(168px, calc(100dvh - 480px), 248px);
+      --ring-w: var(--ring);
     }
   }
 
@@ -121,6 +121,10 @@ input[type="number"]::-webkit-outer-spin-button {
   .pb-safe {
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
+
+  .card {
+    @apply overflow-hidden rounded-pop border border-line bg-surface;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -131,6 +135,7 @@ input[type="number"]::-webkit-outer-spin-button {
   }
 
   .animate-sheet-in,
+  .animate-toast-in,
   .animate-fade-in {
     animation: none !important;
   }

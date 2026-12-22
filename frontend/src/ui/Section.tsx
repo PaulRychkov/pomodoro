@@ -12,10 +12,10 @@ interface SectionProps {
 
 export default function Section({ id, title, hint, testId, bare, children }: SectionProps) {
   return (
-    <section id={id} data-testid={testId} className="pt-6 first:pt-4">
-      <h2 className="px-4 text-body font-semibold wide:px-6">{title}</h2>
-      {hint && <p className="px-4 pb-1 pt-1 text-sub text-muted wide:px-6">{hint}</p>}
-      <div className="pt-2">{bare ? children : <RowList>{children}</RowList>}</div>
+    <section id={id} data-testid={testId} className="pt-6 first:pt-3">
+      <h2 className="px-5 text-body font-semibold wide:px-7">{title}</h2>
+      {hint && <p className="px-5 pt-1 text-sub text-muted wide:px-7">{hint}</p>}
+      <div className="pt-3">{bare ? children : <RowList>{children}</RowList>}</div>
     </section>
   );
 }

@@ -6,9 +6,10 @@ export default function SlotLine() {
   const tracking = Boolean(settings.activity?.track);
   const advice = usePlanAdvice(tracking, `${sessionsVersion}|${adviceKey(state)}`);
   const adviceText = adviceLine(advice, state.phase);
-  const offPlan = Boolean(advice) && !(state.phase === "focus" && advice?.matches);
   const { nowTitle, nextStart } = timer;
   const dim = nowTitle.kind === "break" || nowTitle.kind === "free";
+  const repeatsTitle = !timer.active && advice != null && advice.title === nowTitle.text;
+  const offPlan = advice != null && (state.phase === "focus" ? !advice.matches : advice.title !== nowTitle.text);
   return (
     <div className="flex w-full max-w-sm flex-col items-center gap-1 text-center">
       <p
@@ -24,7 +25,14 @@ export default function SlotLine() {
         </p>
       )}
       {adviceText && (
-        <p data-testid="activity-plan" className={`clamp-2 max-w-full text-sub ${offPlan ? "font-semibold text-accent" : "text-muted"}`}>
+        <p
+          data-testid="activity-plan"
+          className={
+            repeatsTitle
+              ? "sr-only"
+              : `clamp-2 mt-1 max-w-full rounded-ctl px-3 py-1 text-sub ${offPlan ? "bg-tint font-medium text-accent" : "text-muted"}`
+          }
+        >
           {adviceText}
         </p>
       )}

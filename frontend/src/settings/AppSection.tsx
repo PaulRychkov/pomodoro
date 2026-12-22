@@ -24,7 +24,7 @@ export default function AppSection({ lifecycle }: { lifecycle: LifecycleControl 
         onChange={(v) => change(!v)}
       />
       <Row tall>
-        <div className="-ml-4 flex flex-wrap gap-1 wide:-ml-6">
+        <div className="flex flex-wrap gap-2">
           {androidHost && (
             <Button data-testid="app-close" icon={X} onClick={close}>
               Закрыть

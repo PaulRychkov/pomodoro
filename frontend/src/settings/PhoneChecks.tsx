@@ -35,16 +35,18 @@ export default function PhoneChecks() {
       )}
       {checks.map((c) => (
         <Row key={c.id} tall hidden={c.state === "ok" && !showGranted} data-testid={"check-" + c.id} data-state={c.state}>
-          <CheckGlyph state={c.state} />
+          <span className="self-start pt-1">
+            <CheckGlyph state={c.state} />
+          </span>
           <div className="min-w-0 flex-1">
             <span className="block text-body wide:text-sub">{c.title}</span>
             <span className="block text-sub text-muted wide:text-cap">{c.detail}</span>
+            {c.state !== "ok" && c.action && (
+              <Button className="-ml-4 mt-1" onClick={() => fix(c.id)}>
+                {c.action}
+              </Button>
+            )}
           </div>
-          {c.state !== "ok" && c.action && (
-            <Button className="shrink-0" onClick={() => fix(c.id)}>
-              {c.action}
-            </Button>
-          )}
         </Row>
       ))}
     </Section>

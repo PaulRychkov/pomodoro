@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, onStatePush, playChime } from "../api";
+import { errorText } from "../format";
 import type { Settings, State } from "../types";
 
 const SESSION_REASONS = new Set(["completed", "stopped", "relabeled", "started", "paused", "resumed", "day_rolled", "recounted"]);
@@ -52,7 +53,7 @@ export function useAppData() {
         })
         .catch((e) => {
           if (cancelled) return;
-          setStartupError(String(e ?? "").trim());
+          setStartupError(errorText(e));
           window.setTimeout(() => {
             if (!cancelled) load();
           }, CORE_RETRY_MS);

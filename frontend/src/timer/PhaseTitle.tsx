@@ -16,10 +16,23 @@ export function phaseTitleOf(state: State): string {
   }
 }
 
+function toneOf(state: State): { chip: string; dot: string } {
+  if (state.paused) return { chip: "bg-fill text-soft", dot: "bg-muted" };
+  if (state.phase === "focus") return { chip: "bg-tint text-accent", dot: "bg-bright" };
+  if (state.phase === "short_break" || state.phase === "long_break") return { chip: "bg-fill text-soft", dot: "bg-light" };
+  return { chip: "bg-fill text-soft", dot: "bg-mist" };
+}
+
 export default function PhaseTitle({ state }: { state: State }) {
+  const tone = toneOf(state);
   return (
-    <p data-testid="phase-title" data-phase={state.phase} className="max-w-full text-center text-sub text-muted">
-      {phaseTitleOf(state)}
+    <p
+      data-testid="phase-title"
+      data-phase={state.phase}
+      className={`inline-flex max-w-full items-center gap-2 rounded-[14px] px-3 py-1.5 text-center text-sub font-medium ${tone.chip}`}
+    >
+      <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${tone.dot}`} />
+      <span className="min-w-0">{phaseTitleOf(state)}</span>
     </p>
   );
 }

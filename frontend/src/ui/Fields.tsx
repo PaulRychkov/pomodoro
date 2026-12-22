@@ -49,7 +49,7 @@ export function SwitchRow({ label, hint, checked, onChange, testId }: SwitchRowP
         data-testid={testId}
         data-checked={checked}
         onClick={() => onChange(!checked)}
-        className="focus-ring press -ml-4 -mr-4 flex min-h-12 flex-1 items-center gap-4 py-1 pl-4 pr-4 text-left wide:-ml-6 wide:-mr-6 wide:pl-6 wide:pr-6"
+        className="focus-ring press -ml-4 -mr-4 flex min-h-12 flex-1 items-center gap-4 py-1 pl-4 pr-4 text-left"
       >
         <span className="min-w-0 flex-1">
           <span className="block text-body wide:text-sub">{label}</span>

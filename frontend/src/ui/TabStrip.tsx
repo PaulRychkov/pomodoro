@@ -18,7 +18,7 @@ export default function TabStrip<T extends string>({ label, value, options, onCh
             data-testid={option.testId}
             aria-selected={chosen}
             onClick={() => onChange(option.value)}
-            className={`focus-ring press -mb-px min-h-10 border-b-2 px-3 text-sub ${
+            className={`focus-ring press -mb-px min-h-11 border-b-2 px-3 text-sub ${
               chosen ? "border-accent font-semibold text-ink" : "border-transparent text-soft"
             }`}
           >

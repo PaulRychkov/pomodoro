@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, type ReactNode } from "react";
 import { api, isDesktop } from "../api";
+import { errorText } from "../format";
 import type { LifecycleControl } from "../lifecycle";
 import type { PlanSlot, Settings, State } from "../types";
 import { useCountdown } from "./useCountdown";
@@ -60,7 +61,7 @@ export function AppModelProvider({
 
   const act = useCallback(
     (action: Promise<unknown>) => {
-      action.then(() => setActionError(null)).catch((e) => setActionError(String(e)));
+      action.then(() => setActionError(null)).catch((e) => setActionError(errorText(e)));
     },
     [setActionError],
   );

@@ -22,3 +22,8 @@ export function plural(n: number, one: string, few: string, many: string): strin
 export function countOf(n: number, one: string, few: string, many: string): string {
   return `${n} ${plural(n, one, few, many)}`;
 }
+
+export function errorText(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e ?? "");
+  return raw.replace(/^(\w*Error):\s*/, "").trim();
+}

@@ -1,3 +1,4 @@
+import { errorText } from "../format";
 import { androidHost, exitCompletely, turnOffPomodoros, type CloseQuestion } from "../lifecycle";
 import Button from "../ui/Button";
 import Dialog from "../ui/Dialog";
@@ -10,7 +11,7 @@ interface CloseDialogProps {
 }
 
 export default function CloseDialog({ question, onDone }: CloseDialogProps) {
-  const run = (action: Promise<void>) => action.then(() => onDone()).catch((e) => onDone(String(e)));
+  const run = (action: Promise<void>) => action.then(() => onDone()).catch((e) => onDone(errorText(e)));
   const closing = question === "close";
   return (
     <Dialog title={closing ? "Выключить помидоры?" : "Выключить полностью?"} onClose={() => onDone()} testId="close-dialog" question={question}>

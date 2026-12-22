@@ -23,13 +23,13 @@ export default function SessionRow({ session, editing, onToggle, onSave }: Sessi
       data-id={session.id}
       data-outcome={session.outcome ?? ""}
       leading={
-        <span data-testid="session-time" className="min-w-[3.25rem] shrink-0 py-3 pl-4 text-sub text-muted wide:pl-6">
+        <span data-testid="session-time" className="w-[4.5rem] shrink-0 py-3 pl-4 text-sub font-medium text-muted">
           {clockOf(session.started_at)}
         </span>
       }
       below={
         editing && (
-          <div data-testid="session-relabel-panel" className="px-4 pb-4 pt-1 wide:px-6">
+          <div data-testid="session-relabel-panel" className="border-t border-line bg-canvas px-4 pb-4 pt-3">
             <BindingPicker onChange={onSave} />
           </div>
         )
@@ -49,8 +49,10 @@ export default function SessionRow({ session, editing, onToggle, onSave }: Sessi
         data-testid="session-relabel"
         icon={Pencil}
         label="Изменить привязку"
+        quiet
         active={editing}
         aria-expanded={editing}
+        className="-mr-3"
         onClick={onToggle}
       />
     </Row>

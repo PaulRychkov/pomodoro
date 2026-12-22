@@ -23,7 +23,7 @@ export default function Page({ title, about, onClose, withBar = true, testId, ch
       className="fixed inset-x-0 bottom-0 top-chrome z-30 flex animate-fade-in flex-col bg-canvas"
     >
       {withBar && (
-        <div className="shrink-0 border-b border-line bg-surface pt-safe">
+        <div className="shrink-0 bg-canvas pt-safe">
           <div className="flex min-h-bar items-center gap-1 px-1">
             <IconButton icon={ArrowLeft} label="Назад" onClick={onClose} data-testid="page-back" />
             <div className="min-w-0 flex-1 py-1">

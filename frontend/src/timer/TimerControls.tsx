@@ -10,16 +10,35 @@ export default function TimerControls() {
   const startCurrent = () => (activeSlot ? api.startSlot(activeSlot.idx) : api.startFocus({ label: null, task: null }));
 
   if (!active) {
+    const breakFirst = state.next_phase !== "focus";
+    const focusButton = (
+      <Button
+        data-testid="btn-focus"
+        variant={breakFirst ? "tonal" : "primary"}
+        size={breakFirst ? "regular" : "large"}
+        icon={Play}
+        wide
+        onClick={() => act(startCurrent())}
+      >
+        {resumeParked ? "Продолжить" : "Фокус"}
+      </Button>
+    );
+    const breakButton = (
+      <Button
+        data-testid="btn-break"
+        variant={breakFirst ? "primary" : "tonal"}
+        size={breakFirst ? "large" : "regular"}
+        icon={Coffee}
+        wide
+        onClick={() => act(api.startBreak())}
+      >
+        Перерыв
+      </Button>
+    );
     return (
       <div className="flex w-full max-w-sm flex-col gap-2">
-        <Button data-testid="btn-focus" variant="primary" size="large" icon={Play} wide onClick={() => act(startCurrent())}>
-          {resumeParked ? "Продолжить" : "Фокус"}
-        </Button>
-        <div className="flex gap-2">
-          <Button data-testid="btn-break" variant="tonal" icon={Coffee} className="flex-1" onClick={() => act(api.startBreak())}>
-            Перерыв
-          </Button>
-        </div>
+        {breakFirst ? breakButton : focusButton}
+        {breakFirst ? focusButton : breakButton}
       </div>
     );
   }
@@ -37,13 +56,12 @@ export default function TimerControls() {
       >
         {state.paused ? "Продолжить" : "Пауза"}
       </Button>
-      <div className="flex gap-2">
+      <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-2">
         {isBreak && (
           <Button
             data-testid="btn-skip-break"
             variant="tonal"
             icon={SkipForward}
-            className="flex-1"
             title={state.resumes_focus ? "Закончить перерыв и продолжить прерванный помидор" : "Отменить перерыв и сразу начать помидор той же темы"}
             onClick={() => act(api.skipBreak())}
           >
@@ -55,7 +73,6 @@ export default function TimerControls() {
             data-testid="btn-complete"
             variant="tonal"
             icon={CheckCheck}
-            className="flex-1"
             title="Закончить помидор сейчас: засчитается доля по фактическому фокусу"
             onClick={() => act(api.stop("completed"))}
           >
@@ -66,7 +83,6 @@ export default function TimerControls() {
           data-testid="btn-stop"
           variant="danger"
           icon={Square}
-          className="flex-1"
           title={focusing ? "Бросить помидор без зачёта" : "Закончить перерыв"}
           onClick={() => act(api.stop(""))}
         >
@@ -74,7 +90,7 @@ export default function TimerControls() {
         </Button>
       </div>
       {focusing && !state.paused && (
-        <p data-testid="credit-hint" data-twelfths={earnedNow} className="text-center text-sub text-muted">
+        <p data-testid="credit-hint" data-twelfths={earnedNow} className="text-center text-sub text-muted wide:text-cap">
           Завершить сейчас — засчитается {creditLabel(earnedNow)}
           {earnedNow === 0 ? " (помидор не засчитается)" : " помидора"}
         </p>

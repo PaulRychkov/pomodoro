@@ -41,6 +41,7 @@ export default {
     borderRadius: { none: "0", ctl: "12px", pop: "16px", sheet: "24px", full: "9999px" },
     boxShadow: {
       none: "none",
+      card: "0 1px 2px rgba(30,41,59,.06)",
       float: "0 1px 2px rgba(30,41,59,.06), 0 8px 24px rgba(30,41,59,.12)",
     },
     extend: {
@@ -52,10 +53,12 @@ export default {
       keyframes: {
         "sheet-in": { from: { transform: "translateY(100%)" }, to: { transform: "translateY(0)" } },
         "fade-in": { from: { opacity: "0" }, to: { opacity: "1" } },
+        "toast-in": { from: { opacity: "0", transform: "translateY(12px)" }, to: { opacity: "1", transform: "translateY(0)" } },
       },
       animation: {
         "sheet-in": "sheet-in 300ms cubic-bezier(0.2,0,0,1)",
         "fade-in": "fade-in 150ms cubic-bezier(0.2,0,0,1)",
+        "toast-in": "toast-in 200ms cubic-bezier(0.2,0,0,1)",
       },
     },
   },

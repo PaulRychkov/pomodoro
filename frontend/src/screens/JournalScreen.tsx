@@ -7,7 +7,7 @@ export default function JournalScreen() {
   const { nav } = useApp();
   return (
     <div>
-      <div className="px-4 py-3 wide:px-6">
+      <div className="px-4 pb-1 pt-3 wide:px-6">
         <Segmented
           label="Журнал"
           value={nav.pane}

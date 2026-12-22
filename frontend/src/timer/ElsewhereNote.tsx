@@ -25,14 +25,14 @@ export default function ElsewhereNote({ run }: { run: NonNullable<State["elsewhe
     <p
       data-testid="elsewhere"
       data-device={run.device}
-      className="flex min-h-10 w-full max-w-sm items-center gap-2 rounded-ctl bg-tint px-3 py-2 text-sub text-ink"
+      className="flex min-h-11 w-full max-w-sm items-center gap-2 rounded-pop bg-tint px-4 py-2 text-sub text-ink"
     >
       <Icon size={18} aria-hidden className="shrink-0 text-accent" />
       <span className="min-w-0 flex-1 truncate">
         {phone ? "На телефоне: " : "На ноутбуке: "}
         {run.kind === "break" ? "перерыв" : title || "помидор"}
       </span>
-      <span className="shrink-0">{fmtDigits(left)}</span>
+      <span className="shrink-0 font-medium">{fmtDigits(left)}</span>
     </p>
   );
 }
