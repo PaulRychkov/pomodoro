@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	swHide               = 0
 	swShow               = 5
 	swRestore            = 9
 	asfwAny              = ^uintptr(0)

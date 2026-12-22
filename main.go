@@ -27,9 +27,6 @@ import (
 var assets embed.FS
 
 func main() {
-	if runDumperIfAsked(os.Args[1:]) {
-		return
-	}
 	cfg, err := config.Load()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "config:", err)
@@ -72,6 +69,9 @@ func main() {
 		if _, err := life.update(func(l *Lifecycle) { l.CollectOnly = false }); err != nil {
 			log.Warn("включение помидоров", zap.Error(err))
 		}
+	}
+	if err := runAheadOfLoad(); err != nil {
+		log.Warn("приоритет процесса", zap.Error(err))
 	}
 	log.Info("start", zap.Int("pid", os.Getpid()), zap.String("log_dir", cfg.LogDir), zap.Strings("args", os.Args[1:]))
 

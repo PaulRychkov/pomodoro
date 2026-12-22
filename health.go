@@ -184,12 +184,8 @@ func (a *App) snapshotHang(kind string) {
 	if err := os.WriteFile(stacks, buf[:n], 0o644); err != nil {
 		a.log.Warn("запись стеков зависания", zap.Error(err))
 	}
-	dump := filepath.Join(dir, fmt.Sprintf("hang-%s-%s.dmp", stamp, kind))
-	if err := requestMinidump(dump); err != nil {
-		a.log.Warn("минидамп зависания", zap.Error(err))
-	}
 	pruneOldest(dir, "hang-*", hangFilesKept)
-	a.log.Warn("снимок зависания записан", append([]zap.Field{zap.String("goroutines", stacks), zap.String("minidump", dump)}, memoryFields()...)...)
+	a.log.Warn("снимок зависания записан", append([]zap.Field{zap.String("goroutines", stacks)}, memoryFields()...)...)
 }
 
 func (a *App) restartAfterHang(reason string) {
@@ -204,6 +200,7 @@ func (a *App) restartAfterHang(reason string) {
 		return
 	}
 	a.log.Error("перезапускаю приложение после зависания", zap.String("reason", reason), zap.Int("restart", next))
+	a.snapshotHang("restart")
 	if err := relaunchSelf(next, a.windowClosed()); err != nil {
 		a.gaveUp.Store(true)
 		a.log.Error("перезапуск после зависания не удался", zap.Error(err))
