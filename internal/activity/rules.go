@@ -74,6 +74,8 @@ var readingApps = map[string]bool{
 	"acrord32": true, "acrobat": true, "sumatrapdf": true, "foxitpdfreader": true, "anki": true,
 }
 
+var studyApps = map[string]bool{"study-app": true}
+
 var browserApps = map[string]bool{
 	"chrome": true, "msedge": true, "firefox": true, "opera": true, "brave": true, "browser": true,
 	"vivaldi": true, "arc": true, "yandex": true,
@@ -165,6 +167,8 @@ func (Rules) Classify(in Input) Verdict {
 		}
 	case readingApps[app]:
 		v.Kind, v.Category, v.Reading = models.ActivityUseful, CategoryReading, true
+	case studyApps[app]:
+		v.Kind, v.Category, v.Reading = models.ActivityUseful, CategoryStudy, true
 	case mediaApps[app]:
 		classifyVideo(&v, title)
 	case mailApps[app]:

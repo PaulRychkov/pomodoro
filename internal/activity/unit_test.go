@@ -105,6 +105,7 @@ func TestRules(t *testing.T) {
 		{"outlook", "Входящие - pavel@example.com - Outlook", models.ActivityUseful, "", "Почта"},
 		{"chrome", "Входящие (3) - Gmail - Google Chrome", models.ActivityUseful, "", "Почта"},
 		{"chrome", "Telegram Web - Google Chrome", models.ActivityUseful, "", "Переписка"},
+		{"study-app", "Учёба", models.ActivityUseful, "", "Обучение"},
 		{"msrdc", "Desktop (Personal)", models.ActivityRemote, "", ""},
 	}
 	for _, c := range cases {
