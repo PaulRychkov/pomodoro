@@ -297,15 +297,19 @@ func (s *Service) applyTombstone(db *gorm.DB, ts models.SyncTombstone, record bo
 }
 
 func (s *Service) GetState(ctx context.Context, key string) time.Time {
-	var st models.SyncState
-	if err := s.DB.WithContext(ctx).Where("key = ?", key).First(&st).Error; err != nil {
-		return time.Time{}
-	}
-	t, err := time.Parse(time.RFC3339Nano, st.Value)
+	t, err := time.Parse(time.RFC3339Nano, s.getText(ctx, key))
 	if err != nil {
 		return time.Time{}
 	}
 	return t
+}
+
+func (s *Service) getText(ctx context.Context, key string) string {
+	var st models.SyncState
+	if err := s.DB.WithContext(ctx).Where("key = ?", key).Limit(1).Find(&st).Error; err != nil {
+		return ""
+	}
+	return st.Value
 }
 
 func (s *Service) PullCursor(ctx context.Context) (time.Time, error) {
@@ -322,7 +326,7 @@ func (s *Service) PullCursor(ctx context.Context) (time.Time, error) {
 		return s.GetState(ctx, pullCursor), nil
 	}
 	return time.Time{}, db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("key = ?", pullCursor).Delete(&models.SyncState{}).Error; err != nil {
+		if err := tx.Where("key IN ?", []string{pullCursor, pullPage}).Delete(&models.SyncState{}).Error; err != nil {
 			return fmt.Errorf("pull everything again: %w", err)
 		}
 		return tx.Save(&models.SyncState{Key: pulledSchema, Value: schema}).Error
@@ -330,7 +334,11 @@ func (s *Service) PullCursor(ctx context.Context) (time.Time, error) {
 }
 
 func (s *Service) SetState(ctx context.Context, key string, t time.Time) {
-	st := models.SyncState{Key: key, Value: t.UTC().Format(time.RFC3339Nano)}
+	s.setText(ctx, key, t.UTC().Format(time.RFC3339Nano))
+}
+
+func (s *Service) setText(ctx context.Context, key, value string) {
+	st := models.SyncState{Key: key, Value: value}
 	if err := s.DB.WithContext(ctx).Save(&st).Error; err != nil {
 		s.Log.Warn("sync: курсор не сохранён", zap.String("key", key), zap.Error(err))
 	}

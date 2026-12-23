@@ -1,8 +1,10 @@
 package syncer
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -32,7 +34,7 @@ func serve(t *testing.T, svc *Service) string {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			var in Changes
-			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			if err := json.NewDecoder(plainBody(r)).Decode(&in); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
@@ -46,6 +48,17 @@ func serve(t *testing.T, svc *Service) string {
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL
+}
+
+func plainBody(r *http.Request) io.Reader {
+	if r.Header.Get("Content-Encoding") != "gzip" {
+		return r.Body
+	}
+	plain, err := gzip.NewReader(r.Body)
+	if err != nil {
+		return r.Body
+	}
+	return plain
 }
 
 func settingsOf(t *testing.T, svc *Service) models.Settings {

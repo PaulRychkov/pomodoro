@@ -66,10 +66,10 @@ func TestFlushPublishesInOrderAndMarks(t *testing.T) {
 
 	pub := &fakePublisher{}
 	connects := 0
-	r := New(mem, "pomodoro.events", func() (Publisher, error) {
+	r := New(mem.Outbox(), Kafka("pomodoro.events", func() (Publisher, error) {
 		connects++
 		return pub, nil
-	}, zap.NewNop())
+	}), zap.NewNop())
 	r.now = func() time.Time { return base.Add(2 * time.Minute) }
 
 	if err := r.Flush(context.Background()); err != nil {
@@ -139,10 +139,10 @@ func TestFlushStopsOnPublishErrorAndMarksFailed(t *testing.T) {
 
 	pub := &fakePublisher{failOn: 1, failErr: errors.New("broker down")}
 	connects := 0
-	r := New(mem, "pomodoro.events", func() (Publisher, error) {
+	r := New(mem.Outbox(), Kafka("pomodoro.events", func() (Publisher, error) {
 		connects++
 		return pub, nil
-	}, zap.NewNop())
+	}), zap.NewNop())
 
 	if err := r.Flush(context.Background()); err == nil {
 		t.Fatal("flush must return error")
@@ -174,10 +174,10 @@ func TestFlushStopsOnPublishErrorAndMarksFailed(t *testing.T) {
 func TestFlushWithoutEventsDoesNotConnect(t *testing.T) {
 	mem := memstore.New()
 	connects := 0
-	r := New(mem, "pomodoro.events", func() (Publisher, error) {
+	r := New(mem.Outbox(), Kafka("pomodoro.events", func() (Publisher, error) {
 		connects++
 		return &fakePublisher{}, nil
-	}, zap.NewNop())
+	}), zap.NewNop())
 	if err := r.Flush(context.Background()); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
@@ -189,9 +189,9 @@ func TestFlushWithoutEventsDoesNotConnect(t *testing.T) {
 func TestFlushConnectErrorKeepsEvents(t *testing.T) {
 	mem := memstore.New()
 	seedEvent(t, mem, "pomodoro.started", time.Now())
-	r := New(mem, "pomodoro.events", func() (Publisher, error) {
+	r := New(mem.Outbox(), Kafka("pomodoro.events", func() (Publisher, error) {
 		return nil, errors.New("kafka unreachable")
-	}, zap.NewNop())
+	}), zap.NewNop())
 	if err := r.Flush(context.Background()); err == nil {
 		t.Fatal("flush must return connect error")
 	}

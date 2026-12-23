@@ -215,9 +215,7 @@ func (h *Handler) Router() *gin.Engine {
 	}
 
 	if h.sync != nil {
-		sg := api.Group("/sync", h.syncAuth())
-		sg.GET("/changes", h.syncChanges)
-		sg.POST("/changes", h.syncApply)
+		SyncRoutes(api.Group("/sync", TokenAuth(h.syncToken), Compressed()), h.sync)
 	}
 
 	if h.static != nil {

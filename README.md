@@ -37,6 +37,8 @@ Desktop app for Windows 10/11 built with Wails v2: one Go process with a React U
 - Settings apply at once: a switch is saved by the click, a typed number after a short pause or when the field, the window or the app is left. A value out of range is marked and never saved.
 - End sound: a built-in chime (go:embed) or a custom file (wav, mp3, ogg), played by the frontend through HTML Audio.
 - Persistence: SQLite on every device, PostgreSQL 16 as the hub (GORM and golang-migrate), outbox to Kafka `pomodoro.events` (CloudEvents 1.0, focus events only). Kafka being down does not affect work: events wait in the outbox.
+- Exchange over HTTPS: with `POMO_SYNC_URL` the desktop app needs nothing but the public address of the sync server — sessions, settings, presets, the schedule, day starts, activity segments, browser history and events all go through it, gzip compressed, in pages with a cursor. A cut exchange continues from the last delivered page, pages shrink on a bad line, failures are retried with a growing pause, and nothing on screen waits for the network. Moving from the direct database to the address keeps the cursors, so nothing is lost or sent again.
+- Task source on a bad link: `POMO_TASKS_URL` takes several addresses in order of preference. An address that does not answer is left alone for 15 seconds and checked in the background, the last answers are kept in `%APPDATA%\pomodoro\tasks-cache.json` and shown at once, and a write moves on to the next address only when it never left the computer.
 
 ## Structure
 
@@ -78,7 +80,7 @@ pomodoro/
 ├── mobile/               gomobile package: engine, plan and REST on SQLite
 ├── android/              Kotlin wrapper (WebView and settings)
 ├── cmd/
-│   ├── sync-server/      server side of the phone sync, owner of the PostgreSQL migrations
+│   ├── sync-server/      server side of the device sync and publisher of their events, owner of the PostgreSQL migrations
 │   └── uitest-server/    test server for the Playwright suite
 ├── uitest/               Playwright UI tests
 └── internal/
@@ -89,7 +91,7 @@ pomodoro/
     ├── browserhistory/   browser visits: normalization, YouTube, the browser section of the report, storage
     │   └── chromium/     Chrome and Edge profiles, History snapshots, incremental reading, collector
     ├── handler/          Gin REST /api/v1, MCP /mcp, sync endpoints
-    ├── relay/            outbox relay to Kafka (sarama)
+    ├── relay/            outbox relay to Kafka (sarama) or to the sync server
     ├── syncer/           two-way exchange of a device with the hub (PostgreSQL or the sync server)
     ├── widget/           the circle, its card and the rest timer: drawing in pure Go and the layered Win32 window
     ├── tasksclient/      client of the external task source
@@ -99,6 +101,7 @@ pomodoro/
     ├── utcstore/         GORM dialector that keeps every SQLite timestamp in UTC
     ├── localdb/          the SQLite database of a device: opening, migrations, replacing a damaged file
     ├── migrate/          golang-migrate, embedded SQL migrations for PostgreSQL and SQLite
+    ├── pgtest/           temporary PostgreSQL databases for the tests
     ├── sqlitemigrate/    migration runner for SQLite
     ├── sound/            built-in chime ding.wav
     └── logger/           zap, daily log files
@@ -140,11 +143,11 @@ The frontend is built automatically (`-s` skips it). Development mode: `wails de
 | POMO_DB_USER / POMO_DB_PASSWORD / POMO_DB_NAME | pomodoro | database access |
 | POMO_DB_SSLMODE | disable | sslmode |
 | POMO_DB_PATH | pomodoro.db | SQLite file |
-| POMO_KAFKA_BROKERS | localhost:9094 | comma-separated brokers |
+| POMO_KAFKA_BROKERS | localhost:9094 | comma-separated brokers; the desktop app ignores them when `POMO_SYNC_URL` is set |
 | POMO_KAFKA_TOPIC | pomodoro.events | event topic |
-| POMO_TASKS_URL | http://localhost:8081 | external task source |
+| POMO_TASKS_URL | http://localhost:8081 | external task source; several comma-separated addresses of the same API are tried in order |
 | POMO_TASKS_SOURCE | tasks | `source` value of a binding |
-| POMO_SYNC_URL / POMO_SYNC_TOKEN / POMO_SYNC_INTERVAL_SECONDS | empty / empty / 20 | exchange with the hub; with an address it goes through the sync server instead of PostgreSQL |
+| POMO_SYNC_URL / POMO_SYNC_TOKEN / POMO_SYNC_INTERVAL_SECONDS | empty / empty / 20 | exchange with the hub; with an address everything, events included, goes through the sync server, and `POMO_DB_*` and `POMO_KAFKA_*` are not used by the desktop app |
 | POMO_LOG_LEVEL | info | debug, info, warn, error |
 | POMO_LOG_DIR | `logs` next to the executable | daily JSON logs, `crash.log` and hang snapshots |
 | POMO_AGENT_URL | https://ai-gateway.vercel.sh/v1 | OpenAI-compatible chat API of the activity agent (Vercel AI Gateway, OpenRouter or another compatible gateway) |
@@ -158,7 +161,7 @@ The frontend is built automatically (`-s` skips it). Development mode: `wails de
 
 User settings of the timer (lengths, day blocks, autostarts, sound, overlay, plan layout, `activity {track, auto_focus, auto_break, plaque, browser_history}`; `browser_history` is true when missing, `plaque` follows the automatic switches when missing) live in the `settings` table and are edited in the UI and through MCP. Plan layout: `day_start_minutes` / `day_end_minutes` (360 / 1200 by default), `window_share_percent` (67) and `day_blocks` (rhythm of long breaks).
 
-The local SQLite database is migrated by the app at startup, PostgreSQL only by `cmd/sync-server`, so deploy it before the apps. After an update that changed the local schema the app takes everything from the server once more, because its previous version skipped the rows it did not know. The latest is PostgreSQL `0015_arrival_order`: `received_at`, the moment a row arrived at the hub, set by a trigger on every exchanged table. Before it PostgreSQL `0014_session_device` and SQLite `0009_session_device`: `sessions.device` and one running session per device instead of one in the whole database. Before them PostgreSQL `0013_activity_details` and SQLite `0008_activity_details`: `activity_segments` gets `topic` and `detail` and the kind `unplanned` (SQLite rebuilds the table to change its check). Before them PostgreSQL `0012_browser_visits` and SQLite `0007_browser_visits`: the `browser_visits` table (primary key `(visited_at, url_hash)`, `device_id`, `browser`, `profile`, `url`, `title`, `domain`, `duration_seconds`, `transition`, `origin`, `origin_device`) and `browser_history_cursors` (last `visit_time` and `visits.id` read per computer, browser and profile). Before them PostgreSQL `0011_activity` and SQLite `0006_activity` added `settings.activity` and the `activity_segments` table (kind `useful | rest | idle | remote | unknown`, category, activity, app, title, detector, `session_id` of the focus that was running or that the segment paused, `paused_session`). Segments older than 180 days are pruned.
+The local SQLite database is migrated by the app at startup, PostgreSQL only by `cmd/sync-server`, so deploy it before the apps. After an update that changed the local schema the app takes everything from the server once more, because its previous version skipped the rows it did not know. The latest is PostgreSQL `0017_forwarded_events`: `events_outbox.relay_seq`, the order in which events arrived from devices over HTTPS, and only such rows are published by the sync server. The local schema did not change. Before it PostgreSQL `0016_day_starts` and SQLite `0010_day_starts`: the starts of days. Before them PostgreSQL `0015_arrival_order`: `received_at`, the moment a row arrived at the hub, set by a trigger on every exchanged table. Before it PostgreSQL `0014_session_device` and SQLite `0009_session_device`: `sessions.device` and one running session per device instead of one in the whole database. Before them PostgreSQL `0013_activity_details` and SQLite `0008_activity_details`: `activity_segments` gets `topic` and `detail` and the kind `unplanned` (SQLite rebuilds the table to change its check). Before them PostgreSQL `0012_browser_visits` and SQLite `0007_browser_visits`: the `browser_visits` table (primary key `(visited_at, url_hash)`, `device_id`, `browser`, `profile`, `url`, `title`, `domain`, `duration_seconds`, `transition`, `origin`, `origin_device`) and `browser_history_cursors` (last `visit_time` and `visits.id` read per computer, browser and profile). Before them PostgreSQL `0011_activity` and SQLite `0006_activity` added `settings.activity` and the `activity_segments` table (kind `useful | rest | idle | remote | unknown`, category, activity, app, title, detector, `session_id` of the focus that was running or that the segment paused, `paused_session`). Segments older than 180 days are pruned.
 
 ## Android
 
@@ -193,6 +196,19 @@ Errors: `{"error":{"code":"...","message":"..."}}` with codes `session_active`, 
 
 `cmd/sync-server` (port `POMO_SYNC_PORT`, 8086 by default) serves the same `GET /api/v1/activity/report?date&tz` and `GET /api/v1/activity/status` read-only from the shared PostgreSQL behind the sync token (`Authorization: Bearer <POMO_SYNC_TOKEN>`), so a day can be read while the laptop is off. Its status is derived from the stored segments: the latest one counts as live when it was written within the last 3 minutes, `rest_since` is the start of the run of rest segments ending at most 2 minutes apart, and a silent laptop gives `{"tracking":false}`. Its container has no zone of its own, so pass `tz`.
 
+### Exchange of devices (sync-server)
+
+Everything a device exchanges with the hub lives under `/api/v1/sync`, behind the same token, so a proxy needs to pass only this prefix. Settings of the server: `POMO_SYNC_PORT`, `POMO_SYNC_TOKEN`, `POMO_DB_*`, and `POMO_KAFKA_BROKERS` with `POMO_KAFKA_TOPIC`: with brokers the events sent by devices are published to Kafka from the database of the server, without them they are kept there until brokers are set.
+
+- `GET /api/v1/sync/changes?since&limit` and `POST /api/v1/sync/changes` — sessions, settings, presets, the schedule, tombstones and day starts; `since` is the moment of arrival at the hub, a page carries `more` and the cursor to continue from.
+- `GET /api/v1/sync/segments?since&after_at&after_id&limit` — activity segments other devices and services sent, in the order of arrival: `{"server_time","segments","next":{"at","id"}}`. Without `since` it returns every segment of the last 30 days. `limit` is 200 by default and at most 1000; `next` goes back as `after_at` and `after_id`.
+- `POST /api/v1/sync/segments` `{"segments":[...]}` — activity of the laptop; a segment replaces the stored one only when its `updated_at` is later.
+- `POST /api/v1/sync/visits` `{"visits":[...]}` — browser history of the laptop; a visit already stored is left as it is.
+- `GET /api/v1/sync/newest?of=segments|visits` — how far the server already has the rows of the laptop, so a long backlog is not sent twice.
+- `POST /api/v1/sync/events` `{"events":[{"id","type","aggregate_type","aggregate_id","payload","created_at"}]}` — the outbox of a device. An event is queued once by its `id`, in the order of arrival, and published with the same CloudEvents envelope, so a repeated delivery changes nothing.
+
+Request bodies may be sent with `Content-Encoding: gzip` and answers are compressed for `Accept-Encoding: gzip`; plain requests of older apps work as before. One request is at most 16 MiB after unpacking and at most 1000 rows. Errors: 400 `invalid_json` or `invalid_input`, 401 `unauthorized`, 413 `too_large`, 415 `unsupported_encoding`, 500 `internal`.
+
 `PUT /api/v1/days` on the sync-server takes the starts of days from the service that knows when the user falls asleep: `{"days":[{"date":"2026-12-14","starts_at":"<RFC3339>","source":"sleep"}]}`. They are stored in `day_starts` and pulled by every device, so a late evening belongs to the day it continues.
 
 `PUT /api/v1/activity/offline` on the sync-server takes time spent away from the laptop from another service, such as a workout from the band and the road to the gym sent by the bot: `{"source","from","to","segments":[{"started_at","ended_at","kind","category","activity","topic","detail","app","title","task_external_id"}]}`. It replaces every segment of that `source` starting inside `[from, to)` (at most 48 hours, at most 200 segments, kinds `useful`, `unplanned` or `rest`, `laptop` is not a valid source), so a provisional segment can be corrected by sending the window again. In every report such a segment takes the place of the inactive screen it overlaps, while real laptop activity keeps priority over it; the live status ignores it, and it is not counted as an app.
@@ -207,6 +223,8 @@ Tools: `get_active_session`, `start_focus`, `stop_session`, `get_today_stats`, `
 
 Focus sessions only: `pomodoro.started`, `pomodoro.completed`, `pomodoro.abandoned`, `pomodoro.interrupted`, `pomodoro.relabeled`. `subject` is the session id, the payload carries `task {source, external_id, title_snapshot} | null`, `label` and durations. Final events also carry `focus_seconds` (exact focus without pauses), `credit` ("3/4") and `credit_value` (0.75). The partition key is the aggregate id.
 
+The outbox of a device goes to Kafka directly, or, with `POMO_SYNC_URL`, to the sync server over HTTPS, which publishes it. An event already published directly is not sent again, and the consumer deduplicates by `source` and `id`.
+
 ## Tests
 
 ```powershell
@@ -217,12 +235,12 @@ go test ./...
 - `internal/browserhistory` — YouTube links and titles, the web-only filter, domains, the browser section and its exact JSON shape, one row for a synced visit stored by two computers, cursors on SQLite; `chromium/` — WebKit time conversion, transitions, incremental reading of a fixture `History` (a late synced visit with an older time, a cleared history, the schema without `originator_cache_guid`), Chrome and Edge profiles, the collector skipping unchanged files and reading nothing while switched off.
 - `internal/days` — a day that lasts until sleep, a start known from the band, a long silence without one, days that have not come yet, and the stored starts on SQLite.
 - `internal/engine` — state machine: nobody at the laptop at the end of a break (waiting, the return, a chained focus taken back, the presence callback reading the settings), a sleep during a focus, work before an automatic start credited, pause and resume, backdated pause, day blocks and long breaks, autostarts (a break also after an early finish with a share), interrupted sessions at startup, parked sessions (kept across a restart, switched and resumed, interrupted at the day change), inactivity breaks (started at the last input, the pomodoro parked and continued, the same break continued on the next absence, kept after the pomodoro of its cycle and closed after a later one, the interrupted pomodoro continued after a break that ran out, a waiting break dropped, a fresh break undone with its time credited to the next or the resumed pomodoro, an old or paused break kept), day rollover, rebinding, settings validation, `next_planned_seconds`.
-- `internal/plan` — periods of the day, fitting lengths to periods, invariants over a matrix of settings and rebuild moments, window share and even spreading, recount from facts, manual slot edits, "did not fit today", presets, a realistic weekday plan, starting a slot (parking, moving content, linking outside starts), skipping a break into the topic just finished or back into the pomodoro it interrupted, plan advice, a done slot taking the topic actually worked on, new settings reaching a plan without tasks while the tasks app is away and a plan with tasks waiting for it.
+- `internal/plan` — periods of the day, fitting lengths to periods, invariants over a matrix of settings and rebuild moments, window share and even spreading, recount from facts, manual slot edits, "did not fit today", presets, a realistic weekday plan, starting a slot (parking, moving content, linking outside starts), skipping a break into the topic just finished or back into the pomodoro it interrupted, plan advice, a done slot taking the topic actually worked on, new settings reaching a plan without tasks while the tasks app is away and a plan with tasks waiting for it, a refresh that never holds the caller for long.
 - `internal/handler` — httptest: the full REST contract and error codes, including activity of a pomodoro.
-- `internal/syncer`, `mobile` — with `POMO_TEST_PG_DSN` (a PostgreSQL address where databases may be created) also on a real hub: late changes of an offline phone, activity of both sides, deletions, settings against the defaults; the first contact of a fresh phone, sessions of two devices side by side, a pomodoro that survives a killed process, a single sync without the app running.
+- `internal/syncer`, `mobile` — with `POMO_TEST_PG_DSN` (a PostgreSQL address where databases may be created) also on a real hub: late changes of an offline phone, activity of both sides, deletions, settings against the defaults; the first contact of a fresh phone, sessions of two devices side by side, a pomodoro that survives a killed process, a single sync without the app running. Also on a real hub behind the HTTP server: two devices over the network, a push and a pull cut in the middle and resumed, activity and browser history both ways, lost answers without duplicates, events published once, moving from the direct database to the address without repeating, limits and error codes. Without a database: growing pauses, smaller pages on a bad line, a dead and a silent server.
 - `internal/store` — SQLite constraints, including parked sessions next to one running session.
 - `internal/relay` — CloudEvents envelope, publish order, Kafka being down.
-- `internal/tasksclient` — task search and filters, source errors.
+- `internal/tasksclient` — task search and filters, source errors, several addresses: a silent one costs one short wait, the preferred one comes back, remembered answers after a restart, a write never repeated once sent.
 - `internal/logger` — daily log files: one file per day, the newest kept, JSON lines.
 - `internal/widget` — the sectors of the spent time, the card inside the screen at every edge, what is under the cursor, elements of every state, pictures at several scales.
 - root package — the tray menu, the modes of the app, choice of a parked pomodoro before a new one, the main window never restored to an icon or overlay size, watchdog decisions (a stalled window reported once and restarted after a minute, a silent page reloaded and then restarted), the restart limit and the relaunch arguments.

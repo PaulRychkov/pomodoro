@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -35,6 +36,7 @@ const (
 	trackerStopWait   = 5 * time.Second
 	lastSyncWait      = 4 * time.Second
 	localDatabase     = "pomodoro.db"
+	tasksMemory       = "tasks-cache.json"
 	segmentsJournal   = "activity-spool.json"
 	crashGap          = 3 * time.Minute
 )
@@ -44,6 +46,7 @@ type core struct {
 	cancel context.CancelFunc
 	api    *http.Server
 	sync   *syncer.Client
+	events *relay.Relay
 	close  []func()
 }
 
@@ -113,8 +116,8 @@ func (a *App) initBackend() error {
 
 	a.engine = eng
 	a.store = st
-	a.tasks = tasksclient.New(a.cfg.TasksBaseURL, a.cfg.TasksSource)
-	due := &plan.DueWatch{Fetch: a.tasks.DueToday}
+	a.tasks = tasksclient.New(a.cfg.TasksBaseURL, a.cfg.TasksSource).Remember(appDataFile(tasksMemory))
+	due := &plan.DueWatch{Fetch: a.tasks.RefreshDue}
 	a.plan = &plan.Service{
 		Store:     st,
 		Tasks:     a.tasks,
@@ -126,6 +129,7 @@ func (a *App) initBackend() error {
 	}
 	a.planning = plan.NewRefresher(a.plan, a.log, eng.PlanChanged)
 	due.Changed = func() { a.planning.Soon(false) }
+	due.Late = func() { a.planning.Soon(true) }
 	eng.SetDurationProvider(a.plan.SlotDurations)
 	eng.SetBlocksProvider(a.plan.Blocks)
 	eng.SetAwayPolicy(func(s models.Settings) bool {
@@ -175,10 +179,11 @@ func (a *App) cameBack(ctx context.Context, segments activity.GormStore) bool {
 
 func (c *core) connectHub(a *App, local *syncer.Service) {
 	var hub syncer.Hub
-	var also func(context.Context) error
+	var activityHub syncer.ActivityHub
 	switch {
 	case a.cfg.SyncURL != "":
-		hub = syncer.NewHTTPHub(a.cfg.SyncURL, a.cfg.SyncToken)
+		remote := syncer.NewHTTPHub(a.cfg.SyncURL, a.cfg.SyncToken).Owning()
+		hub, activityHub = remote, remote
 	case !a.cfg.Database.IsSQLite():
 		name := net.JoinHostPort(a.cfg.Database.Host, fmt.Sprint(a.cfg.Database.Port))
 		shared, err := syncer.OpenDatabaseHub(a.cfg.Database.DSN(), name, a.log)
@@ -187,13 +192,13 @@ func (c *core) connectHub(a *App, local *syncer.Service) {
 			return
 		}
 		c.close = append(c.close, shared.Close)
-		mirror := &syncer.Mirror{Local: local, Hub: shared.Service, Log: a.log}
-		hub, also = shared, mirror.Once
+		hub, activityHub = shared, shared.Service
 	default:
 		return
 	}
+	mirror := &syncer.Mirror{Local: local, Hub: activityHub, Log: a.log}
 	c.sync = syncer.NewClient(local, hub, a.cfg.SyncInterval, a.log)
-	c.sync.Also = also
+	c.sync.Also = mirror.Once
 	c.sync.AfterPull = func(ctx context.Context) {
 		a.days.Forget()
 		if _, err := a.engine.ReloadSettings(ctx); err != nil {
@@ -206,13 +211,19 @@ func (c *core) connectHub(a *App, local *syncer.Service) {
 }
 
 func (c *core) startRelay(ctx context.Context, a *App, st store.Store) {
+	if a.cfg.SyncURL != "" {
+		sink := &syncer.Forwarder{Hub: syncer.NewHTTPHub(a.cfg.SyncURL, a.cfg.SyncToken), Log: a.log}
+		c.events = relay.New(st.Outbox(), sink, a.log)
+		go c.events.Run(ctx)
+		return
+	}
 	if len(a.cfg.Kafka.Brokers) == 0 || a.cfg.Kafka.Brokers[0] == "" {
 		return
 	}
-	rel := relay.New(st, a.cfg.Kafka.Topic, func() (relay.Publisher, error) {
+	sink := relay.Kafka(a.cfg.Kafka.Topic, func() (relay.Publisher, error) {
 		return relay.NewSaramaPublisher(a.cfg.Kafka.Brokers)
-	}, a.log)
-	go rel.Run(ctx)
+	})
+	go relay.New(st.Outbox(), sink, a.log).Run(ctx)
 }
 
 func (a *App) attachNotifier() {
@@ -296,13 +307,7 @@ func (a *App) onShutdown(context.Context) {
 	a.tracking.stop(trackerStopWait)
 	c := a.core
 	c.cancel()
-	if c.sync != nil {
-		ctx, done := context.WithTimeout(context.Background(), lastSyncWait)
-		if err := c.sync.Now(ctx); err != nil {
-			a.log.Info("последний обмен перед выходом не прошёл, остаток уйдёт при следующем запуске", zap.Error(err))
-		}
-		done()
-	}
+	c.sendWhatIsLeft(a.log)
 	ctx, done := context.WithTimeout(context.Background(), apiShutdownWait)
 	defer done()
 	if err := c.api.Shutdown(ctx); err != nil {
@@ -312,6 +317,27 @@ func (a *App) onShutdown(context.Context) {
 		stop()
 	}
 	localdb.Close(c.db)
+}
+
+func (c *core) sendWhatIsLeft(log *zap.Logger) {
+	ctx, done := context.WithTimeout(context.Background(), lastSyncWait)
+	defer done()
+	var last sync.WaitGroup
+	if c.sync != nil {
+		last.Go(func() {
+			if err := c.sync.Now(ctx); err != nil {
+				log.Info("последний обмен перед выходом не прошёл, остаток уйдёт при следующем запуске", zap.Error(err))
+			}
+		})
+	}
+	if c.events != nil {
+		last.Go(func() {
+			if err := c.events.Flush(ctx); err != nil {
+				log.Info("события перед выходом не ушли, уйдут при следующем запуске", zap.Error(err))
+			}
+		})
+	}
+	last.Wait()
 }
 
 func (a *App) GetSyncStatus() *syncer.Status {

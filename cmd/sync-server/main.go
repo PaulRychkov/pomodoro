@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,6 +23,7 @@ import (
 	"github.com/PaulRychkov/pomodoro/internal/handler"
 	"github.com/PaulRychkov/pomodoro/internal/migrate"
 	"github.com/PaulRychkov/pomodoro/internal/models"
+	"github.com/PaulRychkov/pomodoro/internal/relay"
 	"github.com/PaulRychkov/pomodoro/internal/store"
 	"github.com/PaulRychkov/pomodoro/internal/syncer"
 )
@@ -64,48 +64,20 @@ func main() {
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
-	r.GET("/api/v1/sessions", auth(token), handler.Sessions(calendar, store.NewWithDB(db).Sessions()))
-	r.GET("/api/v1/activity/report", auth(token), handler.ActivityReport(reports))
-	r.GET("/api/v1/activity/status", auth(token), handler.ActivityStatus(reports))
-	r.PUT("/api/v1/activity/offline", auth(token), handler.ActivityOffline(activity.GormStore{DB: db}))
+	r.GET("/api/v1/sessions", handler.TokenAuth(token), handler.Sessions(calendar, store.NewWithDB(db).Sessions()))
+	r.GET("/api/v1/activity/report", handler.TokenAuth(token), handler.ActivityReport(reports))
+	r.GET("/api/v1/activity/status", handler.TokenAuth(token), handler.ActivityStatus(reports))
+	r.PUT("/api/v1/activity/offline", handler.TokenAuth(token), handler.ActivityOffline(activity.GormStore{DB: db}))
 
-	r.PUT("/api/v1/days", auth(token), handler.DayStarts(func(ctx context.Context, starts []models.DayStart) (int, error) {
+	r.PUT("/api/v1/days", handler.TokenAuth(token), handler.DayStarts(func(ctx context.Context, starts []models.DayStart) (int, error) {
 		defer calendar.Forget()
 		return days.Save(ctx, db, starts)
 	}))
 
-	sg := r.Group("/api/v1/sync", auth(token))
-	sg.GET("/changes", func(c *gin.Context) {
-		since := time.Time{}
-		if raw := c.Query("since"); raw != "" {
-			parsed, perr := time.Parse(time.RFC3339Nano, raw)
-			if perr != nil {
-				c.JSON(http.StatusBadRequest, errBody("invalid_input", "since must be RFC3339"))
-				return
-			}
-			since = parsed
-		}
-		limit, _ := strconv.Atoi(c.Query("limit"))
-		changes, cerr := svc.Collect(c.Request.Context(), since, limit)
-		if cerr != nil {
-			c.JSON(http.StatusInternalServerError, errBody("internal", cerr.Error()))
-			return
-		}
-		c.JSON(http.StatusOK, changes)
-	})
-	sg.POST("/changes", func(c *gin.Context) {
-		var in syncer.Changes
-		if berr := c.ShouldBindJSON(&in); berr != nil {
-			c.JSON(http.StatusBadRequest, errBody("invalid_input", berr.Error()))
-			return
-		}
-		res, aerr := svc.Apply(c.Request.Context(), in, true)
-		if aerr != nil {
-			c.JSON(http.StatusInternalServerError, errBody("internal", aerr.Error()))
-			return
-		}
-		c.JSON(http.StatusOK, res)
-	})
+	handler.Exchange(r, svc, token)
+	relaying, stopRelaying := context.WithCancel(context.Background())
+	defer stopRelaying()
+	publish(relaying, store.Forwarded(db), cfg.Kafka.Topic, log)
 
 	addr := ":" + strings.TrimPrefix(os.Getenv("POMO_SYNC_PORT"), ":")
 	if addr == ":" {
@@ -129,22 +101,17 @@ func main() {
 	log.Info("остановлен")
 }
 
-func auth(token string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if token == "" {
-			c.Next()
-			return
+func publish(ctx context.Context, outbox store.OutboxRepo, topic string, log *zap.Logger) {
+	var brokers []string
+	for _, b := range strings.Split(os.Getenv("POMO_KAFKA_BROKERS"), ",") {
+		if b = strings.TrimSpace(b); b != "" {
+			brokers = append(brokers, b)
 		}
-		header := strings.TrimSpace(c.GetHeader("Authorization"))
-		if strings.TrimPrefix(header, "Bearer ") != token {
-			c.JSON(http.StatusUnauthorized, errBody("unauthorized", "invalid sync token"))
-			c.Abort()
-			return
-		}
-		c.Next()
 	}
-}
-
-func errBody(code, msg string) gin.H {
-	return gin.H{"error": gin.H{"code": code, "message": msg}}
+	if len(brokers) == 0 {
+		log.Warn("POMO_KAFKA_BROKERS пуст — присланные события копятся в базе и не публикуются")
+		return
+	}
+	sink := relay.Kafka(topic, func() (relay.Publisher, error) { return relay.NewSaramaPublisher(brokers) })
+	go relay.New(outbox, sink, log).Run(ctx)
 }

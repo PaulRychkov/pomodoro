@@ -2,19 +2,25 @@ package syncer
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
+
+	"github.com/PaulRychkov/pomodoro/internal/models"
 )
 
 const (
@@ -29,68 +35,191 @@ type Hub interface {
 	BetweenPages()
 }
 
+const (
+	syncPath         = "/api/v1/sync"
+	compressFrom     = 1 << 10
+	maxAnswer        = 32 << 20
+	dialTimeout      = 10 * time.Second
+	handshakeTimeout = 15 * time.Second
+	pingAfter        = 15 * time.Second
+	pingWait         = 10 * time.Second
+)
+
 type HTTPHub struct {
-	BaseURL string
-	Token   string
-	http    *http.Client
+	BaseURL  string
+	Token    string
+	owner    bool
+	http     *http.Client
+	answered atomic.Int64
 }
 
 func NewHTTPHub(baseURL, token string) *HTTPHub {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
+	transport.TLSHandshakeTimeout = handshakeTimeout
 	transport.ResponseHeaderTimeout = answerTimeout
-	return &HTTPHub{BaseURL: baseURL, Token: token, http: &http.Client{Timeout: exchangeTimeout, Transport: transport}}
+	transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: pingAfter, PingTimeout: pingWait}
+	return &HTTPHub{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, http: &http.Client{Timeout: exchangeTimeout, Transport: transport}}
+}
+
+func (h *HTTPHub) Owning() *HTTPHub {
+	h.owner = true
+	return h
 }
 
 func (h *HTTPHub) Address() string { return h.BaseURL }
 
 func (h *HTTPHub) BetweenPages() { h.http.CloseIdleConnections() }
 
+func (h *HTTPHub) Answered() int64 { return h.answered.Load() }
+
 func (h *HTTPHub) Push(ctx context.Context, changes Changes) error {
-	body, err := json.Marshal(changes)
-	if err != nil {
-		return fmt.Errorf("marshal changes: %w", err)
+	if h.owner {
+		for i := range changes.Settings {
+			changes.Settings[i].ActivityOwner = true
+		}
 	}
-	_, err = h.exchange(ctx, http.MethodPost, "", bytes.NewReader(body))
-	return err
+	return h.call(ctx, http.MethodPost, "/changes", nil, changes, nil)
 }
 
 func (h *HTTPHub) Pull(ctx context.Context, since time.Time, limit int) (Changes, error) {
 	query := url.Values{"since": {since.UTC().Format(time.RFC3339Nano)}, "limit": {strconv.Itoa(limit)}}
-	raw, err := h.exchange(ctx, http.MethodGet, "?"+query.Encode(), nil)
-	if err != nil {
-		return Changes{}, err
-	}
 	var changes Changes
-	if err := json.Unmarshal(raw, &changes); err != nil {
-		return Changes{}, fmt.Errorf("parse changes: %w", err)
-	}
-	return changes, nil
+	err := h.call(ctx, http.MethodGet, "/changes", query, nil, &changes)
+	return changes, err
 }
 
-func (h *HTTPHub) exchange(ctx context.Context, method, query string, body io.Reader) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, h.BaseURL+"/api/v1/sync/changes"+query, body)
+type NewestAnswer struct {
+	At time.Time `json:"at"`
+}
+
+type SegmentsAnswer struct {
+	ServerTime time.Time    `json:"server_time"`
+	Segments   []SegmentRow `json:"segments"`
+	Next       *Position    `json:"next,omitempty"`
+}
+
+type SegmentsBody struct {
+	Segments []SegmentRow `json:"segments"`
+}
+
+type VisitsBody struct {
+	Visits []VisitRow `json:"visits"`
+}
+
+type EventsBody struct {
+	Events []EventRow `json:"events"`
+}
+
+func (h *HTTPHub) NewestSegment(ctx context.Context) (time.Time, error) {
+	return h.newest(ctx, "segments")
+}
+
+func (h *HTTPHub) NewestVisit(ctx context.Context) (time.Time, error) {
+	return h.newest(ctx, "visits")
+}
+
+func (h *HTTPHub) newest(ctx context.Context, of string) (time.Time, error) {
+	var out NewestAnswer
+	err := h.call(ctx, http.MethodGet, "/newest", url.Values{"of": {of}}, nil, &out)
+	return out.At, err
+}
+
+func (h *HTTPHub) Segments(ctx context.Context, q SegmentQuery) (SegmentPage, error) {
+	query := url.Values{"limit": {strconv.Itoa(q.Limit)}}
+	if !q.Since.IsZero() {
+		query.Set("since", q.Since.UTC().Format(time.RFC3339Nano))
+	}
+	if q.After != nil {
+		query.Set("after_at", q.After.At.UTC().Format(time.RFC3339Nano))
+		query.Set("after_id", q.After.ID.String())
+	}
+	var out SegmentsAnswer
+	if err := h.call(ctx, http.MethodGet, "/segments", query, nil, &out); err != nil {
+		return SegmentPage{}, err
+	}
+	return SegmentPage{ServerTime: out.ServerTime, Segments: SegmentsOf(out.Segments), Next: out.Next}, nil
+}
+
+func (h *HTTPHub) KeepSegments(ctx context.Context, rows []models.ActivitySegment) error {
+	return h.call(ctx, http.MethodPost, "/segments", nil, SegmentsBody{Segments: SegmentRows(rows)}, nil)
+}
+
+func (h *HTTPHub) KeepVisits(ctx context.Context, rows []models.BrowserVisit) error {
+	return h.call(ctx, http.MethodPost, "/visits", nil, VisitsBody{Visits: VisitRows(rows)}, nil)
+}
+
+func (h *HTTPHub) Forward(ctx context.Context, events []models.OutboxEvent) error {
+	return h.call(ctx, http.MethodPost, "/events", nil, EventsBody{Events: EventRows(events)}, nil)
+}
+
+func (h *HTTPHub) call(ctx context.Context, method, path string, query url.Values, in, out any) error {
+	var body io.Reader
+	packed := false
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return fmt.Errorf("marshal %s: %w", path, err)
+		}
+		if len(raw) >= compressFrom {
+			if raw, err = gzipped(raw); err != nil {
+				return fmt.Errorf("compress %s: %w", path, err)
+			}
+			packed = true
+		}
+		body = bytes.NewReader(raw)
+	}
+	address := h.BaseURL + syncPath + path
+	if len(query) > 0 {
+		address += "?" + query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, address, body)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if packed {
+		req.Header.Set("Content-Encoding", "gzip")
 	}
 	if h.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+h.Token)
 	}
 	resp, err := h.http.Do(req)
 	if err != nil {
-		return nil, err
+		h.http.CloseIdleConnections()
+		return err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if err != nil {
-		return nil, err
+		h.http.CloseIdleConnections()
+		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, &answerError{code: resp.StatusCode, body: raw}
+		return &answerError{code: resp.StatusCode, body: raw}
 	}
-	return raw, nil
+	h.answered.Add(1)
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	return nil
+}
+
+func gzipped(raw []byte) ([]byte, error) {
+	var out bytes.Buffer
+	w := gzip.NewWriter(&out)
+	if _, err := w.Write(raw); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
 
 type DatabaseHub struct {

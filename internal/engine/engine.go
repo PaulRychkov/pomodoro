@@ -40,7 +40,7 @@ type Clock interface {
 
 type systemClock struct{}
 
-func (systemClock) Now() time.Time { return time.Now() }
+func (systemClock) Now() time.Time { return time.Now().Round(0) }
 
 func SystemClock() Clock { return systemClock{} }
 

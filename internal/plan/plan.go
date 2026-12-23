@@ -487,13 +487,30 @@ func sameTopic(sl models.PlanSlot, ses *models.Session) bool {
 	return sl.Label != nil && ses.Label != nil && strings.EqualFold(strings.TrimSpace(*sl.Label), strings.TrimSpace(*ses.Label))
 }
 
+func together(asks ...func()) {
+	var wg sync.WaitGroup
+	for _, ask := range asks {
+		wg.Go(ask)
+	}
+	wg.Wait()
+}
+
 func (s *Service) Candidates(ctx context.Context) ([]tasksclient.TaskOption, error) {
-	due, err := s.Tasks.DueToday(ctx, s.date())
+	date := s.date()
+	var (
+		due           []tasksclient.DueTask
+		topics        []tasksclient.Topic
+		err, topicErr error
+	)
+	together(
+		func() { due, err = s.Tasks.DueToday(ctx, date) },
+		func() { topics, topicErr = s.Tasks.Topics(ctx) },
+	)
 	if err != nil {
 		return []tasksclient.TaskOption{}, nil
 	}
 	paths := map[string]string{}
-	if topics, terr := s.Tasks.Topics(ctx); terr == nil {
+	if topicErr == nil {
 		byID := map[string]tasksclient.Topic{}
 		for _, t := range topics {
 			byID[t.ID] = t
@@ -542,19 +559,25 @@ type PickerNode struct {
 }
 
 func (s *Service) PickerTree(ctx context.Context) ([]PickerNode, error) {
-	due, err := s.Tasks.Pickable(ctx)
-	if err != nil {
+	date := s.date()
+	var (
+		due, todayTasks         []tasksclient.DueTask
+		topics                  []tasksclient.Topic
+		err, todayErr, topicErr error
+	)
+	together(
+		func() { due, err = s.Tasks.Pickable(ctx) },
+		func() { todayTasks, todayErr = s.Tasks.DueToday(ctx, date) },
+		func() { topics, topicErr = s.Tasks.Topics(ctx) },
+	)
+	if err != nil || topicErr != nil {
 		return []PickerNode{}, nil
 	}
 	todaySet := map[string]bool{}
-	if todayTasks, terr := s.Tasks.DueToday(ctx, s.date()); terr == nil {
+	if todayErr == nil {
 		for _, d := range todayTasks {
 			todaySet[d.Option.ExternalID] = true
 		}
-	}
-	topics, err := s.Tasks.Topics(ctx)
-	if err != nil {
-		return []PickerNode{}, nil
 	}
 
 	source := ""

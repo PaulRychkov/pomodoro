@@ -15,11 +15,14 @@ const (
 	dueFresh      = time.Minute
 	dueRetry      = 15 * time.Second
 	dueBackground = 20 * time.Second
+	dueWaited     = 1500 * time.Millisecond
 )
 
 type DueWatch struct {
-	Fetch   func(ctx context.Context, now time.Time) ([]tasksclient.DueTask, error)
-	Changed func()
+	Fetch    func(ctx context.Context, now time.Time) ([]tasksclient.DueTask, error)
+	Changed  func()
+	Late     func()
+	Patience time.Duration
 
 	mu     sync.Mutex
 	day    string
@@ -31,7 +34,7 @@ type DueWatch struct {
 
 func (w *DueWatch) Due(ctx context.Context, date, now time.Time, refresh bool) ([]tasksclient.DueTask, bool) {
 	if refresh {
-		w.ask(ctx, date, now)
+		w.askNow(ctx, date, now)
 		return w.last(date)
 	}
 	w.mu.Lock()
@@ -42,6 +45,32 @@ func (w *DueWatch) Due(ctx context.Context, date, now time.Time, refresh bool) (
 	}
 	w.mu.Unlock()
 	return w.last(date)
+}
+
+func (w *DueWatch) askNow(ctx context.Context, date, now time.Time) {
+	answer := make(chan bool, 1)
+	go func() {
+		one, done := context.WithTimeout(context.Background(), dueBackground)
+		defer done()
+		answer <- w.ask(one, date, now)
+	}()
+	patience := w.Patience
+	if patience == 0 {
+		patience = dueWaited
+	}
+	timer := time.NewTimer(patience)
+	defer timer.Stop()
+	select {
+	case <-answer:
+		return
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	go func() {
+		if <-answer && w.Late != nil {
+			w.Late()
+		}
+	}()
 }
 
 func (w *DueWatch) askLater(date, now time.Time) {

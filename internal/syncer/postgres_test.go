@@ -2,57 +2,23 @@ package syncer
 
 import (
 	"context"
-	"fmt"
-	"net/url"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
-	"github.com/PaulRychkov/pomodoro/internal/migrate"
 	"github.com/PaulRychkov/pomodoro/internal/models"
+	"github.com/PaulRychkov/pomodoro/internal/pgtest"
 )
-
-const postgresEnv = "POMO_TEST_PG_DSN"
 
 func postgresHub(t *testing.T) DatabaseHub {
 	t.Helper()
-	dsn := os.Getenv(postgresEnv)
-	if dsn == "" {
-		t.Skipf("%s is not set", postgresEnv)
-	}
-	u, err := url.Parse(dsn)
+	hub, err := OpenDatabaseHub(pgtest.Database(t), "hub", zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := "syncer_test_" + uuid.NewString()[:8]
-	if err := admin.Exec(fmt.Sprintf(`CREATE DATABASE %q`, name)).Error; err != nil {
-		t.Fatal(err)
-	}
-	u.Path = "/" + name
-	if err := migrate.Up(u.String()); err != nil {
-		t.Fatal(err)
-	}
-	hub, err := OpenDatabaseHub(u.String(), "hub", zap.NewNop())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		hub.Close()
-		_ = admin.Exec(fmt.Sprintf(`DROP DATABASE IF EXISTS %q WITH (FORCE)`, name)).Error
-		if raw, err := admin.DB(); err == nil {
-			_ = raw.Close()
-		}
-	})
+	t.Cleanup(hub.Close)
 	return hub
 }
 

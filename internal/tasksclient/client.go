@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,25 +24,33 @@ type Topic struct {
 }
 
 type Client struct {
-	baseURL string
-	source  string
-	http    *http.Client
+	source string
+	pool   *endpoints
+	http   *http.Client
+	kept   *memory
+
+	attempt, patience, grace time.Duration
+
+	mu      sync.Mutex
+	flights map[string]*flight
 }
 
-func New(baseURL, source string) *Client {
+func New(addresses, source string) *Client {
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		source:  source,
-		http:    &http.Client{Timeout: 5 * time.Second},
+		source:   source,
+		pool:     parseEndpoints(addresses),
+		http:     newHTTPClient(),
+		kept:     newMemory(),
+		attempt:  attemptWait,
+		patience: firstWait,
+		grace:    freshWait,
+		flights:  map[string]*flight{},
 	}
 }
 
-func (c *Client) SetBaseURL(baseURL string) {
-	c.baseURL = strings.TrimRight(baseURL, "/")
-}
-
-func (c *Client) BaseURL() string {
-	return c.baseURL
+func (c *Client) Remember(path string) *Client {
+	c.kept.load(path)
+	return c
 }
 
 type rawTask struct {
@@ -69,21 +77,9 @@ type DueTask struct {
 }
 
 func (c *Client) Topics(ctx context.Context) ([]Topic, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/topics", nil)
-	if err != nil {
-		return nil, fmt.Errorf("build topics request: %w", err)
-	}
-	resp, err := c.http.Do(req)
+	body, err := c.read(ctx, "/api/v1/topics")
 	if err != nil {
 		return nil, fmt.Errorf("fetch topics: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch topics: unexpected status %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read topics response: %w", err)
 	}
 	var out []Topic
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -101,28 +97,21 @@ func (c *Client) CreateTopic(ctx context.Context, name, parentID string) (Topic,
 	if err != nil {
 		return Topic{}, fmt.Errorf("encode topic: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v1/topics", strings.NewReader(string(body)))
-	if err != nil {
-		return Topic{}, fmt.Errorf("build topic request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return Topic{}, fmt.Errorf("create topic: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return Topic{}, fmt.Errorf("read topic response: %w", err)
-	}
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return Topic{}, fmt.Errorf("create topic: unexpected status %d", resp.StatusCode)
-	}
 	var out Topic
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return Topic{}, fmt.Errorf("decode topic response: %w", err)
-	}
-	return out, nil
+	err = c.onOne(ctx, func(base string) error {
+		raw, status, err := c.post(ctx, base, "/api/v1/topics", string(body))
+		if err != nil {
+			return fmt.Errorf("create topic: %w", err)
+		}
+		if status != http.StatusCreated && status != http.StatusOK {
+			return fmt.Errorf("create topic: unexpected status %d", status)
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return fmt.Errorf("decode topic response: %w", err)
+		}
+		return nil
+	})
+	return out, err
 }
 
 type rawOccurrence struct {
@@ -132,42 +121,39 @@ type rawOccurrence struct {
 	Task   *rawTask `json:"task"`
 }
 
+func (c *Client) openTasks(ctx context.Context) ([]rawTask, error) {
+	body, err := c.read(ctx, "/api/v1/tasks")
+	if err != nil {
+		return nil, fmt.Errorf("fetch tasks: %w", err)
+	}
+	all, err := decodeTasks(body)
+	if err != nil {
+		return nil, err
+	}
+	out := all[:0]
+	for _, t := range all {
+		if t.ID == "" || t.Title == "" || t.IsActive != nil && !*t.IsActive {
+			continue
+		}
+		if t.Progress == "completed" || t.Progress == "cancelled" {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
 func (c *Client) Search(ctx context.Context, query string, limit int) ([]TaskOption, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/tasks", nil)
-	if err != nil {
-		return nil, fmt.Errorf("build tasks request: %w", err)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch tasks: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch tasks: unexpected status %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read tasks response: %w", err)
-	}
-	raw, err := decodeTasks(body)
+	raw, err := c.openTasks(ctx)
 	if err != nil {
 		return nil, err
 	}
 	needle := strings.ToLower(strings.TrimSpace(query))
 	out := make([]TaskOption, 0, limit)
 	for _, t := range raw {
-		if t.ID == "" || t.Title == "" {
-			continue
-		}
-		if t.IsActive != nil && !*t.IsActive {
-			continue
-		}
-		if t.Progress == "completed" || t.Progress == "cancelled" {
-			continue
-		}
 		if needle != "" && !strings.Contains(strings.ToLower(t.Title), needle) {
 			continue
 		}
@@ -180,37 +166,12 @@ func (c *Client) Search(ctx context.Context, query string, limit int) ([]TaskOpt
 }
 
 func (c *Client) Pickable(ctx context.Context) ([]DueTask, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/tasks", nil)
-	if err != nil {
-		return nil, fmt.Errorf("build tasks request: %w", err)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch tasks: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch tasks: unexpected status %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read tasks response: %w", err)
-	}
-	raw, err := decodeTasks(body)
+	raw, err := c.openTasks(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]DueTask, 0, len(raw))
 	for _, t := range raw {
-		if t.ID == "" || t.Title == "" {
-			continue
-		}
-		if t.IsActive != nil && !*t.IsActive {
-			continue
-		}
-		if t.Progress == "completed" || t.Progress == "cancelled" {
-			continue
-		}
 		if t.StartTimeMin != nil {
 			continue
 		}
@@ -224,24 +185,22 @@ func (c *Client) Pickable(ctx context.Context) ([]DueTask, error) {
 	return out, nil
 }
 
-func (c *Client) DueToday(ctx context.Context, now time.Time) ([]DueTask, error) {
+func pendingOn(now time.Time) string {
 	day := now.Format("2006-01-02")
-	url := fmt.Sprintf("%s/api/v1/occurrences?from=%s&to=%s&status=pending", c.baseURL, day, day)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build occurrences request: %w", err)
-	}
-	resp, err := c.http.Do(req)
+	return fmt.Sprintf("%s?from=%s&to=%s&status=pending", occurrencesPrefix, day, day)
+}
+
+func (c *Client) DueToday(ctx context.Context, now time.Time) ([]DueTask, error) {
+	return c.due(c.read(ctx, pendingOn(now)))
+}
+
+func (c *Client) RefreshDue(ctx context.Context, now time.Time) ([]DueTask, error) {
+	return c.due(c.live(ctx, pendingOn(now)))
+}
+
+func (c *Client) due(body []byte, err error) ([]DueTask, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fetch occurrences: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch occurrences: unexpected status %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read occurrences response: %w", err)
 	}
 	occs, err := decodeOccurrences(body)
 	if err != nil {
@@ -279,102 +238,53 @@ func (c *Client) DueToday(ctx context.Context, now time.Time) ([]DueTask, error)
 	return out, nil
 }
 
-func (c *Client) LogProgress(ctx context.Context, taskID string, minutes int, now time.Time) error {
-	occ, err := c.todayOccurrence(ctx, taskID, now)
-	if err != nil || occ == nil {
-		return err
-	}
-	body := strings.NewReader(fmt.Sprintf(`{"minutes":%d}`, minutes))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/api/v1/occurrences/%s/progress", c.baseURL, occ.ID), body)
+func (c *Client) onTodayOccurrence(ctx context.Context, taskID string, now time.Time, act func(base, id string) error) (bool, error) {
+	found := false
+	err := c.onOne(ctx, func(base string) error {
+		body, err := c.get(ctx, base, pendingOn(now), c.attempt)
+		if err != nil {
+			return unsent{fmt.Errorf("fetch occurrences: %w", err)}
+		}
+		occs, err := decodeOccurrences(body)
+		if err != nil {
+			return err
+		}
+		for _, o := range occs {
+			if o.TaskID == taskID && o.ID != "" {
+				if err := act(base, o.ID); err != nil {
+					return err
+				}
+				found = true
+				return nil
+			}
+		}
+		return nil
+	})
+	return found, err
+}
+
+func (c *Client) occurrenceAction(ctx context.Context, base, id, action, body string) error {
+	_, status, err := c.post(ctx, base, occurrencesPrefix+"/"+id+"/"+action, body)
 	if err != nil {
-		return fmt.Errorf("build progress request: %w", err)
+		return fmt.Errorf("%s occurrence: %w", action, err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("log progress: %w", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("log progress: unexpected status %d", resp.StatusCode)
+	if status != http.StatusOK {
+		return fmt.Errorf("%s occurrence: unexpected status %d", action, status)
 	}
 	return nil
 }
 
-func (c *Client) todayOccurrence(ctx context.Context, taskID string, now time.Time) (*rawOccurrence, error) {
-	day := now.Format("2006-01-02")
-	url := fmt.Sprintf("%s/api/v1/occurrences?from=%s&to=%s&status=pending", c.baseURL, day, day)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build occurrences request: %w", err)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch occurrences: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch occurrences: unexpected status %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read occurrences response: %w", err)
-	}
-	occs, err := decodeOccurrences(body)
-	if err != nil {
-		return nil, err
-	}
-	for i := range occs {
-		if occs[i].TaskID == taskID && occs[i].ID != "" {
-			return &occs[i], nil
-		}
-	}
-	return nil, nil
+func (c *Client) LogProgress(ctx context.Context, taskID string, minutes int, now time.Time) error {
+	_, err := c.onTodayOccurrence(ctx, taskID, now, func(base, id string) error {
+		return c.occurrenceAction(ctx, base, id, "progress", fmt.Sprintf(`{"minutes":%d}`, minutes))
+	})
+	return err
 }
 
 func (c *Client) CompleteTodayOccurrence(ctx context.Context, taskID string, now time.Time) (bool, error) {
-	day := now.Format("2006-01-02")
-	url := fmt.Sprintf("%s/api/v1/occurrences?from=%s&to=%s&status=pending", c.baseURL, day, day)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return false, fmt.Errorf("build occurrences request: %w", err)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return false, fmt.Errorf("fetch occurrences: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("fetch occurrences: unexpected status %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return false, fmt.Errorf("read occurrences response: %w", err)
-	}
-	occs, err := decodeOccurrences(body)
-	if err != nil {
-		return false, err
-	}
-	for _, o := range occs {
-		if o.TaskID != taskID || o.ID == "" {
-			continue
-		}
-		creq, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/api/v1/occurrences/%s/complete", c.baseURL, o.ID), strings.NewReader("{}"))
-		if err != nil {
-			return false, fmt.Errorf("build complete request: %w", err)
-		}
-		creq.Header.Set("Content-Type", "application/json")
-		cresp, err := c.http.Do(creq)
-		if err != nil {
-			return false, fmt.Errorf("complete occurrence: %w", err)
-		}
-		cresp.Body.Close()
-		if cresp.StatusCode != http.StatusOK {
-			return false, fmt.Errorf("complete occurrence: unexpected status %d", cresp.StatusCode)
-		}
-		return true, nil
-	}
-	return false, nil
+	return c.onTodayOccurrence(ctx, taskID, now, func(base, id string) error {
+		return c.occurrenceAction(ctx, base, id, "complete", "{}")
+	})
 }
 
 func decodeOccurrences(body []byte) ([]rawOccurrence, error) {

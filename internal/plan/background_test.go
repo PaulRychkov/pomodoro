@@ -76,3 +76,29 @@ func TestDueWatchKeepsTheLastAnswerWhenTheServerIsAway(t *testing.T) {
 	w.Due(context.Background(), now, now.Add(3*time.Minute), false)
 	waitFor(t, "the retry", func() bool { return asked.Load() == n+1 })
 }
+
+func TestDueWatchRefreshWaitsOnlySoLongAndTellsAboutALateAnswer(t *testing.T) {
+	now := time.Date(2026, 7, 5, 10, 0, 0, 0, time.Local)
+	release := make(chan struct{})
+	var late atomic.Int32
+	w := &DueWatch{
+		Fetch: func(context.Context, time.Time) ([]tasksclient.DueTask, error) {
+			<-release
+			return []tasksclient.DueTask{{}}, nil
+		},
+		Late:     func() { late.Add(1) },
+		Patience: 100 * time.Millisecond,
+	}
+	began := time.Now()
+	if _, known := w.Due(context.Background(), now, now, true); known {
+		t.Fatal("the tasks are known before the server answered")
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Fatalf("a direct request held the caller for %s", took)
+	}
+	close(release)
+	waitFor(t, "the late answer", func() bool { return late.Load() == 1 })
+	if due, known := w.Due(context.Background(), now, now.Add(time.Second), false); !known || len(due) != 1 {
+		t.Fatalf("after the late answer: %v %v", due, known)
+	}
+}
