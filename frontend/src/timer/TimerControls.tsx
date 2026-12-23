@@ -1,6 +1,6 @@
 import { Pause, Play, SkipForward, Square, CheckCheck, Coffee } from "lucide-react";
 import { api } from "../api";
-import { creditLabel } from "../credit";
+import { creditPhrase } from "../credit";
 import { useApp } from "../model/AppModel";
 import Button from "../ui/Button";
 
@@ -91,8 +91,7 @@ export default function TimerControls() {
       </div>
       {focusing && !state.paused && (
         <p data-testid="credit-hint" data-twelfths={earnedNow} className="text-center text-sub text-muted wide:text-cap">
-          Завершить сейчас — засчитается {creditLabel(earnedNow)}
-          {earnedNow === 0 ? " (помидор не засчитается)" : " помидора"}
+          Если завершить сейчас, {creditPhrase(earnedNow)}
         </p>
       )}
     </div>

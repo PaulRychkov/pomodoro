@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -25,6 +26,7 @@ object Checks {
     private const val WARN = "warn"
     private const val UNKNOWN = "unknown"
     private const val SYNC_FRESH_MINUTES = 10L
+    private const val KEPT = ". Всё сохраняется на телефоне и отправится само"
 
     private val vendors = setOf("oneplus", "oppo", "realme")
 
@@ -59,14 +61,29 @@ object Checks {
         }
         val status = runCatching { JSONObject(Mobile.syncStatus()) }.getOrDefault(JSONObject())
         val last = runCatching { Instant.parse(status.optString("last_ok")) }.getOrNull()?.takeIf { it.epochSecond > 0 }
-        val error = status.optString("last_error")
+        val trouble = status.optString("trouble")
         val ago = last?.let { Duration.between(it, Instant.now()).toMinutes() }
+        val past = ago?.let { ", последний обмен ${passed(it)} назад" } ?: ""
         return when {
             ago != null && ago < SYNC_FRESH_MINUTES -> Check("sync", title, OK, if (ago < 1) "обновлено только что" else "обновлено $ago мин назад", "", true)
-            error.isNotEmpty() -> Check("sync", title, MISSING, "не получается: $error", "Настроить", true)
-            ago != null -> Check("sync", title, WARN, "последний раз $ago мин назад", "Настроить", true)
-            else -> Check("sync", title, WARN, "первая синхронизация ещё идёт", "Настроить", true)
+            trouble == "rejected" -> Check("sync", title, MISSING, "сервер не принял ключ доступа", "Настроить", true)
+            trouble.isNotEmpty() && ago == null && online(context) -> Check("sync", title, MISSING, "сервер не отвечает, проверь адрес", "Настроить", true)
+            trouble == "unreachable" -> Check("sync", title, WARN, (if (online(context)) "сервер не отвечает" else "нет интернета") + past + KEPT, "", true)
+            trouble.isNotEmpty() -> Check("sync", title, WARN, "сервер ответил ошибкой$past$KEPT", "", true)
+            ago != null -> Check("sync", title, WARN, "последний обмен ${passed(ago)} назад", "", true)
+            else -> Check("sync", title, WARN, "первый обмен ещё идёт", "", true)
         }
+    }
+
+    private fun online(context: Context): Boolean {
+        val connections = context.getSystemService(ConnectivityManager::class.java)
+        return connections.getNetworkCapabilities(connections.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }
+
+    private fun passed(minutes: Long): String = when {
+        minutes < 60 -> "$minutes мин"
+        minutes < 48 * 60 -> "${minutes / 60} ч"
+        else -> "${minutes / (24 * 60)} дн"
     }
 
     private fun notifications(context: Context): Check {

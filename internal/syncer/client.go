@@ -39,6 +39,7 @@ type Status struct {
 	URL       string    `json:"url"`
 	LastOK    time.Time `json:"last_ok"`
 	LastError string    `json:"last_error"`
+	Trouble   string    `json:"trouble"`
 }
 
 func (c *Client) Status(ctx context.Context) Status {
@@ -47,6 +48,7 @@ func (c *Client) Status(ctx context.Context) Status {
 	out := Status{URL: c.Hub.Address(), LastOK: c.Service.GetState(ctx, pullCursor)}
 	if c.lastErr != nil {
 		out.LastError = c.lastErr.Error()
+		out.Trouble = troubleOf(c.lastErr)
 	}
 	return out
 }

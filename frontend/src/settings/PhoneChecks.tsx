@@ -40,7 +40,7 @@ export default function PhoneChecks() {
           </span>
           <div className="min-w-0 flex-1">
             <span className="block text-body wide:text-sub">{c.title}</span>
-            <span className="block text-sub text-muted wide:text-cap">{c.detail}</span>
+            <span className="block break-words text-sub text-muted wide:text-cap">{c.detail}</span>
             {c.state !== "ok" && c.action && (
               <Button className="-ml-4 mt-1" onClick={() => fix(c.id)}>
                 {c.action}

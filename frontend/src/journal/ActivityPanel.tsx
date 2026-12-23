@@ -33,7 +33,7 @@ function agentLine(st: ActivityStatus | null): string {
   if (!st || !st.agent) return "";
   const a = st.agent;
   if (!a.enabled) return "Агент выключен — работают правила";
-  if (a.last_error) return `Агент недоступен (${a.last_error}) — работают правила`;
+  if (a.last_error) return "Агент недоступен — работают правила";
   return `Агент ${a.model}: ${a.calls_today} из ${a.call_limit} обращений сегодня`;
 }
 

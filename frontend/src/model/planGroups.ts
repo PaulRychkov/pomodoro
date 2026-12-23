@@ -60,6 +60,12 @@ export function isWindowSlot(s: PlanSlot, g: PlanGroup): boolean {
   return Boolean(g.windowTitle) && s.task.title_snapshot === g.windowTitle;
 }
 
+export const FREE_SLOT = "Свободный помидор";
+
+export function isFree(slot: PlanSlot): boolean {
+  return !slot.task?.title_snapshot && !slot.label;
+}
+
 export function slotTitle(slot: PlanSlot): string {
-  return slot.task?.title_snapshot || slot.label || "—";
+  return slot.task?.title_snapshot || slot.label || FREE_SLOT;
 }

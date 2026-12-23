@@ -88,7 +88,7 @@ func (h *HTTPHub) exchange(ctx context.Context, method, query string, body io.Re
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %d: %.200s", resp.StatusCode, raw)
+		return nil, &answerError{code: resp.StatusCode, body: raw}
 	}
 	return raw, nil
 }

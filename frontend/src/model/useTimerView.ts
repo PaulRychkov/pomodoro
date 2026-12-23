@@ -1,7 +1,7 @@
 import { creditTwelfths } from "../credit";
 import { fmtClock, fmtDigits } from "../time";
 import type { PlanSlot, Settings, State } from "../types";
-import { slotTitle } from "./planGroups";
+import { FREE_SLOT, slotTitle } from "./planGroups";
 
 export interface TimerView {
   active: boolean;
@@ -26,7 +26,7 @@ function idleSeconds(state: State, settings: Settings): number {
 function nowTitleOf(state: State, activeSlot: PlanSlot | undefined, isBreak: boolean, focusing: boolean): TimerView["nowTitle"] {
   if (isBreak) return { kind: "break", text: "Отдыхай" };
   const bound = focusing ? (state.task ? state.task.title_snapshot || state.task.external_id : state.label) : activeSlot ? slotTitle(activeSlot) : null;
-  if (!bound || bound === "—") return { kind: "free", text: "Свободный помидор" };
+  if (!bound || bound === FREE_SLOT) return { kind: "free", text: FREE_SLOT };
   return { kind: focusing ? "now" : "next", text: bound };
 }
 

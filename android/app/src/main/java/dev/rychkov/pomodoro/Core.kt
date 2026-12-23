@@ -5,6 +5,7 @@ import android.content.Intent
 import mobile.Mobile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.TimeZone
 
 object Core {
     const val STATE_URL = "http://127.0.0.1:18082/api/v1/state"
@@ -44,6 +45,7 @@ object Core {
 
     fun start(context: Context): String {
         val server = server(context)
+        passTimeZone()
         return Mobile.start(context.filesDir.absolutePath, server.tasksUrl, server.url, server.token)
     }
 
@@ -54,7 +56,13 @@ object Core {
 
     fun collect(context: Context): String {
         val server = server(context)
+        passTimeZone()
         return Mobile.syncOnce(context.filesDir.absolutePath, server.url, server.token)
+    }
+
+    private fun passTimeZone() {
+        val zone = TimeZone.getDefault()
+        Mobile.setTimeZone(zone.id, zone.getOffset(System.currentTimeMillis()) / 1000L)
     }
 
     fun shutDown(context: Context) {

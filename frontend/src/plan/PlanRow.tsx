@@ -1,6 +1,6 @@
 import { Check, Pause } from "lucide-react";
 import { fmtClock, fmtElapsed } from "../time";
-import { slotTitle } from "../model/planGroups";
+import { isFree, slotTitle } from "../model/planGroups";
 import SlotControl from "./SlotControl";
 import type { SlotView } from "./slotView";
 
@@ -76,7 +76,7 @@ export default function PlanRow({ view, onOpen }: PlanRowProps) {
             <span className="flex items-baseline gap-2">
               <span
                 data-testid="slot-task"
-                className={`clamp-2 min-w-0 flex-1 break-words text-body wide:text-sub ${current ? "font-semibold" : ""} ${slot.done ? "text-muted" : ""}`}
+                className={`clamp-2 min-w-0 flex-1 break-words text-body wide:text-sub ${current ? "font-semibold" : ""} ${slot.done || isFree(slot) ? "text-muted" : ""}`}
               >
                 {slotTitle(slot)}
               </span>

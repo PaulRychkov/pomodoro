@@ -29,6 +29,11 @@ export function creditLabel(twelfths: number): string {
   return labels[twelfths] ?? `${twelfths}/12`;
 }
 
+export function creditPhrase(twelfths: number): string {
+  if (twelfths === 0) return "помидор не засчитается";
+  return twelfths === 12 ? "засчитается целый помидор" : `засчитается ${creditLabel(twelfths)} помидора`;
+}
+
 export function formatCreditSum(value: number): string {
   const rounded = Math.round(value * 100) / 100;
   return rounded.toLocaleString("ru-RU", { maximumFractionDigits: 2 });
