@@ -38,6 +38,7 @@ Desktop app for Windows 10/11 built with Wails v2: one Go process with a React U
 - End sound: a built-in chime (go:embed) or a custom file (wav, mp3, ogg), played by the frontend through HTML Audio.
 - Persistence: SQLite on every device, PostgreSQL 16 as the hub (GORM and golang-migrate), outbox to Kafka `pomodoro.events` (CloudEvents 1.0, focus events only). Kafka being down does not affect work: events wait in the outbox.
 - Exchange over HTTPS: with `POMO_SYNC_URL` the desktop app needs nothing but the public address of the sync server — sessions, settings, presets, the schedule, day starts, activity segments, browser history and events all go through it, gzip compressed, in pages with a cursor. A cut exchange continues from the last delivered page, pages shrink on a bad line, failures are retried with a growing pause, and nothing on screen waits for the network. Moving from the direct database to the address keeps the cursors, so nothing is lost or sent again.
+- Calls to the laptop without a tunnel: with `POMO_SYNC_URL` the desktop app keeps an outgoing WebSocket to the sync server, and a caller of its REST and MCP API, such as the motivation bot, reaches the laptop through it. No port is opened on the laptop.
 - Task source on a bad link: `POMO_TASKS_URL` takes several addresses in order of preference. An address that does not answer is left alone for 15 seconds and checked in the background, the last answers are kept in `%APPDATA%\pomodoro\tasks-cache.json` and shown at once, and a write moves on to the next address only when it never left the computer.
 
 ## Structure
@@ -80,7 +81,7 @@ pomodoro/
 ├── mobile/               gomobile package: engine, plan and REST on SQLite
 ├── android/              Kotlin wrapper (WebView and settings)
 ├── cmd/
-│   ├── sync-server/      server side of the device sync and publisher of their events, owner of the PostgreSQL migrations
+│   ├── sync-server/      server side of the device sync, publisher of their events, link to the laptop, owner of the PostgreSQL migrations
 │   └── uitest-server/    test server for the Playwright suite
 ├── uitest/               Playwright UI tests
 └── internal/
@@ -91,6 +92,7 @@ pomodoro/
     ├── browserhistory/   browser visits: normalization, YouTube, the browser section of the report, storage
     │   └── chromium/     Chrome and Edge profiles, History snapshots, incremental reading, collector
     ├── handler/          Gin REST /api/v1, MCP /mcp, sync endpoints
+    ├── link/             calls to the laptop: HTTP/2 from the sync server back over a WebSocket the app opened
     ├── relay/            outbox relay to Kafka (sarama) or to the sync server
     ├── syncer/           two-way exchange of a device with the hub (PostgreSQL or the sync server)
     ├── widget/           the circle, its card and the rest timer: drawing in pure Go and the layered Win32 window
@@ -148,6 +150,8 @@ The frontend is built automatically (`-s` skips it). Development mode: `wails de
 | POMO_TASKS_URL | http://localhost:8081 | external task source; several comma-separated addresses of the same API are tried in order |
 | POMO_TASKS_SOURCE | tasks | `source` value of a binding |
 | POMO_SYNC_URL / POMO_SYNC_TOKEN / POMO_SYNC_INTERVAL_SECONDS | empty / empty / 20 | exchange with the hub; with an address everything, events included, goes through the sync server, and `POMO_DB_*` and `POMO_KAFKA_*` are not used by the desktop app |
+| POMO_LINK_PORT | empty (off) | sync-server only: second port (`8087` or `host:port`) that forwards calls into the link to the laptop; it asks for no token, so publish it only to the callers |
+| POMO_LINK_FALLBACK | empty | sync-server only: where the calls go while no laptop is connected, such as the address of an older bridge |
 | POMO_LOG_LEVEL | info | debug, info, warn, error |
 | POMO_LOG_DIR | `logs` next to the executable | daily JSON logs, `crash.log` and hang snapshots |
 | POMO_AGENT_URL | https://ai-gateway.vercel.sh/v1 | OpenAI-compatible chat API of the activity agent (Vercel AI Gateway, OpenRouter or another compatible gateway) |
@@ -215,6 +219,18 @@ Request bodies may be sent with `Content-Encoding: gzip` and answers are compres
 
 The API is meant for one local user: no authentication and open CORS (`*`), so MCP clients and local tools work without setup. Any website in the browser can call `localhost:8082`, so do not expose the port.
 
+### Link to the laptop
+
+With `POMO_SYNC_URL` and `POMO_SYNC_TOKEN` the desktop app opens a WebSocket to `/api/v1/sync/link` of the sync server, with the token in `Authorization`. The server speaks HTTP/2 back through that connection, and the app answers with the handler of its own API, not through its port. The laptop needs no new setting, and the phone holds no link.
+
+The server forwards what comes to `POMO_LINK_PORT`, for example `http://<server>:8087/api/v1/state` or `http://<server>:8087/mcp`.
+
+- Through the link: `/healthz`, `/mcp` and everything under `/api/v1` except `/api/v1/sync`; other paths answer 404. Both sides check it.
+- A call goes to `POMO_LINK_FALLBACK` only when it certainly was not sent to the laptop. A call that may have arrived is never repeated, so a pomodoro is not started twice.
+- Errors of the port are 502 with `{"error":{"code","message"}}`: `laptop_offline` (nothing was done), `bridge_unreachable` (the fallback does not answer), `laptop_unreachable` (the link broke, the call may have been carried out).
+- Both sides ping every 20 s and drop a connection silent for 45 s, so proxies keep it open and a dead one is noticed. The app reconnects after 1 s growing to 30 s, and at once after the computer wakes up. A newer connection takes over from the older one.
+- `GET /api/v1/sync/link` without an upgrade answers `{"connected":true,"since":"<RFC3339>"}` or `{"connected":false}`.
+
 ## MCP (localhost:8082/mcp, streamable HTTP)
 
 Tools: `get_active_session`, `start_focus`, `stop_session`, `get_today_stats`, `get_day_plan`, `set_plan_slot` (task or label of a slot and its own `focus_minutes` / `break_minutes`, -1 returns the plan value), `refresh_day_plan`, `update_plan_settings` (`day_start_minutes`, `day_end_minutes`, `window_share_percent`, `day_blocks`; an empty call returns the current values, the plan rebuilds after a change), `get_activity_report` (`date?`; the day report and the current tracker status).
@@ -240,6 +256,7 @@ go test ./...
 - `internal/syncer`, `mobile` — with `POMO_TEST_PG_DSN` (a PostgreSQL address where databases may be created) also on a real hub: late changes of an offline phone, activity of both sides, deletions, settings against the defaults; the first contact of a fresh phone, sessions of two devices side by side, a pomodoro that survives a killed process, a single sync without the app running. Also on a real hub behind the HTTP server: two devices over the network, a push and a pull cut in the middle and resumed, activity and browser history both ways, lost answers without duplicates, events published once, moving from the direct database to the address without repeating, limits and error codes. Without a database: growing pauses, smaller pages on a bad line, a dead and a silent server.
 - `internal/store` — SQLite constraints, including parked sessions next to one running session.
 - `internal/relay` — CloudEvents envelope, publish order, Kafka being down.
+- `internal/link` — a real server and a real laptop side over httptest: methods, bodies and headers, the closed paths, parallel and large requests, a cancelled request, a connection cut in the middle (nothing repeated, not even through the fallback), a dead connection noticed by both sides, takeover, the fallback, the token, the reconnection after sleep, MCP through the link.
 - `internal/tasksclient` — task search and filters, source errors, several addresses: a silent one costs one short wait, the preferred one comes back, remembered answers after a restart, a write never repeated once sent.
 - `internal/logger` — daily log files: one file per day, the newest kept, JSON lines.
 - `internal/widget` — the sectors of the spent time, the card inside the screen at every edge, what is under the cursor, elements of every state, pictures at several scales.

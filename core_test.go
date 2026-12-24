@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/handler"
+	"github.com/PaulRychkov/pomodoro/internal/link"
 	"github.com/PaulRychkov/pomodoro/internal/localdb"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/pgtest"
@@ -147,5 +149,45 @@ func TestWithASilentServerThePomodoroObeysAtOnce(t *testing.T) {
 	c.sendWhatIsLeft(zap.NewNop())
 	if took := time.Since(began); took > lastSyncWait+2*time.Second {
 		t.Fatalf("leaving took %s", took)
+	}
+}
+
+func TestTheBotReachesTheDesktopThroughTheLink(t *testing.T) {
+	hub, err := link.NewHub("", zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET(link.Path, handler.TokenAuth("key"), gin.WrapF(hub.ServeLink))
+	srv := httptest.NewServer(router)
+	proxy := httptest.NewServer(hub.Proxy())
+	t.Cleanup(srv.Close)
+	t.Cleanup(proxy.Close)
+	t.Cleanup(hub.Close)
+
+	a, c := desktopAgainst(t, srv.URL, "key")
+	c.startLink(a.ctx, a, handler.New(a.engine, a.store, nil, a.log).Router())
+	for end := time.Now().Add(10 * time.Second); !hub.State().Connected; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the desktop does not connect")
+		}
+	}
+	resp, err := http.Post(proxy.URL+"/api/v1/sessions", "application/json", strings.NewReader(`{"kind":"focus"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		t.Fatalf("start through the link: %d", resp.StatusCode)
+	}
+	if got := a.engine.Snapshot(); got.Phase != engine.PhaseFocus {
+		t.Fatalf("the pomodoro did not start: %s", got.Phase)
+	}
+	c.cancel()
+	for end := time.Now().Add(5 * time.Second); hub.State().Connected; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the link stays after the app is closed")
+		}
 	}
 }

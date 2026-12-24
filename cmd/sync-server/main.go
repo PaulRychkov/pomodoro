@@ -21,6 +21,7 @@ import (
 	"github.com/PaulRychkov/pomodoro/internal/config"
 	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/handler"
+	"github.com/PaulRychkov/pomodoro/internal/link"
 	"github.com/PaulRychkov/pomodoro/internal/migrate"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/relay"
@@ -75,6 +76,18 @@ func main() {
 	}))
 
 	handler.Exchange(r, svc, token)
+	hub, err := link.NewHub(os.Getenv("POMO_LINK_FALLBACK"), log)
+	if err != nil {
+		log.Fatal("POMO_LINK_FALLBACK", zap.Error(err))
+	}
+	defer hub.Close()
+	if token != "" {
+		r.GET(link.Path, handler.TokenAuth(token), gin.WrapF(hub.ServeLink))
+	}
+	if proxy := linkServer(os.Getenv("POMO_LINK_PORT"), hub, token); proxy != nil {
+		go serve(proxy, "запросы к ноутбуку принимаются", log)
+		defer func() { _ = proxy.Close() }()
+	}
 	relaying, stopRelaying := context.WithCancel(context.Background())
 	defer stopRelaying()
 	publish(relaying, store.Forwarded(db), cfg.Kafka.Topic, log)
@@ -84,12 +97,7 @@ func main() {
 		addr = ":8086"
 	}
 	srv := &http.Server{Addr: addr, Handler: r}
-	go func() {
-		log.Info("pomodoro sync-server запущен", zap.String("addr", addr))
-		if serr := srv.ListenAndServe(); serr != nil && !errors.Is(serr, http.ErrServerClosed) {
-			log.Fatal("listen", zap.Error(serr))
-		}
-	}()
+	go serve(srv, "pomodoro sync-server запущен", log)
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
@@ -99,6 +107,24 @@ func main() {
 	defer cancel()
 	_ = srv.Shutdown(ctx)
 	log.Info("остановлен")
+}
+
+func serve(srv *http.Server, started string, log *zap.Logger) {
+	log.Info(started, zap.String("addr", srv.Addr))
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal("listen", zap.Error(err))
+	}
+}
+
+func linkServer(port string, hub *link.Hub, token string) *http.Server {
+	port = strings.TrimSpace(port)
+	if port == "" || token == "" {
+		return nil
+	}
+	if !strings.Contains(port, ":") {
+		port = ":" + port
+	}
+	return &http.Server{Addr: port, Handler: hub.Proxy(), ReadHeaderTimeout: 10 * time.Second}
 }
 
 func publish(ctx context.Context, outbox store.OutboxRepo, topic string, log *zap.Logger) {

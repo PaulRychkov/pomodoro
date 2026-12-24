@@ -17,6 +17,7 @@ import (
 	"github.com/PaulRychkov/pomodoro/internal/days"
 	"github.com/PaulRychkov/pomodoro/internal/engine"
 	"github.com/PaulRychkov/pomodoro/internal/handler"
+	"github.com/PaulRychkov/pomodoro/internal/link"
 	"github.com/PaulRychkov/pomodoro/internal/localdb"
 	"github.com/PaulRychkov/pomodoro/internal/models"
 	"github.com/PaulRychkov/pomodoro/internal/plan"
@@ -144,10 +145,9 @@ func (a *App) initBackend() error {
 
 	a.startActivity(ctx, db)
 	c.startRelay(ctx, a, st)
-	c.api = &http.Server{
-		Addr:    fmt.Sprintf(":%d", a.cfg.HTTPPort),
-		Handler: handler.New(eng, st, a.plan, a.log).WithActivity(a.activity).WithScreen(a.screenNow).WithSync(local, a.cfg.SyncToken).Router(),
-	}
+	router := handler.New(eng, st, a.plan, a.log).WithActivity(a.activity).WithScreen(a.screenNow).WithSync(local, a.cfg.SyncToken).Router()
+	c.api = &http.Server{Addr: fmt.Sprintf(":%d", a.cfg.HTTPPort), Handler: router}
+	c.startLink(ctx, a, router)
 	go eng.Run(ctx)
 	go a.planning.Run(ctx)
 	if c.sync != nil {
@@ -208,6 +208,13 @@ func (c *core) connectHub(a *App, local *syncer.Service) {
 			a.log.Warn("пересчёт дня после синхронизации", zap.Error(err))
 		}
 	}
+}
+
+func (c *core) startLink(ctx context.Context, a *App, api http.Handler) {
+	if a.cfg.SyncURL == "" || a.cfg.SyncToken == "" {
+		return
+	}
+	go link.NewLaptop(a.cfg.SyncURL, a.cfg.SyncToken, api, a.log).Run(ctx)
 }
 
 func (c *core) startRelay(ctx context.Context, a *App, st store.Store) {
