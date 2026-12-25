@@ -42,6 +42,8 @@ type App struct {
 	ready         chan struct{}
 	pageShown     chan struct{}
 	pageOnce      sync.Once
+	page          *pageWatch
+	started       chan struct{}
 	initMu        sync.Mutex
 	initErr       error
 	stopInit      context.CancelFunc
@@ -112,6 +114,8 @@ func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs, life *lifecyc
 		log:           log,
 		ready:         make(chan struct{}),
 		pageShown:     make(chan struct{}),
+		page:          newPageWatch(time.Now()),
+		started:       make(chan struct{}),
 		mode:          modeMain,
 		sampler:       activity.NewSampler(uint32(os.Getpid())),
 		winq:          make(chan func(), windowQueueSize),
@@ -138,6 +142,7 @@ func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs, life *lifecyc
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	close(a.started)
 	initCtx, cancel := context.WithCancel(context.Background())
 	a.stopInit = cancel
 	if !a.restarted && placeMainAtStart(a.mainPlacement) {
@@ -315,6 +320,7 @@ func (a *App) switchLocked(mode string) {
 }
 
 func (a *App) domReady(context.Context) {
+	a.page.documentLoaded(time.Now())
 	a.pageOnce.Do(func() { close(a.pageShown) })
 }
 

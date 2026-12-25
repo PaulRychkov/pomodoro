@@ -75,6 +75,9 @@ func main() {
 	}
 	log.Info("start", zap.Int("pid", os.Getpid()), zap.String("log_dir", cfg.LogDir), zap.Strings("args", os.Args[1:]))
 
+	awaitWebViewProfile(instanceID(cfg.HTTPPort), func(waited time.Duration, free bool) {
+		log.Warn("WebView2 прошлого запуска ещё держал профиль", zap.Duration("waited", waited), zap.Bool("free", free))
+	})
 	app := NewApp(cfg, log, launch, life)
 
 	err = wails.Run(&options.App{
@@ -86,8 +89,9 @@ func main() {
 		Frameless:   true,
 		StartHidden: launch.quiet(),
 		AssetServer: &assetserver.Options{
-			Assets:  assets,
-			Handler: &soundHandler{app: app},
+			Assets:     assets,
+			Middleware: app.page.middleware,
+			Handler:    &soundHandler{app: app},
 		},
 		BackgroundColour: &options.RGBA{R: 0xF8, G: 0xFA, B: 0xFC, A: 0xFF},
 		OnStartup:        app.startup,

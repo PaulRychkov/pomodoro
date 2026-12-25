@@ -67,18 +67,18 @@ func (a *App) Exit() {
 func (a *App) secondLaunch(data options.SecondInstanceData) {
 	launch := parseLaunchArgs(data.Args)
 	go func() {
-		select {
-		case <-a.pageShown:
-		case <-time.After(firstShowWait):
-			a.log.Warn("повторный запуск: страница ещё не загрузилась")
-			return
-		}
+		<-a.started
 		if launch.exit {
 			a.Exit()
 			return
 		}
 		if launch.login {
 			return
+		}
+		select {
+		case <-a.pageShown:
+		case <-time.After(firstShowWait):
+			a.log.Warn("повторный запуск: страница ещё не загрузилась, окно показываю без неё")
 		}
 		a.log.Info("повторный запуск, показываю окно")
 		a.OpenWindow()

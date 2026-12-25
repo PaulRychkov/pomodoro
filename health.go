@@ -18,6 +18,8 @@ const (
 	hangFilesKept      = 12
 	frontendErrorLimit = 4000
 	windowQueueSize    = 64
+
+	pageReloadsBeforeRestart = 1
 )
 
 type health struct {
@@ -145,6 +147,10 @@ func (a *App) watchHealth(ctx context.Context) {
 		if !responsive {
 			continue
 		}
+		if !a.watchPageLoad(now) {
+			a.health.refresh(now)
+			continue
+		}
 		if now.Sub(lastPing) >= healthPingEvery {
 			lastPing = now
 			a.health.arm(now)
@@ -158,6 +164,28 @@ func (a *App) watchHealth(ctx context.Context) {
 		case hangRestart:
 			a.restartAfterHang("интерфейс не ожил после перезагрузки страницы")
 		}
+	}
+}
+
+func (a *App) watchPageLoad(now time.Time) bool {
+	report, reloads, stuck := a.page.due(now)
+	switch {
+	case stuck && reloads == pageReloadsBeforeRestart+1:
+		a.log.Warn("страница не загрузилась и после перезагрузки", append(memoryFields(), zap.String("state", report))...)
+		a.restartAfterHang("страница так и не загрузилась")
+	case stuck:
+		a.log.Warn("страница не загрузилась, перезагружаю", append(memoryFields(), zap.String("state", report))...)
+		a.snapshotHang("page")
+		runtime.WindowReloadApp(a.ctx)
+	case !a.page.isDrawn():
+		runtime.WindowExecJS(a.ctx, pageProbe)
+	}
+	return a.page.isDrawn()
+}
+
+func (a *App) PageSeen(state string, elements int) {
+	if report, first := a.page.seen(time.Now(), state, elements); first {
+		a.log.Info("страница загрузилась", zap.String("state", report))
 	}
 }
 
