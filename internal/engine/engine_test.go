@@ -1474,3 +1474,17 @@ func TestPlanDurationsGetTheCurrentFocusLimit(t *testing.T) {
 		t.Fatalf("provider saw limits %v, want the new 60 last", limits)
 	}
 }
+
+func TestTheDayIsNotCompleteWhileItsPlanIsNot(t *testing.T) {
+	e, _, _ := newTestEngine(t, func(*models.Settings) {})
+	e.SetBlocksProvider(func() []int { return []int{4} })
+	whole := 23
+	e.SetDayTotalProvider(func() int { return whole })
+	if st := e.Snapshot(); st.DayTotal != 23 || st.DayComplete || len(st.DayBlocks) != 1 {
+		t.Fatalf("total=%d complete=%v blocks=%v", st.DayTotal, st.DayComplete, st.DayBlocks)
+	}
+	whole = 0
+	if st := e.Snapshot(); st.DayTotal != 4 {
+		t.Fatalf("an unknown plan: total=%d, want 4", st.DayTotal)
+	}
+}

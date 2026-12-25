@@ -90,6 +90,7 @@ func buildStack(dir string, cfg stackConfig) (*stack, error) {
 	}
 	eng.SetDurationProvider(planSvc.SlotDurations)
 	eng.SetBlocksProvider(planSvc.Blocks)
+	eng.SetDayTotalProvider(planSvc.DayTotal)
 	refreshPlan := func() {
 		if _, err := planSvc.Day(context.Background(), false); err != nil {
 			cfg.log.Warn("обновление плана дня", zap.Error(err))

@@ -161,7 +161,7 @@ func TestTheRememberedAnswerComesWhenNobodyDoes(t *testing.T) {
 	if _, err := c.Search(ctx, "", 5); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.RefreshDue(ctx, time.Now()); err != nil {
+	if _, err := c.RefreshPlanned(ctx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -181,7 +181,7 @@ func TestTheRememberedAnswerComesWhenNobodyDoes(t *testing.T) {
 	if due, err := restarted.DueToday(ctx, time.Now()); err != nil || len(due) != 1 {
 		t.Fatalf("today's tasks after a restart: %v %v", due, err)
 	}
-	if due, err := restarted.RefreshDue(ctx, time.Now()); err != nil || len(due) != 1 {
+	if due, err := restarted.RefreshPlanned(ctx, time.Now()); err != nil || len(due) != 1 {
 		t.Fatalf("a refresh without the server: %v %v", due, err)
 	}
 

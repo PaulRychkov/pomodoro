@@ -22,6 +22,7 @@ type fakeTasks struct {
 	due       []tasksclient.DueTask
 	completed []string
 	fail      bool
+	status    map[string]string
 }
 
 func (f *fakeTasks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +41,11 @@ func (f *fakeTasks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"effort_minutes": d.EffortMin, "start_time_minutes": d.StartTimeMin,
 				"estimated_duration_minutes": d.DurationMin, "requires_pomodoro": !d.Blocked,
 			}
-			out = append(out, map[string]any{"id": "occ-" + d.Option.ExternalID, "task_id": d.Option.ExternalID, "status": "pending", "task": task})
+			status := f.status[d.Option.ExternalID]
+			if status == "" {
+				status = "pending"
+			}
+			out = append(out, map[string]any{"id": "occ-" + d.Option.ExternalID, "task_id": d.Option.ExternalID, "status": status, "task": task})
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/complete"):
@@ -371,5 +376,56 @@ func TestSlotDurationsNeverAskForSettings(t *testing.T) {
 	}
 	if asked != 0 {
 		t.Fatalf("the engine asks for slot durations under its own lock, settings were read %d times", asked)
+	}
+}
+
+func TestTheDayTotalIsThePlanOfTheWholeDay(t *testing.T) {
+	f := newFixture(t, "06:00")
+	look := func(hhmm string) (total, fitting int) {
+		t.Helper()
+		f.setClock(t, hhmm)
+		views, err := f.svc.Day(context.Background(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range views {
+			if !v.Overflow {
+				fitting++
+			}
+		}
+		return f.svc.DayTotal(), fitting
+	}
+	morning, fits := look("06:00")
+	if morning == 0 || morning != fits {
+		t.Fatalf("morning: total %d, fitting %d", morning, fits)
+	}
+	if total, fits := look("10:50"); total != morning || fits >= morning {
+		t.Fatalf("10:50: total %d, fitting %d, morning %d", total, fits, morning)
+	}
+	f.tasks.status = map[string]string{"prep": "missed", "gym": "completed", "back": "completed", "w": "completed", "job": "completed"}
+	if total, fits := look("19:58"); total != morning || fits != 0 {
+		t.Fatalf("evening: total %d, fitting %d, morning %d", total, fits, morning)
+	}
+	f.tasks.status = map[string]string{"w": "skipped"}
+	if total, _ := look("19:58"); total == 0 {
+		t.Fatal("a skipped window empties the day")
+	}
+	f.tasks.fail = true
+	if total, _ := look("19:59"); total == 0 {
+		t.Fatal("a silent tasks app forgets the plan")
+	}
+}
+
+func TestClosedTasksAreNotPlannedAgain(t *testing.T) {
+	f := newFixture(t, "10:00")
+	f.tasks.status = map[string]string{"job": "completed", "w": "completed", "ai": "skipped"}
+	views, err := f.svc.Day(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range views {
+		if v.Task != nil && (v.Task.ExternalID == "job" || v.Task.ExternalID == "w" || v.Task.ExternalID == "ai") {
+			t.Fatalf("a closed task is planned: %+v", v.Task)
+		}
 	}
 }

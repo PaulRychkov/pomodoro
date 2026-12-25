@@ -54,8 +54,10 @@ test.describe("экран таймера", () => {
     await showTimer(page);
     const blocks = ((await getState(request)).day_blocks ?? []) as number[];
     expect(blocks.length, "в состоянии есть блоки дня").toBeGreaterThan(1);
-    await expect(page.getByTestId("day-block")).toHaveCount(blocks.length);
-    await expect(page.getByTestId("day-dot")).toHaveCount(blocks.reduce((a, b) => a + b, 0));
+    const planned = blocks.reduce((a, b) => a + b, 0);
+    const total = Number((await getState(request)).day_total);
+    await expect(page.getByTestId("day-block")).toHaveCount(blocks.length + (total > planned ? 1 : 0));
+    await expect(page.getByTestId("day-dot")).toHaveCount(total);
     const tops = await page.getByTestId("day-dot").evaluateAll((dots) => dots.map((d) => Math.round(d.getBoundingClientRect().top)));
     expect(new Set(tops).size, "точки дня лежат в одной строке").toBe(1);
     const box = await page.getByTestId("day-progress").boundingBox();

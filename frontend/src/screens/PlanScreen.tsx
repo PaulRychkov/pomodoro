@@ -43,14 +43,15 @@ export default function PlanScreen() {
   };
   const editingView = editing == null ? null : viewOf(editing);
   const fitting = plan.plan.filter((s) => !s.overflow);
-  const doneCount = fitting.filter((s) => s.done).length;
-  const leftOut = plan.plan.length - fitting.length;
-  const share = fitting.length === 0 ? 0 : Math.round((doneCount / fitting.length) * 100);
+  const total = Math.max(state.day_total, fitting.length);
+  const doneCount = plan.plan.filter((s) => s.done).length;
+  const leftOut = plan.plan.filter((s) => s.overflow && !s.done).length;
+  const share = total === 0 ? 0 : Math.min(100, Math.round((doneCount / total) * 100));
   return (
     <div ref={root} data-testid="plan" className="pb-6">
       <div className="card mx-4 mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 py-2 pl-4 pr-2 wide:mx-6">
         <p data-testid="plan-summary" className="col-start-1 row-start-1 text-sub text-soft">
-          {countOf(fitting.length, "помидор", "помидора", "помидоров")} · сделано {doneCount}
+          {countOf(total, "помидор", "помидора", "помидоров")} · сделано {doneCount}
           {leftOut > 0 && ` · не влезли ${leftOut}`}
         </p>
         <div

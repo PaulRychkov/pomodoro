@@ -38,6 +38,7 @@ type dayCache struct {
 	date   string
 	rows   []models.PlanSlot
 	blocks []int
+	whole  int
 }
 
 func (s *Service) now() time.Time {
@@ -65,11 +66,34 @@ func (s *Service) date() time.Time {
 func (s *Service) remember(date string, rows []models.PlanSlot, blocks []int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := dayCache{date: date, rows: contentOf(rows), blocks: blocks}
+	next := dayCache{date: date, rows: contentOf(rows), blocks: blocks, whole: s.wholeLocked(date)}
 	if !reflect.DeepEqual(next, s.cached) {
 		s.version++
 	}
 	s.cached = next
+}
+
+func (s *Service) wholeLocked(date string) int {
+	if s.cached.date != date {
+		return 0
+	}
+	return s.cached.whole
+}
+
+func (s *Service) measure(date string, whole int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cached.date != date || s.cached.whole == whole {
+		return
+	}
+	s.cached.whole = whole
+	s.version++
+}
+
+func (s *Service) DayTotal() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.wholeLocked(s.today())
 }
 
 func contentOf(rows []models.PlanSlot) []models.PlanSlot {
@@ -171,7 +195,7 @@ func (s *Service) day(ctx context.Context, refresh bool, today dueToday) (views 
 	if err != nil {
 		return nil, false, err
 	}
-	due, tasksOK := today.tasks, today.known
+	due, tasksOK := tasksclient.Open(today.tasks), today.known
 	rt := s.runtime(ctx, now, rows)
 	dayStart, _ := dayBounds(settings)
 
@@ -204,6 +228,9 @@ func (s *Service) day(ctx context.Context, refresh bool, today dueToday) (views 
 		proj = project(rows, rt)
 	}
 	s.remember(date, rows, planBlocks(rows, durationsOf(settings)))
+	if tasksOK {
+		s.measure(date, wholeDay(settings, preset, today.tasks, rows))
+	}
 
 	views = make([]SlotView, 0, len(rows))
 	for i, sl := range rows {

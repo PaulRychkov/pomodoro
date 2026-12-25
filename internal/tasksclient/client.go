@@ -74,6 +74,17 @@ type DueTask struct {
 	StartTimeMin *int
 	DurationMin  *int
 	Blocked      bool
+	Closed       bool
+}
+
+func Open(planned []DueTask) []DueTask {
+	var out []DueTask
+	for _, t := range planned {
+		if !t.Closed {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func (c *Client) Topics(ctx context.Context) ([]Topic, error) {
@@ -113,6 +124,12 @@ func (c *Client) CreateTopic(ctx context.Context, name, parentID string) (Topic,
 	})
 	return out, err
 }
+
+const (
+	occurrencePending   = "pending"
+	occurrenceCompleted = "completed"
+	occurrenceMissed    = "missed"
+)
 
 type rawOccurrence struct {
 	ID     string   `json:"id"`
@@ -190,15 +207,38 @@ func pendingOn(now time.Time) string {
 	return fmt.Sprintf("%s?from=%s&to=%s&status=pending", occurrencesPrefix, day, day)
 }
 
+func plannedOn(now time.Time) string {
+	day := now.Format("2006-01-02")
+	return fmt.Sprintf("%s?from=%s&to=%s", occurrencesPrefix, day, day)
+}
+
 func (c *Client) DueToday(ctx context.Context, now time.Time) ([]DueTask, error) {
-	return c.due(c.read(ctx, pendingOn(now)))
+	planned, err := c.PlannedToday(ctx, now)
+	return Open(planned), err
 }
 
-func (c *Client) RefreshDue(ctx context.Context, now time.Time) ([]DueTask, error) {
-	return c.due(c.live(ctx, pendingOn(now)))
+func (c *Client) PlannedToday(ctx context.Context, now time.Time) ([]DueTask, error) {
+	return c.planned(c.read(ctx, plannedOn(now)))
 }
 
-func (c *Client) due(body []byte, err error) ([]DueTask, error) {
+func (c *Client) RefreshPlanned(ctx context.Context, now time.Time) ([]DueTask, error) {
+	return c.planned(c.live(ctx, plannedOn(now)))
+}
+
+func openFirst(occs []rawOccurrence) (ordered []rawOccurrence, open int) {
+	var closed []rawOccurrence
+	for _, o := range occs {
+		switch o.Status {
+		case "", occurrencePending:
+			ordered = append(ordered, o)
+		case occurrenceCompleted, occurrenceMissed:
+			closed = append(closed, o)
+		}
+	}
+	return append(ordered, closed...), len(ordered)
+}
+
+func (c *Client) planned(body []byte, err error) ([]DueTask, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fetch occurrences: %w", err)
 	}
@@ -208,15 +248,16 @@ func (c *Client) due(body []byte, err error) ([]DueTask, error) {
 	}
 	seen := map[string]bool{}
 	var out []DueTask
-	for _, o := range occs {
-		t := o.Task
+	ordered, open := openFirst(occs)
+	for i, o := range ordered {
+		t, closed := o.Task, i >= open
 		if t == nil || t.ID == "" || t.Title == "" || seen[t.ID] {
 			continue
 		}
 		if t.IsActive != nil && !*t.IsActive {
 			continue
 		}
-		if t.Progress == "completed" || t.Progress == "cancelled" {
+		if t.Progress == "cancelled" || t.Progress == "completed" && !closed {
 			continue
 		}
 		fixedTime := t.StartTimeMin != nil
@@ -233,6 +274,7 @@ func (c *Client) due(body []byte, err error) ([]DueTask, error) {
 			StartTimeMin: t.StartTimeMin,
 			DurationMin:  t.DurationMin,
 			Blocked:      fixedTime && !wantsPomodoro,
+			Closed:       closed,
 		})
 	}
 	return out, nil

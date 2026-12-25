@@ -117,6 +117,6 @@ func (s *Service) dueTasks(ctx context.Context, refresh bool) ([]tasksclient.Due
 	if s.Due != nil {
 		return s.Due(ctx, s.date(), s.now(), refresh)
 	}
-	due, err := s.Tasks.DueToday(ctx, s.date())
-	return due, err == nil
+	planned, err := s.Tasks.PlannedToday(ctx, s.date())
+	return planned, err == nil
 }

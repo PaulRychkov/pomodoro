@@ -77,10 +77,22 @@ test.describe("раскладка дня", () => {
     const groups = await readPlan(page);
     const left = overflowGroup(groups)?.slots.length ?? 0;
     expect(left, "в этот день часть помидоров не влезает").toBeGreaterThan(0);
-    expect(committed(groups)).toHaveLength(total);
+    expect(committed(groups).length, "к 10:20 часть дня уже прошла").toBeLessThan(total);
     await showPlan(page);
     const summary = page.getByTestId("plan-summary");
     await expect(summary).toHaveText(new RegExp(`^${total} помидор\\S* · сделано 0 · не влезли ${left}$`));
+  });
+
+  test("вечером счётчик сравнивает сделанное с планом всего дня, а не с тем, что ещё влезает", async ({ page, request }) => {
+    await boot(request, page, { now: "06:00" });
+    const morning = Number(await page.getByTestId("day-counter").getAttribute("data-total"));
+    expect(morning, "утром виден план всего дня").toBe(committed(await readPlan(page)).length);
+    const ui = await boot(request, page, { now: "19:58" });
+    await showTimer(page);
+    await expect(ui.dayCounter).toHaveAttribute("data-total", String(morning));
+    await expect(ui.dayCounter).toHaveText(`Сегодня: 0 из ${morning}`);
+    await expect(page.getByTestId("day-dot")).toHaveCount(morning);
+    await expect(page.locator('[data-testid="day-dot"][data-state="done"]')).toHaveCount(0);
   });
 
   test("в свободное время помидоры занимают только другие задачи, окно — своё время", async ({ page, request }) => {

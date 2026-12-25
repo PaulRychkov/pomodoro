@@ -107,6 +107,8 @@ type DurationProvider func(pomodoroIdx, focusLimit int) (focusSeconds, breakSeco
 
 type BlocksProvider func() []int
 
+type DayTotalProvider func() int
+
 type Engine struct {
 	mu             sync.Mutex
 	store          store.Store
@@ -114,6 +116,7 @@ type Engine struct {
 	notify         Notifier
 	durations      DurationProvider
 	blocks         BlocksProvider
+	dayTotal       DayTotalProvider
 	settings       models.Settings
 	shown          atomic.Pointer[models.Settings]
 	active         *models.Session
@@ -208,6 +211,12 @@ func (e *Engine) SetBlocksProvider(p BlocksProvider) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.blocks = p
+}
+
+func (e *Engine) SetDayTotalProvider(p DayTotalProvider) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dayTotal = p
 }
 
 func (e *Engine) Init(ctx context.Context) error {
@@ -374,6 +383,14 @@ func (e *Engine) dayBlocksLocked() []int {
 		}
 	}
 	return e.settings.DayBlocks
+}
+
+func (e *Engine) dayTotalLocked(blocks []int) int {
+	total := sum(blocks)
+	if e.dayTotal != nil {
+		total = max(total, e.dayTotal())
+	}
+	return total
 }
 
 func (e *Engine) refreshNextBreakLocked() {
@@ -1477,7 +1494,7 @@ func (e *Engine) snapshotLocked() State {
 		CompletedToday: e.completedToday,
 		CreditToday:    float64(e.creditToday*100/models.FullCreditTwelfths) / 100,
 		DayBlocks:      append([]int{}, blocks...),
-		DayTotal:       sum(blocks),
+		DayTotal:       e.dayTotalLocked(blocks),
 		SoundEnabled:   e.settings.SoundEnabled,
 		SettingsStamp:  e.settings.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		Elsewhere:      e.elsewhereLocked(now),

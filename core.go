@@ -114,7 +114,7 @@ func (a *App) initBackend() error {
 	a.engine = eng
 	a.store = st
 	a.tasks = tasksclient.New(a.cfg.TasksBaseURL, a.cfg.TasksSource).Remember(appDataFile(tasksMemory))
-	due := &plan.DueWatch{Fetch: a.tasks.RefreshDue}
+	due := &plan.DueWatch{Fetch: a.tasks.RefreshPlanned}
 	a.plan = &plan.Service{
 		Store:     st,
 		Tasks:     a.tasks,
@@ -129,6 +129,7 @@ func (a *App) initBackend() error {
 	due.Late = func() { a.planning.Soon(true) }
 	eng.SetDurationProvider(a.plan.SlotDurations)
 	eng.SetBlocksProvider(a.plan.Blocks)
+	eng.SetDayTotalProvider(a.plan.DayTotal)
 	eng.SetAwayPolicy(func(s models.Settings) bool {
 		cfg := a.lifecycle.get().tracking(s.Activity)
 		return cfg.Track && cfg.ManagesPomodoros()

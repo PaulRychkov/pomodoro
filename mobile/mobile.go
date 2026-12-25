@@ -190,7 +190,7 @@ func open(dataDir, tasksURL, syncURL, syncToken string) (*core, error) {
 	go eng.Run(ctx)
 
 	tasks := tasksclient.New(tasksURL, "tasks")
-	due := &plan.DueWatch{Fetch: tasks.RefreshDue}
+	due := &plan.DueWatch{Fetch: tasks.RefreshPlanned}
 	planSvc := &plan.Service{
 		Store:     st,
 		Tasks:     tasks,
@@ -205,6 +205,7 @@ func open(dataDir, tasksURL, syncURL, syncToken string) (*core, error) {
 	due.Late = func() { planning.Soon(true) }
 	eng.SetDurationProvider(planSvc.SlotDurations)
 	eng.SetBlocksProvider(planSvc.Blocks)
+	eng.SetDayTotalProvider(planSvc.DayTotal)
 
 	syncSvc := &syncer.Service{DB: db, Log: log}
 	if syncURL != "" {

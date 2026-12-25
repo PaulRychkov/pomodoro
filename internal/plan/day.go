@@ -169,6 +169,37 @@ func packLayout(ps []period, durs []slotDuration, d durations) []shape {
 	return out
 }
 
+func layout(ps []period, preset *models.Preset, from int, d durations) []shape {
+	if preset == nil {
+		return fitLayout(ps, d)
+	}
+	var durs []slotDuration
+	for i := from; i < len(preset.Slots); i++ {
+		sd := slotDuration{focus: preset.Slots[i].FocusMinutes, brk: preset.Slots[i].BreakMinutes}
+		if sd.focus <= 0 {
+			sd.focus = d.focus
+		}
+		if sd.brk <= 0 {
+			sd.brk = d.short
+		}
+		durs = append(durs, sd)
+	}
+	return packLayout(ps, durs, d)
+}
+
+func wholeDay(settings models.Settings, preset *models.Preset, planned []tasksclient.DueTask, rows []models.PlanSlot) int {
+	d := durationsOf(settings)
+	pinned := map[int]models.PlanSlot{}
+	for _, sl := range rows {
+		if !sl.Overflow && (sl.PinnedFocus || sl.PinnedBreak) {
+			pinned[sl.Idx] = sl
+		}
+	}
+	ps := dayPeriods(settings, planned)
+	shapes, _ := applyPins(layout(ps, preset, 0, d), ps, 0, pinned, d)
+	return len(shapes)
+}
+
 func applyPins(shapes []shape, ps []period, base int, pinned map[int]models.PlanSlot, d durations) ([]shape, []models.PlanSlot) {
 	for i := range shapes {
 		sl, ok := pinned[base+i]
@@ -328,25 +359,7 @@ func buildDay(in buildInput) []models.PlanSlot {
 	}
 
 	ps := clipPeriods(dayPeriods(in.settings, in.due), in.from)
-	var shapes []shape
-	if in.preset != nil {
-		var durs []slotDuration
-		for i := in.frozen; i < len(in.preset.Slots); i++ {
-			slot := in.preset.Slots[i]
-			sd := slotDuration{focus: slot.FocusMinutes, brk: slot.BreakMinutes}
-			if sd.focus <= 0 {
-				sd.focus = d.focus
-			}
-			if sd.brk <= 0 {
-				sd.brk = d.short
-			}
-			durs = append(durs, sd)
-		}
-		shapes = packLayout(ps, durs, d)
-	} else {
-		shapes = fitLayout(ps, d)
-	}
-	shapes, lost := applyPins(shapes, ps, in.frozen, pinned, d)
+	shapes, lost := applyPins(layout(ps, in.preset, in.frozen, d), ps, in.frozen, pinned, d)
 
 	planned := map[string]int{}
 	for _, sl := range frozen {
