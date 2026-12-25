@@ -69,6 +69,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         thread { Mobile.syncSoon() }
+        FocusCollector.ensure(applicationContext)
         send("app-resumed")
     }
 

@@ -19,11 +19,14 @@ import android.os.PowerManager
 import android.os.SystemClock
 import mobile.Mobile
 import org.json.JSONObject
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 class TimerService : Service() {
 
     @Volatile
     private var running = false
+    private var foreground = false
     private var worker: Thread? = null
     private var prevPhase: String? = null
     private var prevRemaining: Int = 0
@@ -34,6 +37,9 @@ class TimerService : Service() {
     private var silentTicks = 0
     private var shown = ""
     private var shownAt = 0L
+    private var savedPhase = "idle"
+    private var savedEnd = 0L
+    private val commands = LinkedBlockingQueue<TimerCommand>()
 
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = Mobile.setScreen(intent.action == Intent.ACTION_SCREEN_ON)
@@ -44,9 +50,17 @@ class TimerService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannels()
-        startForeground(NOTIF_ID, buildNotification("Помидор", "Запускаю", 0, 0))
+        begin()
+    }
+
+    private fun begin() {
+        foreground = Keeper.foreground(this, NOTIF_ID, buildNotification("Помидор", "Запускаю", 0, 0))
+        if (!foreground) return
         Core.serviceRunning = true
         running = true
+        val saved = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        savedPhase = saved.getString(SAVED_PHASE, "idle") ?: "idle"
+        savedEnd = saved.getLong(SAVED_END, 0L)
         registerReceiver(screen, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) })
         Mobile.setScreen((getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive)
         worker = Thread {
@@ -57,7 +71,9 @@ class TimerService : Service() {
                 } catch (_: Exception) {
                 }
                 try {
-                    Thread.sleep(if (prevPhase == null || prevPhase == "idle") IDLE_TICK_MS else TICK_MS)
+                    val pause = if (prevPhase == null || prevPhase == "idle") IDLE_TICK_MS else TICK_MS
+                    val command = commands.poll(pause, TimeUnit.MILLISECONDS)
+                    if (command != null) runCatching { command.run() }
                 } catch (_: InterruptedException) {
                     return@Thread
                 }
@@ -66,10 +82,12 @@ class TimerService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (Lifecycle.mode(this) != RunMode.ON) {
+        if (!foreground && intent != null) begin()
+        if (!foreground || Lifecycle.mode(this) != RunMode.ON) {
             stopSelf()
             return START_NOT_STICKY
         }
+        intent?.action?.let { action -> TimerCommand.entries.firstOrNull { it.name == action }?.let(commands::offer) }
         Keeper.ensure(this)
         return START_STICKY
     }
@@ -83,12 +101,14 @@ class TimerService : Service() {
     }
 
     override fun onDestroy() {
-        running = false
-        unregisterReceiver(screen)
-        worker?.interrupt()
-        Core.serviceRunning = false
-        cancelWake()
-        if (Lifecycle.mode(this) == RunMode.ON) Keeper.wakeSoon(this)
+        if (foreground) {
+            running = false
+            unregisterReceiver(screen)
+            worker?.interrupt()
+            Core.serviceRunning = false
+            cancelWake()
+            if (Lifecycle.mode(this) == RunMode.ON) Keeper.wakeSoon(this)
+        }
         super.onDestroy()
     }
 
@@ -114,9 +134,13 @@ class TimerService : Service() {
         val now = SystemClock.elapsedRealtime()
         val wasRunning = prevPhase != null && prevPhase != "idle" && !prevPaused
         val secondsSincePrevTick = (now - prevTickAt) / 1000
+        val awaits = json.optBoolean("awaits_return", false)
         if (wasRunning && phase != prevPhase && secondsSincePrevTick + 2 >= prevRemaining) {
-            notifyFinished(prevPhase!!, json.optBoolean("awaits_return", false))
+            notifyFinished(prevPhase!!, awaits)
+        } else if (prevPhase == null && endedWhileStopped(phase)) {
+            notifyFinished(savedPhase, awaits)
         }
+        remember(phase, paused, remaining)
         prevPhase = phase
         prevRemaining = remaining
         prevPaused = paused
@@ -136,11 +160,25 @@ class TimerService : Service() {
         }
         val today = if (total > 0) "Сегодня: $done из $total" else "Таймер не запущен"
         val elsewhere = json.optJSONObject("elsewhere")
+        val offered = TimerCommand.of(json)
         when {
-            phase != "idle" -> show(title, "${formatTime(remaining)} · сегодня $done из $total", planned, planned - remaining)
-            elsewhere != null -> show(elsewhereTitle(elsewhere), "${formatMinutes(elsewhere.optInt("remaining_seconds"))} · $today", 0, 0)
-            else -> show(title, today, 0, 0)
+            phase != "idle" -> show(title, "${formatTime(remaining)} · сегодня $done из $total", planned, planned - remaining, offered)
+            elsewhere != null -> show(elsewhereTitle(elsewhere), "${formatMinutes(elsewhere.optInt("remaining_seconds"))} · $today", 0, 0, offered)
+            else -> show(title, today, 0, 0, offered)
         }
+    }
+
+    private fun endedWhileStopped(phase: String): Boolean {
+        val now = System.currentTimeMillis()
+        return savedEnd > 0 && phase != savedPhase && now >= savedEnd - SIGNAL_TOLERANCE_MS && now - savedEnd < LATE_SIGNAL_MS
+    }
+
+    private fun remember(phase: String, paused: Boolean, remaining: Int) {
+        val end = if (phase != "idle" && !paused && remaining > 0) System.currentTimeMillis() + remaining * 1000L else 0L
+        if (phase == savedPhase && kotlin.math.abs(end - savedEnd) < SIGNAL_TOLERANCE_MS) return
+        savedPhase = phase
+        savedEnd = end
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(SAVED_PHASE, phase).putLong(SAVED_END, end).apply()
     }
 
     private fun elsewhereTitle(run: JSONObject): String {
@@ -153,16 +191,16 @@ class TimerService : Service() {
         return "На ноутбуке: $name"
     }
 
-    private fun show(title: String, text: String, max: Int, progress: Int) {
-        val content = "$title|$text|$max|$progress"
+    private fun show(title: String, text: String, max: Int, progress: Int, offered: List<TimerCommand>) {
+        val content = "$title|$text|$max|$progress|$offered"
         val now = SystemClock.elapsedRealtime()
         if (content == shown && now - shownAt < SHOW_AGAIN_MS) return
         shown = content
         shownAt = now
-        notificationManager().notify(NOTIF_ID, buildNotification(title, text, max, progress))
+        notificationManager().notify(NOTIF_ID, buildNotification(title, text, max, progress, offered))
     }
 
-    private fun buildNotification(title: String, text: String, max: Int, progress: Int): Notification {
+    private fun buildNotification(title: String, text: String, max: Int, progress: Int, offered: List<TimerCommand> = emptyList()): Notification {
         val b = Notification.Builder(this, CHANNEL_TIMER)
         b.setContentTitle(title)
             .setContentText(text)
@@ -173,8 +211,16 @@ class TimerService : Service() {
         if (max > 0) {
             b.setProgress(max, progress.coerceIn(0, max), false)
         }
+        offered.forEach { b.addAction(Notification.Action.Builder(null, getString(it.title), commandIntent(it)).build()) }
         return b.build()
     }
+
+    private fun commandIntent(command: TimerCommand): PendingIntent = PendingIntent.getService(
+        this,
+        command.ordinal + 1,
+        Intent(this, TimerService::class.java).setAction(command.name),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     private fun openApp(): PendingIntent = PendingIntent.getActivity(
         this,
@@ -259,6 +305,11 @@ class TimerService : Service() {
     }
 
     companion object {
+        const val PREFS = "timer"
+        private const val SAVED_PHASE = "phase"
+        private const val SAVED_END = "end"
+        private const val SIGNAL_TOLERANCE_MS = 2000L
+        private const val LATE_SIGNAL_MS = 30L * 60 * 1000
         private const val CHANNEL_TIMER = "pomodoro_timer"
         private const val CHANNEL_ALERT = "pomodoro_alert"
         private const val NOTIF_ID = 1

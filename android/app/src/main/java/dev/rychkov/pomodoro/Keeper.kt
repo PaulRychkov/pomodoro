@@ -1,7 +1,9 @@
 package dev.rychkov.pomodoro
 
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.PendingIntent
+import android.app.Service
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
@@ -19,6 +21,9 @@ object Keeper {
     private const val JOB_PERIOD_MS = 15L * 60 * 1000
     private const val WAKE_EVERY_MS = 10L * 60 * 1000
     private const val WAKE_SOON_MS = 1500L
+    private const val REFUSED_AGAIN_MS = 60_000L
+
+    private var refusedAt = 0L
 
     fun ensure(context: Context) {
         when (Lifecycle.mode(context)) {
@@ -39,7 +44,21 @@ object Keeper {
 
     fun wakeSoon(context: Context) = wakeIn(context, WAKE_SOON_MS)
 
+    fun foreground(service: Service, id: Int, notification: Notification): Boolean {
+        if (runCatching { service.startForeground(id, notification) }.isSuccess) return true
+        Core.serviceRunning = false
+        if (Lifecycle.mode(service) == RunMode.ON) {
+            val now = SystemClock.elapsedRealtime()
+            wakeIn(service, if (refusedAt != 0L && now - refusedAt < REFUSED_AGAIN_MS) REFUSED_AGAIN_MS else WAKE_SOON_MS)
+            refusedAt = now
+        }
+        val app = service.applicationContext
+        thread { Core.collect(app) }
+        return false
+    }
+
     fun wake(context: Context) {
+        FocusCollector.ensure(context)
         ensure(context)
         when (Lifecycle.mode(context)) {
             RunMode.ON -> if (Core.serviceRunning || !Core.startService(context)) Core.collect(context)

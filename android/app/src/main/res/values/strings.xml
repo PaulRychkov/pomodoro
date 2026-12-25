@@ -14,4 +14,12 @@
     <string name="close_turn_off">Выключить</string>
     <string name="close_exit">Полностью</string>
     <string name="close_keep">Оставить</string>
+    <string name="command_focus">Фокус</string>
+    <string name="command_break">Перерыв</string>
+    <string name="command_pause">Пауза</string>
+    <string name="command_resume">Продолжить</string>
+    <string name="command_finish">Завершить</string>
+    <string name="command_stop">Стоп</string>
+    <string name="command_new_focus">Новый помидор</string>
+    <string name="command_back_to_focus">К помидору</string>
 </resources>

@@ -9,6 +9,7 @@ import java.util.TimeZone
 
 object Core {
     const val STATE_URL = "http://127.0.0.1:18082/api/v1/state"
+    const val RPC = "http://127.0.0.1:18082/api/v1/rpc/"
     private const val HEALTH_URL = "http://127.0.0.1:18082/healthz"
     private const val PREFS = "sync"
     private const val DEFAULTS = "defaults"
@@ -66,6 +67,7 @@ object Core {
     }
 
     fun shutDown(context: Context) {
+        context.getSharedPreferences(TimerService.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         Mobile.stopPomodoro()
         context.stopService(Intent(context, TimerService::class.java))
         Mobile.stop()
@@ -75,6 +77,23 @@ object Core {
         runCatching { context.startForegroundService(Intent(context, TimerService::class.java)) }.isSuccess
 
     fun healthy(): Boolean = fetch(HEALTH_URL) != null
+
+    fun post(address: String, body: String): Boolean {
+        val connection = URL(address).openConnection() as HttpURLConnection
+        return try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 2000
+            connection.readTimeout = 5000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.outputStream.use { it.write(body.toByteArray()) }
+            connection.responseCode == 200
+        } catch (_: Exception) {
+            false
+        } finally {
+            connection.disconnect()
+        }
+    }
 
     fun fetch(address: String): String? {
         val connection = URL(address).openConnection() as HttpURLConnection
