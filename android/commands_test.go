@@ -43,3 +43,17 @@ func TestNotificationCommandsHaveTitles(t *testing.T) {
 		}
 	}
 }
+
+func TestRunningNotificationShowsTheTimeInTheTitle(t *testing.T) {
+	service := read(t, "app/src/main/java/dev/rychkov/pomodoro/TimerService.kt")
+	if !strings.Contains(service, `phase != "idle" -> show("$title · ${formatTime(remaining)}"`) {
+		t.Error("a folded notification with a progress bar has no text line, the time must stand in the title")
+	}
+}
+
+func TestStartedFocusRemovesTheOldAlert(t *testing.T) {
+	service := read(t, "app/src/main/java/dev/rychkov/pomodoro/TimerService.kt")
+	if !regexp.MustCompile(`phase != prevPhase && phase == "focus"\) \{\s+notificationManager\(\)\.cancel\(NOTIF_ALERT_ID\)`).MatchString(service) {
+		t.Error("the alert about the finished pomodoro stays after the next one starts")
+	}
+}

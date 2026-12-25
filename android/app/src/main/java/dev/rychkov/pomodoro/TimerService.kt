@@ -139,6 +139,8 @@ class TimerService : Service() {
             notifyFinished(prevPhase!!, awaits)
         } else if (prevPhase == null && endedWhileStopped(phase)) {
             notifyFinished(savedPhase, awaits)
+        } else if (prevPhase != null && phase != prevPhase && phase == "focus") {
+            notificationManager().cancel(NOTIF_ALERT_ID)
         }
         remember(phase, paused, remaining)
         prevPhase = phase
@@ -162,7 +164,7 @@ class TimerService : Service() {
         val elsewhere = json.optJSONObject("elsewhere")
         val offered = TimerCommand.of(json)
         when {
-            phase != "idle" -> show(title, "${formatTime(remaining)} · сегодня $done из $total", planned, planned - remaining, offered)
+            phase != "idle" -> show("$title · ${formatTime(remaining)}", "Сегодня: $done из $total", planned, planned - remaining, offered)
             elsewhere != null -> show(elsewhereTitle(elsewhere), "${formatMinutes(elsewhere.optInt("remaining_seconds"))} · $today", 0, 0, offered)
             else -> show(title, today, 0, 0, offered)
         }
