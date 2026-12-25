@@ -1,7 +1,9 @@
 package main
 
 import (
+	"os"
 	"testing"
+	"time"
 )
 
 func TestWhichLaunchIsRedundant(t *testing.T) {
@@ -55,6 +57,31 @@ func TestStoppedMark(t *testing.T) {
 		}
 		if stoppedByUser() != stopped {
 			t.Fatalf("mark %v not kept", stopped)
+		}
+	}
+}
+
+func TestLeftMarkIsTakenOnce(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	if at := takeLeft(); !at.IsZero() {
+		t.Fatalf("fresh profile: %v", at)
+	}
+	left := time.Now().Add(-time.Minute)
+	if err := markLeft(left); err != nil {
+		t.Fatal(err)
+	}
+	if at := takeLeft(); !at.Equal(left) {
+		t.Fatalf("got %v, want %v", at, left)
+	}
+	if at := takeLeft(); !at.IsZero() {
+		t.Fatalf("an old exit must not count for the next start: %v", at)
+	}
+	for _, broken := range []string{"", "yesterday", time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)} {
+		if err := os.WriteFile(appDataFile(leftMark), []byte(broken), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if at := takeLeft(); !at.IsZero() {
+			t.Fatalf("%q read as %v", broken, at)
 		}
 	}
 }

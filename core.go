@@ -105,11 +105,7 @@ func (a *App) initBackend() error {
 	eng := engine.New(st, engine.SystemClock())
 	a.days = &days.Calendar{DB: db}
 	eng.SetDays(a.days)
-	start := eng.Init
-	if a.restarted || a.cameBack(ctx, segments) {
-		start = eng.InitAfterRestart
-	}
-	if err := start(ctx); err != nil {
+	if err := a.startEngine(ctx, eng, segments); err != nil {
 		cancel()
 		localdb.Close(db)
 		return err
@@ -168,13 +164,18 @@ func (a *App) importJournal(ctx context.Context, segments activity.GormStore) {
 	}
 }
 
-func (a *App) cameBack(ctx context.Context, segments activity.GormStore) bool {
-	last, err := segments.LastWritten(ctx)
+func (a *App) startEngine(ctx context.Context, eng *engine.Engine, segments activity.GormStore) error {
+	lastSeen, err := segments.LastWritten(ctx)
 	if err != nil {
 		a.log.Warn("время последней записи активности", zap.Error(err))
-		return false
 	}
-	return !last.IsZero() && time.Since(last) < crashGap
+	if a.leftAt.After(lastSeen) {
+		lastSeen = a.leftAt
+	}
+	if a.restarted || !lastSeen.IsZero() && time.Since(lastSeen) < crashGap {
+		return eng.InitAfterRestart(ctx)
+	}
+	return eng.InitAfterAbsence(ctx, lastSeen)
 }
 
 func (c *core) connectHub(a *App, local *syncer.Service) {

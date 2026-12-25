@@ -58,6 +58,7 @@ type App struct {
 	startedAt     time.Time
 	restarts      int
 	restarted     bool
+	leftAt        time.Time
 	quiet         bool
 	closed        bool
 	exiting       atomic.Bool
@@ -122,6 +123,7 @@ func NewApp(cfg config.Config, log *zap.Logger, launch launchArgs, life *lifecyc
 		startedAt:     time.Now(),
 		restarts:      launch.restarts,
 		restarted:     launch.afterPID > 0,
+		leftAt:        takeLeft(),
 		quiet:         launch.quiet(),
 		closed:        launch.closed,
 		lifecycle:     life,

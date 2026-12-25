@@ -211,24 +211,34 @@ func (e *Engine) SetBlocksProvider(p BlocksProvider) {
 }
 
 func (e *Engine) Init(ctx context.Context) error {
-	return e.init(ctx, false)
+	return e.init(ctx, false, time.Time{})
 }
 
 func (e *Engine) InitAfterRestart(ctx context.Context) error {
-	return e.init(ctx, true)
+	return e.init(ctx, true, time.Time{})
 }
 
-func (e *Engine) init(ctx context.Context, adoptRunning bool) error {
+func (e *Engine) InitAfterAbsence(ctx context.Context, lastSeen time.Time) error {
+	return e.init(ctx, false, lastSeen)
+}
+
+func (e *Engine) init(ctx context.Context, adoptRunning bool, lastSeen time.Time) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	var running *models.Session
-	if adoptRunning {
-		r, err := e.runningTodayLocked(ctx, e.clock.Now())
-		if err != nil {
-			return err
+	running, err := e.runningTodayLocked(ctx, e.clock.Now())
+	if err != nil {
+		return err
+	}
+	cutOff := uuid.Nil
+	if !adoptRunning {
+		if running != nil && running.Kind == models.KindFocus && lastSeen.After(running.StartedAt) {
+			if err := e.parkCutOffLocked(ctx, running, lastSeen); err != nil {
+				return err
+			}
+			cutOff = running.ID
 		}
-		running = r
+		running = nil
 	}
 	parked := e.parkedTodayLocked(e.clock.Now())
 	keep := func(s models.Session) bool { return parked(s) || (running != nil && s.ID == running.ID) }
@@ -260,10 +270,58 @@ func (e *Engine) init(ctx context.Context, adoptRunning bool) error {
 		e.sameDayLocked(last.StartedAt, now) && e.completedToday > 0 {
 		e.nextPhase = e.breakPhaseForLocked(e.completedToday)
 	}
+	if e.interrupted, err = e.interruptedBeforeLocked(ctx, now); err != nil {
+		return err
+	}
+	if cutOff != uuid.Nil {
+		e.interrupted = cutOff
+	}
 	if running != nil {
 		e.adoptRunningLocked(running, now)
 	}
 	return nil
+}
+
+func (e *Engine) parkCutOffLocked(ctx context.Context, s *models.Session, lastSeen time.Time) error {
+	e.active, e.runningSince = s, s.StartedAt
+	err := e.applyPauseLocked(ctx, lastSeen)
+	e.active, e.runningSince = nil, time.Time{}
+	return err
+}
+
+func (e *Engine) interruptedBeforeLocked(ctx context.Context, now time.Time) (uuid.UUID, error) {
+	sessions, err := e.store.Sessions().ListRange(ctx, e.days.Of(now).From, now.Add(time.Second))
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("sessions before the start: %w", err)
+	}
+	ranUntil := func(s models.Session) time.Time {
+		switch {
+		case s.EndedAt != nil:
+			return *s.EndedAt
+		case s.PausedAt != nil:
+			return *s.PausedAt
+		default:
+			return now.Add(time.Second)
+		}
+	}
+	var focus, rest *models.Session
+	for i := range sessions {
+		s := &sessions[i]
+		if s.Device != e.device {
+			continue
+		}
+		latest := &rest
+		if s.Kind == models.KindFocus {
+			latest = &focus
+		}
+		if *latest == nil || ranUntil(*s).After(ranUntil(**latest)) {
+			*latest = s
+		}
+	}
+	if focus == nil || rest == nil || !focus.IsOpenFocus() || focus.PausedAt == nil || !ranUntil(*rest).After(*focus.PausedAt) {
+		return uuid.Nil, nil
+	}
+	return focus.ID, nil
 }
 
 func (e *Engine) runningTodayLocked(ctx context.Context, now time.Time) (*models.Session, error) {
@@ -287,11 +345,11 @@ func (e *Engine) runningTodayLocked(ctx context.Context, now time.Time) (*models
 func (e *Engine) adoptRunningLocked(s *models.Session, now time.Time) {
 	e.active = s
 	e.runningSince = now
-	e.interrupted = uuid.Nil
 	if s.Kind == models.KindBreak {
 		e.nextPhase = e.breakPhaseOfLocked(s)
 		return
 	}
+	e.interrupted = uuid.Nil
 	e.cycleStart = s.StartedAt
 	e.nextPhase = PhaseFocus
 	e.lastBinding = Binding{Label: s.Label, Task: s.TaskRef()}

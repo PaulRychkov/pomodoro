@@ -4,9 +4,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
-const stoppedMark = "stopped"
+const (
+	stoppedMark = "stopped"
+	leftMark    = "left"
+)
 
 func instanceID(port int) string {
 	return fmt.Sprintf("activization-pomodoro-%d", port)
@@ -61,11 +66,40 @@ func markStopped(stopped bool) error {
 		}
 		return nil
 	}
+	return writeMark(path, "")
+}
+
+func writeMark(path, content string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("directory of the stopped mark: %w", err)
+		return fmt.Errorf("directory of the mark %s: %w", filepath.Base(path), err)
 	}
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		return fmt.Errorf("write the stopped mark: %w", err)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return fmt.Errorf("write the mark: %w", err)
 	}
 	return nil
+}
+
+func markLeft(at time.Time) error {
+	path := appDataFile(leftMark)
+	if path == "" {
+		return nil
+	}
+	return writeMark(path, at.UTC().Format(time.RFC3339Nano))
+}
+
+func takeLeft() time.Time {
+	path := appDataFile(leftMark)
+	if path == "" {
+		return time.Time{}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}
+	}
+	_ = os.Remove(path)
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(raw)))
+	if err != nil || at.After(time.Now()) {
+		return time.Time{}
+	}
+	return at
 }

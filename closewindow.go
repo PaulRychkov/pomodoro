@@ -56,10 +56,22 @@ func (a *App) OpenWindow() {
 func (a *App) Exit() {
 	a.captureMain()
 	a.stopSession("остановка помидора при выходе")
+	a.quit("выход по команде пользователя")
+}
+
+func (a *App) leave() {
+	a.captureMain()
+	if err := markLeft(time.Now()); err != nil {
+		a.log.Warn("отметка о времени выхода", zap.Error(err))
+	}
+	a.quit("выход по команде извне, помидор продолжится после запуска")
+}
+
+func (a *App) quit(why string) {
 	if err := markStopped(true); err != nil {
 		a.log.Warn("отметка об остановке", zap.Error(err))
 	}
-	a.log.Info("выход по команде пользователя")
+	a.log.Info(why)
 	a.exiting.Store(true)
 	runtime.Quit(a.ctx)
 }
@@ -69,7 +81,7 @@ func (a *App) secondLaunch(data options.SecondInstanceData) {
 	go func() {
 		<-a.started
 		if launch.exit {
-			a.Exit()
+			a.leave()
 			return
 		}
 		if launch.login {
