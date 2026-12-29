@@ -49,14 +49,14 @@ export default function PlanScreen() {
   const share = total === 0 ? 0 : Math.min(100, Math.round((doneCount / total) * 100));
   return (
     <div ref={root} data-testid="plan" className="pb-6">
-      <div className="card mx-4 mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 py-2 pl-4 pr-2 wide:mx-6">
+      <div className="card mx-4 mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 py-1 pl-4 pr-2 wide:mx-6">
         <p data-testid="plan-summary" className="col-start-1 row-start-1 text-sub text-soft">
           {countOf(total, "помидор", "помидора", "помидоров")} · сделано {doneCount}
           {leftOut > 0 && ` · не влезли ${leftOut}`}
         </p>
         <div
           data-testid="plan-progress"
-          className="col-start-1 row-start-2 h-1.5 overflow-hidden rounded-full bg-line wide:col-span-2 wide:mb-2 wide:mr-2"
+          className="col-span-2 col-start-1 row-start-2 mb-2 mr-2 h-1.5 overflow-hidden rounded-full bg-line"
           role="progressbar"
           aria-label="Сделано за день"
           aria-valuemin={0}
@@ -71,7 +71,7 @@ export default function PlanScreen() {
           label="Пересчитать: перераспределить свободные слоты по задачам"
           disabled={plan.busy}
           onClick={plan.refresh}
-          className="col-start-2 row-start-2 wide:row-start-1"
+          className="col-start-2 row-start-1"
         />
       </div>
       {plan.error && (
