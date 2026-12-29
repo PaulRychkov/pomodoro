@@ -1,7 +1,12 @@
-import { groupTitle, isWindowSlot, type PlanGroup } from "../model/planGroups";
+import { groupTitle, isWindowSlot, slotTitle, type PlanGroup } from "../model/planGroups";
 import { RowList } from "../ui/Row";
 import PlanRow from "./PlanRow";
 import type { SlotView } from "./slotView";
+
+function repeatsAbove(view: SlotView, above: SlotView | undefined): boolean {
+  const current = view.isActive && !view.slot.done;
+  return !current && above !== undefined && slotTitle(above.slot) === slotTitle(view.slot);
+}
 
 interface PlanGroupViewProps {
   group: PlanGroup;
@@ -35,8 +40,8 @@ export default function PlanGroupView({ group, views, onOpen }: PlanGroupViewPro
         )}
       </div>
       <RowList>
-        {views.map((view) => (
-          <PlanRow key={view.slot.idx} view={view} onOpen={() => onOpen(view.slot.idx)} />
+        {views.map((view, at) => (
+          <PlanRow key={view.slot.idx} view={view} repeated={repeatsAbove(view, views[at - 1])} onOpen={() => onOpen(view.slot.idx)} />
         ))}
       </RowList>
     </div>

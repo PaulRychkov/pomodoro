@@ -106,7 +106,7 @@ export async function showJournal(page: Page, pane: JournalPane = "sessions"): P
 
 export async function openSlot(page: Page, idx: number): Promise<void> {
   await showPlan(page);
-  await page.locator(`[data-testid="plan-slot"][data-idx="${idx}"] [data-testid="slot-task"]`).click();
+  await page.locator(`[data-testid="plan-slot"][data-idx="${idx}"] > div > button`).first().click();
   await expect(page.getByTestId("slot-editor")).toBeVisible();
 }
 

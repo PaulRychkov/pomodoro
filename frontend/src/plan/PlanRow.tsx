@@ -1,4 +1,5 @@
 import { Check, Pause } from "lucide-react";
+import { humanMinutes } from "../format";
 import { fmtClock, fmtElapsed } from "../time";
 import { isFree, slotTitle } from "../model/planGroups";
 import SlotControl from "./SlotControl";
@@ -6,6 +7,7 @@ import type { SlotView } from "./slotView";
 
 interface PlanRowProps {
   view: SlotView;
+  repeated: boolean;
   onOpen: () => void;
 }
 
@@ -13,6 +15,11 @@ function durations(view: SlotView): string {
   const { focus_minutes: focus, break_minutes: rest } = view.slot;
   if (focus == null) return "";
   return rest == null ? `${focus} мин` : `${focus} мин · перерыв ${rest}`;
+}
+
+function spent(seconds: number | null, sessionState: string): string {
+  if (seconds == null) return "";
+  return sessionState === "running" ? fmtElapsed(seconds) : humanMinutes(seconds);
 }
 
 function Marker({ done, current, paused }: { done: boolean; current: boolean; paused: boolean }) {
@@ -33,7 +40,7 @@ function Marker({ done, current, paused }: { done: boolean; current: boolean; pa
   return <span aria-hidden className="relative z-10 h-5 w-5 shrink-0 rounded-full border-2 border-mist bg-surface" />;
 }
 
-export default function PlanRow({ view, onOpen }: PlanRowProps) {
+export default function PlanRow({ view, repeated, onOpen }: PlanRowProps) {
   const { slot, isActive, sessionState, elapsed } = view;
   const timeless = slot.start_minutes == null;
   const current = isActive && !slot.done;
@@ -76,10 +83,15 @@ export default function PlanRow({ view, onOpen }: PlanRowProps) {
             <span className="flex items-baseline gap-2">
               <span
                 data-testid="slot-task"
-                className={`clamp-2 min-w-0 flex-1 break-words text-body wide:text-sub ${current ? "font-semibold" : ""} ${slot.done || isFree(slot) ? "text-muted" : ""}`}
+                className={
+                  repeated
+                    ? "sr-only"
+                    : `clamp-2 min-w-0 flex-1 break-words text-body wide:text-sub ${current ? "font-semibold" : ""} ${slot.done || isFree(slot) ? "text-muted" : ""}`
+                }
               >
                 {slotTitle(slot)}
               </span>
+              {repeated && <span className="min-w-0 flex-1 truncate text-sub text-muted">{slot.done ? "" : durations(view)}</span>}
               <span
                 data-testid="slot-elapsed"
                 title={elapsed == null ? undefined : "Прошло фокуса"}
@@ -88,10 +100,10 @@ export default function PlanRow({ view, onOpen }: PlanRowProps) {
                 }`}
               >
                 {sessionState === "paused" && <Pause size={14} aria-label="на паузе" />}
-                {elapsed == null ? "" : fmtElapsed(elapsed)}
+                {spent(elapsed, sessionState)}
               </span>
             </span>
-            {!slot.done && <span className="block truncate text-sub text-muted wide:text-cap">{durations(view)}</span>}
+            {!slot.done && !repeated && <span className="block truncate text-sub text-muted wide:text-cap">{durations(view)}</span>}
           </span>
         </button>
         <SlotControl view={view} />

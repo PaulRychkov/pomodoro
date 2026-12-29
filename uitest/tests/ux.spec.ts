@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { PomodoroPage, advance, getState, reset, showJournal, showPlan, showTimer } from "./helpers";
+import { PomodoroPage, advance, getState, openSlot, reset, showJournal, showPlan, showTimer } from "./helpers";
 import { boot, expectNoHorizontalScroll } from "./plan-helpers";
 
 const DAY_BLOCKS = [3, 3, 3, 3, 3, 3, 3, 2];
@@ -193,5 +193,30 @@ test.describe("журнал", () => {
     await expect(share.locator("> span")).toHaveCount(3);
     const widths = await share.locator("> span").evaluateAll((parts) => parts.map((p) => p.getBoundingClientRect().width));
     expect(widths[0], "полезное (40 мин) шире отдыха (15 мин)").toBeGreaterThan(widths[1]);
+  });
+});
+
+test.describe("план без повторов", () => {
+  test("сделанный помидор показывает минуты, а название повторяется только там, где оно нужно", async ({ page, request }) => {
+    const title = "Отчёт для клиента";
+    const tasks = {
+      tasks: [{ id: "report", title, progress: "pending", is_active: true, effort_minutes: 150, priority: 3, requires_pomodoro: true }],
+      topics: [],
+    };
+    await boot(request, page, { now: "08:00", tasks });
+    const started = await request.post("/api/v1/rpc/start-slot", { data: { idx: 0 } });
+    expect(started.ok(), await started.text()).toBe(true);
+    await advance(request, (await getState(request)).planned_seconds + 2);
+    await expect.poll(async () => (await getState(request)).completed_today).toBe(1);
+    await page.reload();
+    await showPlan(page);
+    const row = (idx: number) => page.locator(`[data-testid="plan-slot"][data-idx="${idx}"]`);
+    await expect(row(0).getByTestId("slot-elapsed")).toHaveText(/^\d+ мин$/);
+    for (const idx of [0, 1, 2]) await expect(row(idx).getByTestId("slot-task")).toHaveText(title);
+    await expect(row(0).getByTestId("slot-task")).not.toHaveClass("sr-only");
+    await expect(row(1).getByTestId("slot-task")).not.toHaveClass("sr-only");
+    await expect(row(2).getByTestId("slot-task")).toHaveClass("sr-only");
+    await expect(row(2)).toContainText(/\d+ мин · перерыв \d+/);
+    await openSlot(page, 2);
   });
 });
