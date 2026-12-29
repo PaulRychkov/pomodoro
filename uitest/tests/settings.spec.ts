@@ -391,3 +391,37 @@ test.describe("звук", () => {
     expect((await plays(page)).length, "звук выключен — play не вызывался").toBe(played);
   });
 });
+
+test.describe("проверки телефона", () => {
+  test("разделители стоят только между видимыми строками", async ({ page, request }, info) => {
+    test.skip(info.project.name !== "mobile", "только телефон");
+    await page.addInitScript(() => {
+      const checks = ["battery", "autostart", "notifications"].map((id) => ({ id, title: id, state: "ok", detail: "Выдано", action: "", required: true }));
+      (window as unknown as { AndroidHost: unknown }).AndroidHost = {
+        openSync() {},
+        pickSound() {},
+        selfRestore: () => true,
+        setSelfRestore() {},
+        closeApp() {},
+        turnOff() {},
+        exitApp() {},
+        checks: () => JSON.stringify(checks),
+        openCheck() {},
+      };
+    });
+    const ui = await boot(request, page, { now: "08:00" });
+    await ui.gotoSettings();
+    const lines = () =>
+      page.locator('[data-testid="checks-section"] li').evaluateAll((items) =>
+        items
+          .filter((item) => !(item as HTMLElement).hidden)
+          .map((item) => {
+            const style = getComputedStyle(item.firstElementChild!.lastElementChild!);
+            return `${style.borderTopWidth} ${style.borderBottomWidth}`;
+          }),
+      );
+    await expect.poll(lines).toEqual(["0px 0px"]);
+    await page.getByTestId("checks-section").getByRole("button", { name: /Выдано/ }).click();
+    await expect.poll(lines).toEqual(["0px 0px", "1px 0px", "1px 0px", "1px 0px"]);
+  });
+});

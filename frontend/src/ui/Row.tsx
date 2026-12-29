@@ -13,7 +13,7 @@ export default function Row({ leading, below, selected, tall, className = "", ch
       <div className="flex items-stretch">
         {leading}
         <div
-          className={`flex min-w-0 flex-1 items-center gap-3 border-b border-line pr-4 group-last:border-b-0 ${
+          className={`flex min-w-0 flex-1 items-center gap-3 border-line pr-4 [li:not([hidden])~li>div>&]:border-t ${
             tall ? "min-h-14 py-2" : "min-h-12 py-1"
           } ${leading ? "" : "pl-4"}`}
         >
