@@ -1,4 +1,4 @@
-import { Pause, Play, SkipForward, Square, CheckCheck, Coffee } from "lucide-react";
+import { Pause, Play, SkipForward, Square, CheckCheck, Coffee, X } from "lucide-react";
 import { api } from "../api";
 import { creditPhrase } from "../credit";
 import { useApp } from "../model/AppModel";
@@ -81,12 +81,12 @@ export default function TimerControls() {
         )}
         <Button
           data-testid="btn-stop"
-          variant="danger"
-          icon={Square}
+          variant={focusing ? "drop" : "danger"}
+          icon={focusing ? X : Square}
           title={focusing ? "Бросить помидор без зачёта" : "Закончить перерыв"}
           onClick={() => act(api.stop(""))}
         >
-          Стоп
+          {focusing ? "Бросить" : "Стоп"}
         </Button>
       </div>
       {focusing && !state.paused && (

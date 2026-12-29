@@ -1,13 +1,14 @@
 import type { LucideIcon } from "lucide-react";
 import type { ButtonHTMLAttributes } from "react";
 
-type Variant = "primary" | "tonal" | "text" | "danger";
+type Variant = "primary" | "tonal" | "text" | "danger" | "drop";
 
 const looks: Record<Variant, string> = {
   primary: "bg-accent text-white hover:opacity-90 active:opacity-80 disabled:bg-fill disabled:text-muted",
   tonal: "bg-tint text-ink hover:bg-pressed active:bg-pressed disabled:bg-fill disabled:text-muted",
   text: "text-accent press disabled:text-muted",
   danger: "border border-danger/40 bg-surface text-ink hover:bg-danger/5 active:bg-danger/10 disabled:border-line disabled:text-muted",
+  drop: "text-danger hover:bg-danger/5 active:bg-danger/10 disabled:text-muted",
 };
 
 const iconTones: Record<Variant, string> = {
@@ -15,6 +16,7 @@ const iconTones: Record<Variant, string> = {
   tonal: "text-accent",
   text: "",
   danger: "text-danger",
+  drop: "",
 };
 
 const sizes = {

@@ -116,12 +116,14 @@ test.describe("фокус", () => {
     expect(st.next_phase).toBe("focus");
   });
 
-  test("«Стоп» бросает помидор без зачёта", async ({ page, request }) => {
+  test("«Бросить» бросает помидор без зачёта", async ({ page, request }) => {
     const ui = await boot(request, page);
     await ui.startFocus();
 
     await advance(request, 300);
     await expect(ui.creditHint).toContainText("¼");
+    await expect(ui.btnStop).toHaveText("Бросить");
+    await expect(ui.btnComplete).toHaveText("Завершить");
 
     await ui.btnStop.click();
     await expect(ui.btnFocus).toBeVisible();
@@ -170,6 +172,7 @@ test.describe("перерыв", () => {
     expect(left).toBeLessThanOrEqual(300);
     expect(left).toBeGreaterThan(290);
     expect((await getState(request)).phase).toBe("short_break");
+    await expect(ui.btnStop).toHaveText("Стоп");
 
     await ui.btnStop.click();
     await expect(ui.btnFocus).toBeVisible();
