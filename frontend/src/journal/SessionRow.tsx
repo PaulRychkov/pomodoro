@@ -1,6 +1,6 @@
 import { Pencil } from "lucide-react";
-import { creditLabel, formatDuration } from "../credit";
-import { clockOf } from "../format";
+import { creditLabel } from "../credit";
+import { clockOf, humanMinutes } from "../format";
 import type { Binding, Session } from "../types";
 import { IconButton } from "../ui/Button";
 import Row from "../ui/Row";
@@ -40,7 +40,7 @@ export default function SessionRow({ session, editing, onToggle, onSave }: Sessi
           {bindingText(session)}
         </p>
         <p className="truncate text-sub text-muted wide:text-cap">
-          фокус <span data-testid="session-duration" title="Точное время фокуса без пауз">{formatDuration(focusSeconds(session))}</span> · засчитано{" "}
+          фокус <span data-testid="session-duration" title="Время фокуса без пауз">{humanMinutes(focusSeconds(session))}</span> · засчитано{" "}
           <span data-testid="session-credit" data-twelfths={credit} title="Засчитано помидоров">{creditLabel(credit)}</span>
           {outcomeNote(session.outcome)}
         </p>

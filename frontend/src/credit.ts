@@ -38,10 +38,3 @@ export function formatCreditSum(value: number): string {
   const rounded = Math.round(value * 100) / 100;
   return rounded.toLocaleString("ru-RU", { maximumFractionDigits: 2 });
 }
-
-export function formatDuration(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${String(s).padStart(2, "0")}`;
-}

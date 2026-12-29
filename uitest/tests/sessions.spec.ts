@@ -17,7 +17,7 @@ test.describe("список «Помидоры сегодня»", () => {
     await expect(ui.creditBadge(row)).toHaveText("1");
     await expect(row.getByTestId("session-credit")).toHaveAttribute("data-twelfths", "12");
     await expect(row.getByTestId("session-time")).toHaveText("08:00");
-    await expect(row.getByTestId("session-duration")).toHaveText(`${slot0.focus}:00`);
+    await expect(row.getByTestId("session-duration")).toHaveText(`${slot0.focus} мин`);
 
     await expect(page.getByTestId("session-relabel-panel")).toHaveCount(0);
     await showJournal(page, "sessions");
