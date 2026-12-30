@@ -29,7 +29,7 @@ export default function PhaseTitle({ state }: { state: State }) {
     <p
       data-testid="phase-title"
       data-phase={state.phase}
-      className={`inline-flex max-w-full items-center gap-2 rounded-[14px] px-3 py-1.5 text-center text-sub font-medium ${tone.chip}`}
+      className={`timer-phase inline-flex max-w-full items-center gap-2 rounded-[14px] px-3 py-1.5 text-center text-sub font-medium ${tone.chip}`}
     >
       <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${tone.dot}`} />
       <span className="min-w-0">{phaseTitleOf(state)}</span>

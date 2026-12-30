@@ -15,7 +15,7 @@ export default function TimerScreen() {
       className="timer-sizing mx-auto flex min-h-full w-full max-w-md flex-col items-center gap-5 px-4 pb-5 pt-2 wide:px-6 wide:pt-5"
     >
       {state.elsewhere && <ElsewhereNote run={state.elsewhere} />}
-      <div className="flex w-full flex-1 flex-col items-center justify-center gap-4">
+      <div className="timer-stage flex w-full flex-1 flex-col items-center justify-center gap-4">
         <PhaseTitle state={state} />
         <TimerRing fraction={timer.active ? timer.fraction : 0} rest={timer.isBreak} paused={state.paused}>
           <span

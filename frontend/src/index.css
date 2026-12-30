@@ -129,6 +129,114 @@ input[type="number"]::-webkit-outer-spin-button {
   }
 }
 
+@media (min-width: 560px) and (max-height: 440px) and (pointer: coarse) {
+  main:has(.timer-sizing) {
+    grid-template-columns: minmax(0, 1fr) clamp(250px, 100vw - 480px, 360px);
+  }
+
+  div.timer-sizing {
+    --ring: clamp(140px, min(100dvh - 150px, 30vw), 220px);
+    --ring-w: var(--ring);
+    display: grid;
+    grid-template-columns: var(--ring-w) minmax(0, 27rem);
+    grid-template-rows: 1fr repeat(5, auto) 1fr;
+    justify-content: center;
+    gap: 0 16px;
+    max-width: none;
+    padding: 6px 12px;
+  }
+
+  .timer-stage {
+    display: contents;
+  }
+
+  .timer-sizing > *,
+  .timer-stage > * {
+    grid-column: 2;
+    justify-self: center;
+    max-width: 100%;
+    margin-block: 2px;
+  }
+
+  .timer-stage > .timer-ring {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    position: sticky;
+    top: 6px;
+    bottom: 6px;
+    align-self: center;
+  }
+
+  .timer-sizing > .timer-elsewhere {
+    grid-row: 2;
+  }
+
+  .timer-stage > .timer-phase {
+    grid-row: 3;
+    padding-block: 4px;
+  }
+
+  .timer-stage > .timer-slot {
+    gap: 2px;
+    grid-row: 4;
+  }
+
+  .timer-sizing > .timer-controls {
+    grid-row: 5;
+    flex-flow: row wrap;
+    gap: 6px 8px;
+  }
+
+  .timer-sizing > .timer-day {
+    grid-row: 6;
+    gap: 4px;
+    padding: 6px 12px;
+  }
+
+  .timer-slot > .timer-now {
+    font-size: calc(16px * var(--ts));
+    line-height: calc(22px * var(--ts));
+    -webkit-line-clamp: 1;
+  }
+
+  .timer-slot > .timer-advice {
+    -webkit-line-clamp: 1;
+    margin-top: 0;
+    padding-block: 0;
+  }
+
+  .timer-controls > button {
+    flex: 1 1 calc(132px * var(--ts));
+  }
+
+  .timer-controls > div {
+    flex: 2 1 calc(240px * var(--ts));
+  }
+
+  .timer-controls > p {
+    flex-basis: 100%;
+    font-size: calc(12px * var(--ts));
+    line-height: calc(16px * var(--ts));
+  }
+
+  .timer-controls button {
+    min-height: 48px;
+    padding-inline: 8px;
+  }
+}
+
+@media (min-width: 560px) and (min-height: 380px) and (max-height: 440px) and (pointer: coarse) {
+  .timer-slot > .timer-now {
+    -webkit-line-clamp: 2;
+  }
+}
+
+@media (min-width: 700px) and (max-height: 440px) and (pointer: coarse) {
+  div.timer-sizing {
+    --ring: clamp(140px, min(100dvh - 130px, 21vw), 220px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,

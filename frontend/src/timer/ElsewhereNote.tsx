@@ -25,7 +25,7 @@ export default function ElsewhereNote({ run }: { run: NonNullable<State["elsewhe
     <p
       data-testid="elsewhere"
       data-device={run.device}
-      className="flex min-h-11 w-full max-w-sm items-center gap-2 rounded-pop bg-tint px-4 py-2 text-sub text-ink"
+      className="timer-elsewhere flex min-h-11 w-full max-w-sm items-center gap-2 rounded-pop bg-tint px-4 py-2 text-sub text-ink"
     >
       <Icon size={18} aria-hidden className="shrink-0 text-accent" />
       <span className="min-w-0 flex-1 truncate">

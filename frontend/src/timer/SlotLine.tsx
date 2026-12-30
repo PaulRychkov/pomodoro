@@ -11,11 +11,11 @@ export default function SlotLine() {
   const repeatsTitle = !timer.active && advice != null && advice.title === nowTitle.text;
   const offPlan = advice != null && (state.phase === "focus" ? !advice.matches : advice.title !== nowTitle.text);
   return (
-    <div className="flex w-full max-w-sm flex-col items-center gap-1 text-center">
+    <div className="timer-slot flex w-full max-w-sm flex-col items-center gap-1 text-center">
       <p
         data-testid="now-title"
         data-kind={nowTitle.kind}
-        className={`clamp-2 max-w-full break-words text-title font-semibold ${dim ? "text-muted" : "text-ink"}`}
+        className={`timer-now clamp-2 max-w-full break-words text-title font-semibold ${dim ? "text-muted" : "text-ink"}`}
       >
         {nowTitle.text}
       </p>
@@ -30,7 +30,7 @@ export default function SlotLine() {
           className={
             repeatsTitle
               ? "sr-only"
-              : `clamp-2 mt-1 max-w-full rounded-ctl px-3 py-1 text-sub ${offPlan ? "bg-tint font-medium text-accent" : "text-muted"}`
+              : `timer-advice clamp-2 mt-1 max-w-full rounded-ctl px-3 py-1 text-sub ${offPlan ? "bg-tint font-medium text-accent" : "text-muted"}`
           }
         >
           {adviceText}

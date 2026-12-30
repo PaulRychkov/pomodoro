@@ -36,7 +36,7 @@ export default function TimerControls() {
       </Button>
     );
     return (
-      <div className="flex w-full max-w-sm flex-col gap-2">
+      <div className="timer-controls flex w-full max-w-sm flex-col gap-2">
         {breakFirst ? breakButton : focusButton}
         {breakFirst ? focusButton : breakButton}
       </div>
@@ -44,7 +44,7 @@ export default function TimerControls() {
   }
 
   return (
-    <div className="flex w-full max-w-sm flex-col gap-2">
+    <div className="timer-controls flex w-full max-w-sm flex-col gap-2">
       <Button
         data-testid="btn-pause"
         data-paused={state.paused}

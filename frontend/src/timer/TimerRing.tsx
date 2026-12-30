@@ -20,7 +20,7 @@ function arcTone(rest: boolean, paused: boolean): string {
 export default function TimerRing({ fraction, rest, paused, children }: TimerRingProps) {
   const clamped = Math.min(1, Math.max(0, fraction));
   return (
-    <div className="relative aspect-square w-[var(--ring-w)] shrink-0">
+    <div className="timer-ring relative aspect-square w-[var(--ring-w)] shrink-0">
       <svg viewBox={`0 0 ${VIEW} ${VIEW}`} className="h-full w-full -rotate-90" aria-hidden>
         <circle cx={VIEW / 2} cy={VIEW / 2} r={RADIUS} fill="none" strokeWidth={STROKE} className="stroke-line" />
         {clamped > 0 && (

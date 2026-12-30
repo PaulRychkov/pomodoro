@@ -6,7 +6,7 @@ export default function DaySummary() {
   const { state } = useApp();
   const missed = state.day_total - state.day_blocks.reduce((sum, size) => sum + size, 0);
   return (
-    <div className="card flex w-full max-w-sm flex-col gap-3 p-4">
+    <div className="timer-day card flex w-full max-w-sm flex-col gap-3 p-4">
       <p data-testid="day-counter" data-completed={state.completed_today} data-total={state.day_total} className="text-sub font-medium">
         Сегодня: {state.completed_today} из {state.day_total}
         {state.credit_today !== state.completed_today && ` · засчитано ${formatCreditSum(state.credit_today)}`}

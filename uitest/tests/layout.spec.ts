@@ -168,6 +168,76 @@ test("десктоп 980×700: кнопки, счётчик, точки дня �
   }
 });
 
+const LANDSCAPE = [
+  { width: 800, height: 360 },
+  { width: 640, height: 340 },
+  { width: 915, height: 412 },
+];
+
+async function expectWhole(page: Page, ids: string[]): Promise<void> {
+  for (const id of ids) {
+    await expect(page.getByTestId(id), id).toBeInViewport({ ratio: 1 });
+  }
+  expect(await overflowing(page)).toEqual([]);
+}
+
+async function expectRightOfRing(page: Page, ids: string[]): Promise<void> {
+  const digits = (await page.getByTestId("timer-digits").boundingBox())!;
+  for (const id of ids) {
+    const box = (await page.getByTestId(id).boundingBox())!;
+    expect(box.x, `${id} правее кольца`).toBeGreaterThan(digits.x + digits.width);
+  }
+}
+
+async function expectTouchHeight(page: Page, ids: string[]): Promise<void> {
+  for (const id of ids) {
+    const box = (await page.getByTestId(id).boundingBox())!;
+    expect(box.height, `высота ${id}`).toBeGreaterThanOrEqual(44);
+  }
+}
+
+for (const size of LANDSCAPE) {
+  for (const scale of [1, 1.3]) {
+    test(`телефон боком ${size.width}×${size.height}, шрифт ×${scale}: таймер в две колонки, кнопки видны без прокрутки`, async ({
+      page,
+      request,
+    }, info) => {
+      test.skip(!isMobile(info), "проверка телефона, повёрнутого боком");
+      test.setTimeout(120_000);
+      await page.setViewportSize(size);
+      await reset(request, { now: "08:00", tasks: { tasks: messyTasks, topics: TOPICS }, settings: { activity: { track: true, auto_focus: false, auto_break: false } } });
+      await seedSessions(request, 4);
+      await seedActivity(request);
+      const ui = new PomodoroPage(page);
+      await ui.open();
+      await scaleText(page, scale);
+      const summary = scale === 1 ? ["now-title", "day-counter", "day-progress"] : [];
+
+      await expectWhole(page, ["phase-title", "timer-digits", "btn-focus", "btn-break", ...summary]);
+      await expectRightOfRing(page, ["phase-title", "now-title", "btn-focus", "btn-break", "day-counter"]);
+      await expectTouchHeight(page, ["btn-focus", "btn-break"]);
+
+      await ui.startFocus();
+      await expectWhole(page, ["phase-title", "timer-digits", "btn-pause", "btn-complete", "btn-stop", ...summary]);
+      await expectRightOfRing(page, ["phase-title", "now-title", "btn-pause", "btn-complete", "btn-stop", "day-counter"]);
+      await expectTouchHeight(page, ["btn-pause", "btn-complete", "btn-stop"]);
+
+      await page.getByTestId("btn-pause").click();
+      await expect(page.getByTestId("paused-label")).toBeVisible();
+      await expectWhole(page, ["timer-digits", "paused-label", "btn-pause", "btn-complete", "btn-stop"]);
+
+      await page.getByTestId("btn-stop").click();
+      await page.getByTestId("btn-break").click();
+      await expect(page.getByTestId("btn-skip-break")).toBeVisible();
+      await expectWhole(page, ["phase-title", "timer-digits", "btn-pause", "btn-skip-break", "btn-stop", ...summary]);
+
+      await visitEveryScreen(page, ui, async (name) => {
+        expect(await overflowing(page), `выходит за ширину экрана: ${name}`).toEqual([]);
+      });
+    });
+  }
+}
+
 for (const scale of [1, 1.3]) {
   test(`десктоп 720×480, шрифт ×${scale}: длинные данные не вылезают`, async ({ page, request }, info) => {
     test.skip(isMobile(info), "проверка широкого окна");
